@@ -32,9 +32,7 @@ venv/
 *.o.d
 *.log
 
-# Unpacked vendor toolchains/dependencies; upstream archives remain tracked.
-/Loongson_2K300_301_LIB/tools/loongson-gnu-toolchain-*/
-/Loongson_2K300_301_LIB/tools/LQ_Dep_libs/*_install/
+# Local editor settings
 /Loongson_2K300_301_LIB/.vscode/
 
 # Temporary camera captures, not hardware documentation images
@@ -42,6 +40,11 @@ vision_gray.png
 vision_binary.png
 vision_start.png
 vision_trace.png
+
+# Include complete vendor tools, including bin/ and compiler runtime *.o files.
+# User requested both archives and unpacked toolchains/dependencies on 2026-10-09.
+!/Loongson_2K300_301_LIB/tools/
+!/Loongson_2K300_301_LIB/tools/**
 
 # Local credentials: never commit secrets
 .env

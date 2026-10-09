@@ -2,6 +2,8 @@
 
 龙邱 2K301 智能车开发工程：C++ 板端视觉、驱动及 Linux 调试上位机。
 
+用于存放天衡领航的软件代码及硬件 PCB 版本。
+
 目标仓库：<https://github.com/HLAlwaysonline/TIANHENG-Carcode>。
 
 ## 硬件与软件分类
@@ -19,6 +21,10 @@
 
 当前代码基线记录了已有开发成果，不代表所有功能已经编译、板端或实车验收。
 `AGENTS.md` 中部分历史描述与当前代码可能不同，功能实现以源码和本次验证记录为准。
+
+工具链与依赖库完整保存在 `Loongson_2K300_301_LIB/tools/`，包括原始压缩包和
+解压后的交叉编译器、OpenCV、ncnn、AprilTag、FFmpeg。克隆后根据本机位置调整
+构建路径；参考 [工具链说明](software/toolchain.md)。
 
 ## 上游来源与许可
 
