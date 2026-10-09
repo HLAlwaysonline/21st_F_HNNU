@@ -278,7 +278,7 @@ void lq_http_image_server::handle_client(int client_fd)
         html_response += ".header { position: fixed; top: 0; left: 0; right: 0; background: rgba(0,0,0,0.8); padding: 30px 20px; text-align: center; z-index: 100; }\r\n";
         html_response += ".company-name { color: #3b82f6; font-size: 32px; font-weight: bold; letter-spacing: 3px; text-shadow: 0 0 20px rgba(59, 130, 246, 0.5); font-family: 'Arial', sans-serif; }\r\n";
         html_response += ".stream-container { display: flex; justify-content: center; align-items: center; border-radius: 16px; overflow: hidden; box-shadow: 0 12px 40px rgba(59, 130, 246, 0.2); border: 2px solid rgba(59, 130,246, 0.3); margin: 100px 0 20px; }\r\n";
-        html_response += "#stream-img { width: 640px; height: 480px; object-fit: fill; display: block; }\r\n";
+        html_response += "#stream-img { width: 90vw; max-width: 640px; height: 75vh; object-fit: contain; display: block; }\r\n";
         html_response += ".footer { position: fixed; bottom: 0; left: 0; right: 0; background: rgba(0,0,0,0.8); padding: 15px; text-align: center; z-index: 100; }\r\n";
         html_response += ".footer-text { color: #3b82f6; font-size: 14px; }\r\n";
         html_response += "</style>\r\n";
@@ -325,9 +325,7 @@ bool lq_http_image_server::push_frame(const cv::Mat &img, int quality)
     // 编码为JPEG
     std::vector<uint8_t> jpeg_buf;
     std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, quality};
-    cv::Mat small_img;
-    cv::resize(img, small_img, cv::Size(160, 120), 0, 0, cv::INTER_LINEAR);
-    if (!cv::imencode(".jpg", small_img, jpeg_buf, params)) {
+    if (!cv::imencode(".jpg", img, jpeg_buf, params)) {
         lq_log_error("JPEG 编码图像失败");
         return false;
     }

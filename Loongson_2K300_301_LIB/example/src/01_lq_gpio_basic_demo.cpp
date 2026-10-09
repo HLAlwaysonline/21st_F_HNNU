@@ -19,16 +19,32 @@
  ********************************************************************************/
 void lq_gpio_output_demo(void)
 {
-    // 初始化 GPIO 引脚 74 为输出模式
-    ls_gpio gpio(PIN_74, GPIO_MODE_OUT);
+  
+    // 初始化 4 个 GPIO 为输出模式
+    ls_gpio gpio1(PIN_24, GPIO_MODE_OUT);
+    ls_gpio gpio2(PIN_23, GPIO_MODE_OUT);
+    ls_gpio gpio3(PIN_76, GPIO_MODE_OUT);
+    ls_gpio gpio4(PIN_83, GPIO_MODE_OUT);
 
     while (ls_system_running.load())
     {
-        gpio.gpio_level_set(GPIO_HIGH);
+        // 4 个 GPIO 同时输出高电平
+        gpio1.gpio_level_set(GPIO_HIGH);
+        gpio2.gpio_level_set(GPIO_HIGH);
+        gpio3.gpio_level_set(GPIO_HIGH);
+        gpio4.gpio_level_set(GPIO_HIGH);
+
         usleep(5000);
-        gpio.gpio_level_set(GPIO_LOW);
+
+        // 4 个 GPIO 同时输出低电平
+        gpio1.gpio_level_set(GPIO_LOW);
+        gpio2.gpio_level_set(GPIO_LOW);
+        gpio3.gpio_level_set(GPIO_LOW);
+        gpio4.gpio_level_set(GPIO_LOW);
+
         usleep(5000);
     }
+
 }
 
 /********************************************************************************

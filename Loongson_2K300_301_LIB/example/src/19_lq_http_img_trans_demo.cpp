@@ -22,8 +22,13 @@
 void lq_http_img_trans_demo(void)
 {
     cv::Mat frame;
+    cv::Mat upright_frame;
     // 初始化 HTTP 服务器
     lq_http_image_server server(8080);
+    if (!server.is_running()) {
+        printf("ERROR: HTTP 图传服务启动失败，检查 8080 端口!\n");
+        return;
+    }
     // 初始化摄像头
     lq_camera_ex cam(320, 240, 120, LQ_CAMERA_0CPU_MJPG);
     if (!cam.is_cam_opened()) {
@@ -38,7 +43,8 @@ void lq_http_img_trans_demo(void)
             printf("ERROR: 读取摄像头图像失败!\n");
             continue;
         }
-        // 发送图像
-        server.push_frame(frame, 50);
+        // 与板端保存赛道图片的方向保持一致
+        cv::rotate(frame, upright_frame, cv::ROTATE_90_CLOCKWISE);
+        server.push_frame(upright_frame, 80);
     }
 }

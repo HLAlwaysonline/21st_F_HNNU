@@ -1,0 +1,104 @@
+"""Loopback board diagnostics; no hardware or motor is contacted."""
+
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PySide6.QtNetwork import QHostAddress, QTcpServer
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from app import FrameCanvas
+from board_vision_panel import BoardVisionDialog
+
+
+class FakeVisionBoard:
+    def __init__(self):
+        self.server = QTcpServer()
+        assert self.server.listen(QHostAddress.LocalHost, 0)
+        self.server.newConnection.connect(self.accept)
+        self.client = None
+        self.buffer = bytearray()
+        self.commands = []
+        self.config = (120, 1, 50, 12, 35, 65, 30, 25, 8)
+
+    def accept(self):
+        self.client = self.server.nextPendingConnection()
+        self.client.readyRead.connect(self.read)
+        self.client.write(b"BOARDVISION 1\n")
+
+    def read(self):
+        self.buffer.extend(bytes(self.client.readAll()))
+        while b"\n" in self.buffer:
+            raw, _, rest = self.buffer.partition(b"\n")
+            self.buffer = bytearray(rest)
+            command = raw.decode("ascii")
+            self.commands.append(command)
+            if command.startswith("SET "):
+                self.config = tuple(map(int, command.split()[1:]))
+            self.client.write(("STATE 1 42 119 189 100 220 124 70 250 "
+                               "66 30 30 1 " +
+                               " ".join(map(str, self.config)) + "\n").encode("ascii"))
+            self.client.write(b"PATH 1 42 123456 1 124 321 1 181 66\n")
+
+    def close(self):
+        if self.client:
+            self.client.abort()
+        self.server.close()
+
+
+class BoardVisionPanelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.board = FakeVisionBoard()
+        self.dialog = BoardVisionDialog(FrameCanvas, debug_port=self.board.server.serverPort(),
+                                        image_port=65530)
+        self.dialog.host_edit.setText("127.0.0.1")
+        self.dialog.show()
+
+    def tearDown(self):
+        self.dialog.close()
+        self.board.close()
+        QTest.qWait(5)
+
+    def wait_for(self, predicate, timeout=800):
+        deadline = time.monotonic() + timeout / 1000
+        while not predicate() and time.monotonic() < deadline:
+            QTest.qWait(5)
+        self.assertTrue(predicate(), self.dialog.status_label.text())
+
+    def test_reads_board_result_and_applies_actual_config(self):
+        self.dialog.connect_board()
+        self.wait_for(lambda: "第 42 帧" in self.dialog.result_label.text())
+        self.assertIn("十字候选", self.dialog.result_label.text())
+        self.assertIn("偏差 +0.5 px", self.dialog.path_label.text())
+        self.assertEqual(self.dialog.bottom.value(), 50)
+        self.dialog.bottom.setValue(55)
+        self.dialog.cross.setValue(35)
+        self.dialog.apply_config()
+        self.wait_for(lambda: any(line.startswith("SET 120 1 55 12 35 65 35 25 8")
+                                  for line in self.board.commands))
+        self.wait_for(lambda: self.board.config[2] == 55 and
+                      self.dialog._pending_apply is None)
+        self.assertIn("本次板端运行", self.dialog.status_label.text())
+
+    def test_invalid_combination_is_not_sent(self):
+        self.dialog.connect_board()
+        self.wait_for(lambda: self.dialog.apply_button.isEnabled())
+        self.dialog.bottom.setValue(230)
+        self.dialog.lookahead.setValue(65)
+        self.dialog.apply_config()
+        self.assertIn("观察距离必须小于", self.dialog.status_label.text())
+        self.assertFalse(any(line.startswith("SET ") for line in self.board.commands))
+
+
+if __name__ == "__main__":
+    unittest.main()

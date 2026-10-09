@@ -1,0 +1,327 @@
+"""Shows the 2K301's C++ scan result, not a Python reimplementation."""
+
+from __future__ import annotations
+
+import time
+from urllib.parse import urlparse
+
+import cv2
+import numpy as np
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
+from PySide6.QtWidgets import (
+    QCheckBox, QDialog, QGroupBox, QHBoxLayout, QLabel,
+    QLineEdit, QPushButton, QScrollArea, QSpinBox, QSplitter,
+    QVBoxLayout, QWidget,
+)
+
+from mjpeg_stream import MjpegStream
+
+
+class BoardVisionDialog(QDialog):
+    def __init__(self, canvas_class, parent=None,
+                 debug_port: int = 8091, image_port: int = 8081) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("板端扫线 · 环岛与十字调试")
+        self.resize(1280, 820)
+        self.socket = QTcpSocket(self)
+        self.socket.connected.connect(self._connected)
+        self.socket.disconnected.connect(self._disconnected)
+        self.socket.readyRead.connect(self._read_lines)
+        self.socket.errorOccurred.connect(self._socket_error)
+        self._input = bytearray()
+        self._last_state_at = 0.0
+        self._last_frame = -1
+        self._last_frame_at = 0.0
+        self._connected_at = 0.0
+        self._last_image_at = 0.0
+        self._initial_state = True
+        self._pending_apply: tuple[int, ...] | None = None
+        self._error_text = ""
+        self.stream = MjpegStream()
+        self.stream_sequence = 0
+        self.debug_port = debug_port
+        self.image_port = image_port
+
+        layout = QVBoxLayout(self)
+        source = QHBoxLayout()
+        self.host_edit = QLineEdit()
+        self.host_edit.setPlaceholderText("龙芯板 IP，例如 10.193.130.108")
+        self.connect_button = QPushButton("连接板端诊断")
+        self.connect_button.clicked.connect(self.connect_board)
+        self.disconnect_button = QPushButton("断开")
+        self.disconnect_button.clicked.connect(self.disconnect_board)
+        source.addWidget(QLabel("板子地址"))
+        source.addWidget(self.host_edit, 1)
+        source.addWidget(QLabel("诊断 TCP 8091 · 板端叠加图 HTTP 8081"))
+        source.addWidget(self.connect_button)
+        source.addWidget(self.disconnect_button)
+        layout.addLayout(source)
+
+        self.content_splitter = QSplitter(Qt.Horizontal)
+        self.content_splitter.setChildrenCollapsible(False)
+        self.content_splitter.setHandleWidth(8)
+        image_pane = QWidget()
+        image_pane.setMinimumWidth(320)
+        image_layout = QVBoxLayout(image_pane)
+        image_layout.setContentsMargins(0, 0, 0, 0)
+        self.status_label = QLabel("未连接；需将新编译的板端 main 更新到板子并启动。")
+        image_layout.addWidget(self.status_label)
+        self.canvas = canvas_class("等待板端叠加图（由 2K301 C++ 生成）")
+        image_layout.addWidget(self.canvas, 1)
+        self.result_label = QLabel("板端结果：—")
+        self.result_label.setWordWrap(True)
+        image_layout.addWidget(self.result_label)
+        self.path_label = QLabel("板端前瞻偏差：—")
+        self.path_label.setWordWrap(True)
+        image_layout.addWidget(self.path_label)
+        self.content_splitter.addWidget(image_pane)
+
+        parameter_pane = QWidget()
+        parameter_layout = QVBoxLayout(parameter_pane)
+        parameter_layout.setContentsMargins(6, 0, 6, 0)
+        parameter_layout.setSpacing(10)
+        parameter_scroll = QScrollArea()
+        parameter_scroll.setMinimumWidth(280)
+        parameter_scroll.setWidgetResizable(True)
+        parameter_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        parameter_scroll.setWidget(parameter_pane)
+        self.content_splitter.addWidget(parameter_scroll)
+        self.content_splitter.setStretchFactor(0, 1)
+        self.content_splitter.setStretchFactor(1, 0)
+        self.content_splitter.setSizes([900, 360])
+        layout.addWidget(self.content_splitter, 1)
+
+        basic = QGroupBox("基础扫线参数（修改后点击应用到板端）")
+        basic_layout = QVBoxLayout(basic)
+        basic_layout.setSpacing(8)
+        self.threshold = self._spin(0, 255, 120)
+        self.auto = QCheckBox("大津自动阈值")
+        self.auto.setChecked(True)
+        self.bottom = self._spin(0, 239, 50)
+        self.width = self._spin(1, 320, 12)
+        self.shift = self._spin(1, 320, 35)
+        self.lookahead = self._spin(1, 239, 65)
+        basic_items = (("固定阈值", self.threshold), ("底部跳过", self.bottom),
+                       ("最小白宽", self.width), ("每行最大位移", self.shift),
+                       ("观察距离", self.lookahead))
+        for index, (title, widget) in enumerate(basic_items):
+            pair = QHBoxLayout()
+            pair.setSpacing(5)
+            pair.addWidget(QLabel(title))
+            pair.addWidget(widget)
+            if index == 0:
+                pair.addWidget(self.auto)
+            pair.addStretch(1)
+            basic_layout.addLayout(pair)
+        parameter_layout.addWidget(basic)
+
+        elements = QGroupBox("元素候选条件（向远处观察左右边界的外扩像素）")
+        element_layout = QVBoxLayout(elements)
+        element_layout.setSpacing(8)
+        self.cross = self._spin(1, 320, 30)
+        self.ring = self._spin(1, 320, 25)
+        self.stable = self._spin(0, 320, 8)
+        element_items = (("十字双侧外扩 ≥", self.cross),
+                         ("环岛单侧外扩 ≥", self.ring),
+                         ("环岛另一侧外扩 ≤", self.stable))
+        for title, widget in element_items:
+            pair = QHBoxLayout()
+            pair.setSpacing(5)
+            pair.addWidget(QLabel(title))
+            pair.addWidget(widget)
+            pair.addStretch(1)
+            element_layout.addLayout(pair)
+        parameter_layout.addWidget(elements)
+        self.apply_button = QPushButton("应用参数到板端（本次运行）")
+        self.apply_button.setEnabled(False)
+        self.apply_button.clicked.connect(self.apply_config)
+        parameter_layout.addWidget(self.apply_button)
+        note = QLabel("仅用于视觉诊断；不会启动车辆自动行驶。")
+        note.setWordWrap(True)
+        parameter_layout.addWidget(note)
+        parameter_layout.addStretch(1)
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._poll)
+        self.timer.start(100)
+
+    @staticmethod
+    def _spin(minimum: int, maximum: int, value: int) -> QSpinBox:
+        box = QSpinBox()
+        box.setRange(minimum, maximum)
+        box.setValue(value)
+        box.setFixedWidth(70)
+        return box
+
+    def suggest_host(self, source: str) -> None:
+        if self.host_edit.text().strip():
+            return
+        parsed = urlparse(source)
+        if parsed.hostname:
+            self.host_edit.setText(parsed.hostname)
+
+    def connect_board(self) -> None:
+        host = self.host_edit.text().strip()
+        if not host or any(c in host for c in "/:@ "):
+            self.status_label.setText("请只填写板子的 IP 或主机名。")
+            return
+        self.disconnect_board()
+        self._initial_state = True
+        self._error_text = ""
+        self._last_frame = -1
+        self._last_state_at = 0.0
+        self._last_frame_at = 0.0
+        self._last_image_at = 0.0
+        self.socket.connectToHost(host, self.debug_port)
+        self.status_label.setText("正在连接板端诊断服务…")
+
+    def _connected(self) -> None:
+        host = self.host_edit.text().strip()
+        self._connected_at = time.monotonic()
+        self.apply_button.setEnabled(True)
+        self.stream_sequence = 0
+        self.stream.start(f"http://{host}:{self.image_port}/stream")
+        self.socket.write(b"GET\n")
+        self.status_label.setText("已连接板端，等待 C++ 扫线结果…")
+
+    def _disconnected(self) -> None:
+        self.apply_button.setEnabled(False)
+        self.stream.stop()
+        self.canvas.set_frame(None)
+        self.result_label.setText("板端结果：—")
+        self.path_label.setText("板端前瞻偏差：—")
+        self.status_label.setText(self._error_text or "板端诊断连接已断开。")
+
+    def _socket_error(self, _error) -> None:
+        self._error_text = "板端诊断连接失败：" + self.socket.errorString()
+        self.status_label.setText(self._error_text)
+
+    def disconnect_board(self) -> None:
+        self.apply_button.setEnabled(False)
+        self.stream.stop()
+        self.socket.abort()
+        self._input.clear()
+        self._pending_apply = None
+        self.canvas.set_frame(None)
+        self.result_label.setText("板端结果：—")
+        self.path_label.setText("板端前瞻偏差：—")
+        self.status_label.setText("板端诊断连接已断开。")
+
+    def _values(self) -> tuple[int, ...]:
+        return (self.threshold.value(), int(self.auto.isChecked()),
+                self.bottom.value(), self.width.value(), self.shift.value(),
+                self.lookahead.value(), self.cross.value(), self.ring.value(),
+                self.stable.value())
+
+    def apply_config(self) -> None:
+        if self.socket.state() != QAbstractSocket.ConnectedState:
+            return
+        values = self._values()
+        if values[5] >= 240 - values[2]:
+            self.status_label.setText("观察距离必须小于 240 减去底部跳过行数。")
+            return
+        self._pending_apply = values
+        self.socket.write(("SET " + " ".join(map(str, values)) + "\n").encode("ascii"))
+        self.status_label.setText("已发送参数，等待板端确认…")
+
+    def _read_lines(self) -> None:
+        self._input.extend(bytes(self.socket.readAll()))
+        if len(self._input) > 4096:
+            self.socket.abort()
+            return
+        while b"\n" in self._input:
+            line, _, rest = self._input.partition(b"\n")
+            self._input = bytearray(rest)
+            self._handle_line(line.decode("ascii", errors="replace").strip())
+
+    def _handle_line(self, line: str) -> None:
+        if line == "BOARDVISION 1":
+            return
+        if line.startswith("ERR "):
+            self._pending_apply = None
+            self.status_label.setText("板端拒绝参数：" + line)
+            return
+        parts = line.split()
+        if len(parts) == 10 and parts[0] == "PATH":
+            try:
+                version, frame, timestamp, valid, target, center2, deviation2, width, rows = (
+                    int(item) for item in parts[1:])
+            except ValueError:
+                return
+            if version != 1:
+                return
+            if valid:
+                self.path_label.setText(
+                    f"板端路径第 {frame} 帧 · 前瞻行 y={target} · "
+                    f"中线 x={center2 / 2:.1f} · 偏差 {deviation2 / 2:+.1f} px · "
+                    f"赛道宽度 {width}px · 有效行 {rows} · 单调时间 {timestamp} ms")
+            else:
+                self.path_label.setText(
+                    f"板端路径第 {frame} 帧无效：前瞻行 y={target} 未找到完整赛道；"
+                    "此帧偏差不能用于控制。")
+            return
+        if len(parts) != 23 or parts[0] != "STATE":
+            return
+        try:
+            values = tuple(int(item) for item in parts[1:])
+        except ValueError:
+            return
+        if values[0] != 1:
+            self.status_label.setText("板端诊断协议版本不匹配。")
+            return
+        (version, frame, used, sy, sl, sr, ty, tl, tr, rows,
+         left, right, candidate, *config) = values
+        self._last_state_at = time.monotonic()
+        if frame != self._last_frame:
+            self._last_frame = frame
+            self._last_frame_at = self._last_state_at
+        if self._initial_state or (frame > 0 and self._pending_apply is not None and
+                                   tuple(config) == self._pending_apply):
+            widgets = (self.threshold, self.auto, self.bottom, self.width,
+                       self.shift, self.lookahead, self.cross, self.ring, self.stable)
+            for widget, value in zip(widgets, config):
+                with QSignalBlocker(widget):
+                    if widget is self.auto:
+                        widget.setChecked(bool(value))
+                    else:
+                        widget.setValue(value)
+            self._initial_state = False
+            self._pending_apply = None
+        names = ("普通/未命中", "十字候选", "左环岛候选", "右环岛候选", "观察行未找到")
+        label = names[candidate] if 0 <= candidate < len(names) else "未知"
+        self.result_label.setText(
+            f"板端第 {frame} 帧 · 实际阈值 {used} · 有效行 {rows} · "
+            f"起点 y={sy} [{sl}, {sr}] · 观察行 y={ty} [{tl}, {tr}] · "
+            f"左外扩 {left:+d}px · 右外扩 {right:+d}px · {label}")
+        if frame == 0:
+            self.status_label.setText("诊断连接成功，等待板端摄像头有效帧。")
+        elif self._pending_apply is None:
+            self.status_label.setText("已接收板端 C++ 结果；参数仅在本次板端运行期间有效。")
+
+    def _poll(self) -> None:
+        if self.socket.state() != QAbstractSocket.ConnectedState:
+            return
+        self.socket.write(b"GET\n")
+        sequence, data, status = self.stream.latest(self.stream_sequence)
+        if data is not None:
+            self.stream_sequence = sequence
+            frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if frame is not None:
+                self.canvas.set_frame(frame)
+                self._last_image_at = time.monotonic()
+        now = time.monotonic()
+        if (self._connected_at and now - self._connected_at > 2 and
+            (not self._last_state_at or now - self._last_state_at > 2)):
+            self.status_label.setText("板端诊断超过 2 秒无应答。")
+        elif self._last_frame_at and now - self._last_frame_at > 2:
+            self.status_label.setText("板端摄像头超过 2 秒没有新处理帧。")
+        elif (self._connected_at and now - self._connected_at > 2 and
+              (not self._last_image_at or now - self._last_image_at > 2)):
+            self.status_label.setText("板端 8081 叠加图超过 2 秒没有新画面。")
+        elif "正在重连" in status:
+            self.status_label.setText("板端叠加图中断，正在重连：" + status)
+
+    def closeEvent(self, event) -> None:
+        self.disconnect_board()
+        super().closeEvent(event)

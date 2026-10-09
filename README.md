@@ -1,3 +1,33 @@
+# TIANHENG-Carcode
+
+龙邱 2K301 智能车开发工程：C++ 板端视觉、驱动及 Linux 调试上位机。
+
+目标仓库：<https://github.com/HLAlwaysonline/TIANHENG-Carcode>。
+
+## 硬件与软件分类
+
+| 分类 | 入口 | 内容 |
+|---|---|---|
+| 硬件 | [hardware/](hardware/README.md) | 硬件配置、引脚接线、原理图/PCB/BOM 归档规则 |
+| 软件 | [software/](software/README.md) | 板端程序、Linux 上位机、驱动与测试导航 |
+| 版本管理 | [docs/version-control.md](docs/version-control.md) | 提交、同步、回退及验证记录约定 |
+| 开发约定 | [AGENTS.md](AGENTS.md) | 协作方式、平台约束与开发路线 |
+
+本次采用分类导航，现有源码仍位于 `Loongson_2K300_301_LIB/` 和
+`Tools_host_linux/`，不搬动构建目录、不改变源码路径。硬件设计源文件尚未收录，
+不能把下面的厂商示意图当作本车完整原理图。
+
+当前代码基线记录了已有开发成果，不代表所有功能已经编译、板端或实车验收。
+`AGENTS.md` 中部分历史描述与当前代码可能不同，功能实现以源码和本次验证记录为准。
+
+## 上游来源与许可
+
+基于 [龙邱官方开源库](https://gitee.com/lq-tech/Loongson_2k300_301_Library)
+开发，保留原始 Git 历史、版权说明及 [LICENSE](LICENSE)。理工开源工程仅在本地旁边
+作为参考，不纳入此仓库。以下为保留的上游说明。
+
+---
+
 ![longqiu](./MD_Image/longqiu.png)
 
 # 龙邱科技 龙芯2k301核心板软件开源库

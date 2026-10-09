@@ -1,1 +1,1 @@
-    set(CMAKE_TOOLCHAIN_PATH "/home/linux/Loongson_2k300_301_Library/Loongson_2K300_301_LIB/tools/loongson-gnu-toolchain-8.3-x86_64-loongarch64-linux-gnu-rc1.6" CACHE PATH "Loongson toolchain path" FORCE)
+    set(CMAKE_TOOLCHAIN_PATH "/home/hl/Share/CarCode/开源代码/理工开源/2K301/Loongson_2K300_301_LIB/tools/loongson-gnu-toolchain-8.3-x86_64-loongarch64-linux-gnu-rc1.6" CACHE PATH "Loongson toolchain path" FORCE)

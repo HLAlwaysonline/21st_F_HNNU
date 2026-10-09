@@ -1,0 +1,454 @@
+"""Momentary WASD control for the board's opt-in vision-host TCP endpoint."""
+
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Callable
+from urllib.parse import urlsplit
+
+from PySide6.QtCore import QEvent, QTimer, Qt
+from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
+from PySide6.QtWidgets import (
+    QAbstractSpinBox, QApplication, QComboBox, QGroupBox, QHBoxLayout,
+    QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QTextEdit,
+    QVBoxLayout, QWidget,
+)
+
+
+def wheel_pwm(keys: set[str], power: int) -> tuple[int, int]:
+    """Positive wheels drive forward; positive steering turns right."""
+    forward = int("W" in keys) - int("S" in keys)
+    turn = int("D" in keys) - int("A" in keys)
+    left, right = forward + turn, forward - turn
+    scale = max(1, abs(left), abs(right))
+    return round(left * power / scale), round(right * power / scale)
+
+
+class TeleopPanel(QGroupBox):
+    HEARTBEAT_SECONDS = 0.05
+    ACK_TIMEOUT_SECONDS = 0.35
+    HANDSHAKE_SECONDS = 2.0
+    MAX_BUFFER = 4096
+    MAX_QUEUED_BYTES = 128
+    KEY_NAMES = {
+        Qt.Key_W: "W", Qt.Key_S: "S", Qt.Key_A: "A", Qt.Key_D: "D",
+    }
+
+    def __init__(self, parent: QWidget, can_drive: Callable[[], bool]) -> None:
+        super().__init__("小车遥控（按住行驶，松开停车）", parent)
+        self._main_window = parent
+        self._can_drive = can_drive
+        self._ready = False
+        self._arming = False
+        self._armed = False
+        self._disarming = False
+        self._closed = False
+        self._rx = bytearray()
+        self._keys: set[str] = set()
+        self._mouse_keys: set[str] = set()
+        self._seq = 0
+        self._ack_seq = 0
+        self._pending_drives: dict[int, float] = {}
+        self._arm_first_seq = 1
+        self._last_ack = 0.0
+        self._last_drive = 0.0
+        self._deadline = 0.0
+        self._last_tick = time.monotonic()
+        self.setFocusPolicy(Qt.StrongFocus)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(9, 6, 9, 6)
+        layout.setSpacing(5)
+        connection_row = QHBoxLayout()
+        connection_row.setSpacing(8)
+        self.host_edit = QLineEdit()
+        self.host_edit.setPlaceholderText("板子 IP")
+        self.host_edit.setMaximumWidth(180)
+        self.port_spin = QSpinBox()
+        self.port_spin.setRange(1, 65535)
+        self.port_spin.setValue(8090)
+        self.port_spin.setFixedWidth(86)
+        self.code_edit = QLineEdit()
+        self.code_edit.setPlaceholderText("8 位配对码")
+        self.code_edit.setMaxLength(8)
+        self.code_edit.setFixedWidth(108)
+        self.code_edit.setToolTip("填写板端本次启动时输出的 8 位配对码；不会保存")
+        self.connect_button = QPushButton("连接遥控")
+        self.connect_button.clicked.connect(self._toggle_connection)
+        self.arm_button = QPushButton("启用 WASD")
+        self.arm_button.clicked.connect(self._toggle_arm)
+        self.power_spin = QSpinBox()
+        # Board handshake supplies the active firmware limit; keep this only
+        # as a conservative pre-connection value.
+        self.power_spin.setRange(0, 4000)
+        self.power_spin.setValue(600)
+        self.power_spin.setSingleStep(100)
+        self.power_spin.setFixedWidth(86)
+        self.power_spin.setToolTip("左右轮 PWM 上限；更改前先停用遥控")
+        self.stop_button = QPushButton("急停 / 停用（空格 / Esc）")
+        self.stop_button.setStyleSheet(
+            "QPushButton { background:#b8272e;color:white;font-weight:bold;padding:5px 9px; }"
+        )
+        self.stop_button.clicked.connect(lambda: self.disarm("已急停，请重新启用"))
+        for widget in (
+            QLabel("板子 IP"), self.host_edit, QLabel("端口"), self.port_spin,
+            QLabel("配对码"), self.code_edit,
+            self.connect_button, self.arm_button, QLabel("动力 PWM"),
+            self.power_spin,
+        ):
+            connection_row.addWidget(widget)
+        connection_row.addStretch(1)
+        layout.addLayout(connection_row)
+
+        drive_row = QHBoxLayout()
+        drive_row.setSpacing(8)
+        self.direction_buttons: dict[str, QPushButton] = {}
+        for key, title in (("W", "前进"), ("S", "后退"), ("A", "左转"), ("D", "右转")):
+            button = QPushButton(f"{key} {title}")
+            button.setFocusPolicy(Qt.NoFocus)
+            button.setFixedWidth(84)
+            button.pressed.connect(lambda name=key: self._mouse_direction(name, True))
+            button.released.connect(lambda name=key: self._mouse_direction(name, False))
+            self.direction_buttons[key] = button
+            drive_row.addWidget(button)
+        drive_row.addWidget(self.stop_button)
+        self.status_label = QLabel("未连接遥控；先连接实时图像和板端遥控服务")
+        self.status_label.setWordWrap(True)
+        drive_row.addWidget(self.status_label, 1)
+        layout.addLayout(drive_row)
+
+        self.socket = QTcpSocket(self)
+        self.socket.setReadBufferSize(self.MAX_BUFFER)
+        self.socket.connected.connect(self._connected)
+        self.socket.readyRead.connect(self._read_ready)
+        self.socket.disconnected.connect(self._disconnected)
+        self.socket.errorOccurred.connect(self._socket_error)
+        self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.setInterval(25)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start()
+        QApplication.instance().installEventFilter(self)
+        self._refresh_controls()
+
+    def suggest_host(self, source: str) -> None:
+        if self.socket.state() != QAbstractSocket.UnconnectedState:
+            return
+        try:
+            parsed = urlsplit(source if "://" in source else "//" + source)
+            host = parsed.hostname
+        except ValueError:
+            return
+        if host and not source.startswith("/") and not source.isdecimal():
+            self.host_edit.setText(host)
+
+    def _refresh_controls(self) -> None:
+        connected = self.socket.state() != QAbstractSocket.UnconnectedState
+        self.connect_button.setText("断开遥控" if connected else "连接遥控")
+        self.host_edit.setEnabled(not connected)
+        self.port_spin.setEnabled(not connected)
+        self.power_spin.setEnabled(not (self._armed or self._arming))
+        self.code_edit.setEnabled(not (self._armed or self._arming))
+        self.arm_button.setEnabled(self._ready and not self._disarming)
+        self.arm_button.setText("停用 WASD" if self._armed or self._arming else "启用 WASD")
+        for button in self.direction_buttons.values():
+            button.setEnabled(self._armed)
+
+    def _clear_inputs(self) -> None:
+        self._keys.clear()
+        self._mouse_keys.clear()
+        for button in self.direction_buttons.values():
+            button.setDown(False)
+
+    def _toggle_connection(self) -> None:
+        if self.socket.state() != QAbstractSocket.UnconnectedState:
+            self._drop_connection("遥控已断开")
+            return
+        host = self.host_edit.text().strip()
+        if not host or "://" in host or "/" in host or any(c.isspace() for c in host):
+            self.status_label.setText("请填写板子 IP 或主机名，图像流端口与遥控端口不同")
+            return
+        self._clear_inputs()
+        self._rx.clear()
+        self._ready = self._arming = self._armed = self._disarming = False
+        self._seq = self._ack_seq = 0
+        self._pending_drives.clear()
+        self._deadline = time.monotonic() + self.HANDSHAKE_SECONDS
+        self.status_label.setText("正在连接遥控服务…")
+        self.socket.connectToHost(host, self.port_spin.value())
+        self._refresh_controls()
+
+    def _connected(self) -> None:
+        self.socket.setSocketOption(QAbstractSocket.LowDelayOption, 1)
+        self.status_label.setText("已连接，等待板端遥控握手…")
+        self._refresh_controls()
+
+    def _drop_connection(self, reason: str) -> None:
+        # abort discards Qt's queued motion commands; the board stops on EOF.
+        self._ready = self._arming = self._armed = self._disarming = False
+        self._clear_inputs()
+        self._deadline = 0.0
+        self._pending_drives.clear()
+        self.socket.abort()
+        self._rx.clear()
+        self.status_label.setText(reason)
+        self._refresh_controls()
+
+    def _disconnected(self) -> None:
+        self._ready = self._arming = self._armed = self._disarming = False
+        self._clear_inputs()
+        self._deadline = 0.0
+        self._pending_drives.clear()
+        self.status_label.setText("遥控连接已断开，已停用")
+        self._refresh_controls()
+
+    def _socket_error(self, _error: QAbstractSocket.SocketError) -> None:
+        self._drop_connection("遥控连接异常，已停用：" + self.socket.errorString())
+
+    def _write(self, line: str) -> bool:
+        if self.socket.state() != QAbstractSocket.ConnectedState:
+            return False
+        data = line.encode("ascii")
+        if self.socket.bytesToWrite() + len(data) > self.MAX_QUEUED_BYTES:
+            self._drop_connection("遥控发送阻塞，已断开停车")
+            return False
+        if self.socket.write(data) != len(data):
+            self._drop_connection("遥控发送失败，已断开停车")
+            return False
+        return True
+
+    @staticmethod
+    def _is_editor(widget: object) -> bool:
+        while isinstance(widget, QWidget):
+            if isinstance(widget, (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)):
+                return True
+            if isinstance(widget, QComboBox) and widget.isEditable():
+                return True
+            widget = widget.parentWidget()
+        return False
+
+    def _context_ok(self) -> bool:
+        app = QApplication.instance()
+        return (
+            app.activeWindow() is self._main_window
+            and self._main_window.isVisible()
+            and not self._main_window.isMinimized()
+            and app.activeModalWidget() is None
+            and app.activePopupWidget() is None
+            and not self._is_editor(app.focusWidget())
+            and self._can_drive()
+        )
+
+    def _toggle_arm(self) -> None:
+        if self._armed or self._arming:
+            self.disarm("遥控已停用")
+            return
+        if not self._ready or self._disarming:
+            return
+        code = self.code_edit.text().strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{8}", code):
+            self.status_label.setText("请填写板端本次启动时输出的 8 位十六进制配对码")
+            return
+        self.setFocus(Qt.OtherFocusReason)
+        if not self._context_ok():
+            self.status_label.setText("启用失败：请保持上位机在前台，并连接正在更新的实时图像")
+            return
+        self._clear_inputs()
+        self._arming = True
+        self._deadline = time.monotonic() + self.HANDSHAKE_SECONDS
+        if self._write(f"ARM {code.lower()}\n"):
+            self.status_label.setText("正在启用，等待板端确认…")
+        self._refresh_controls()
+
+    def disarm(self, reason: str = "遥控已停用") -> None:
+        was_active = self._armed or self._arming
+        self._clear_inputs()
+        if self._armed:
+            # A zero command is queued immediately, followed by protocol disarm.
+            self._send_drive()
+        self._armed = self._arming = False
+        if was_active and self._ready:
+            self._disarming = True
+            self._deadline = time.monotonic() + self.ACK_TIMEOUT_SECONDS
+            self._write("DISARM\n")
+        if was_active or self.socket.state() != QAbstractSocket.UnconnectedState:
+            self.status_label.setText(reason)
+        self._refresh_controls()
+
+    def _send_drive(self) -> None:
+        if not self._armed:
+            return
+        left, right = wheel_pwm(self._keys | self._mouse_keys, self.power_spin.value())
+        self._seq += 1
+        self._last_drive = time.monotonic()
+        if self._write(f"DRIVE {self._seq} {left} {right}\n"):
+            self._pending_drives[self._seq] = self._last_drive
+            if len(self._pending_drives) > 128:
+                self._drop_connection("遥控待确认指令过多，已断开停车")
+                return
+            self.status_label.setText(f"遥控已启用 · 左轮 {left} / 右轮 {right} · 松键停车")
+
+    def _mouse_direction(self, key: str, pressed: bool) -> None:
+        if not self._armed:
+            return
+        if not self._context_ok():
+            self.disarm("画面或操作焦点已变化，遥控已停用")
+            return
+        if pressed:
+            self._mouse_keys.add(key)
+        else:
+            self._mouse_keys.discard(key)
+        self._send_drive()
+
+    def _read_ready(self) -> None:
+        self._rx.extend(bytes(self.socket.readAll()))
+        if len(self._rx) > self.MAX_BUFFER:
+            self._drop_connection("遥控响应过长，已断开")
+            return
+        while b"\n" in self._rx:
+            raw, _, rest = self._rx.partition(b"\n")
+            self._rx = bytearray(rest)
+            if len(raw) > 128:
+                self._drop_connection("遥控响应格式错误，已断开")
+                return
+            try:
+                line = raw.decode("ascii").rstrip("\r")
+            except UnicodeDecodeError:
+                self._drop_connection("遥控响应编码错误，已断开")
+                return
+            self._handle_line(line)
+            if self.socket.state() != QAbstractSocket.ConnectedState:
+                return
+
+    def _handle_line(self, line: str) -> None:
+        now = time.monotonic()
+        if not self._ready:
+            match = re.fullmatch(r"VH1 READY ([0-9]{1,5}) ([0-9]{1,4})", line)
+            if not match or not 1 <= int(match[1]) <= 10000 or not 100 <= int(match[2]) <= 300:
+                self._drop_connection("不是兼容的遥控服务，请检查板端程序和端口")
+                return
+            self.power_spin.setMaximum(int(match[1]))
+            self._ready = True
+            self._deadline = 0.0
+            self.status_label.setText("遥控已连接 · 未启用，点击“启用 WASD”后按住 WASD 行驶")
+            self._refresh_controls()
+            return
+        if line == "ARMED":
+            if self._disarming:
+                return  # DISARM is already queued behind an in-flight ARM.
+            if not self._arming:
+                self._drop_connection("板端意外启用遥控，已断开停车")
+                return
+            if not self._context_ok():
+                self.disarm("启用条件已变化，遥控已停用")
+                return
+            self._arming = False
+            self._armed = True
+            self._deadline = 0.0
+            self._last_ack = self._last_tick = now
+            self._arm_first_seq = self._seq + 1
+            self._pending_drives.clear()
+            self._clear_inputs()
+            self._send_drive()
+            self._refresh_controls()
+        elif line == "DISARMED":
+            self._armed = self._arming = self._disarming = False
+            self._deadline = 0.0
+            self._pending_drives.clear()
+            self._clear_inputs()
+            self._refresh_controls()
+        elif re.fullmatch(r"ACK [0-9]{1,18}", line):
+            seq = int(line[4:])
+            if seq > self._seq or seq <= 0:
+                self._drop_connection("遥控确认序号错误，已断开停车")
+            elif seq > self._ack_seq:
+                sent_at = self._pending_drives.get(seq)
+                if sent_at is not None and now - sent_at > self.ACK_TIMEOUT_SECONDS:
+                    self._drop_connection("遥控指令确认延迟过大，已断开停车")
+                    return
+                self._ack_seq = seq
+                self._pending_drives = {
+                    pending_seq: stamp for pending_seq, stamp in self._pending_drives.items()
+                    if pending_seq > seq
+                }
+                if self._armed and seq >= self._arm_first_seq:
+                    self._last_ack = now
+        elif line.startswith("STOPPED "):
+            self._armed = self._arming = self._disarming = False
+            self._deadline = 0.0
+            self._pending_drives.clear()
+            self._clear_inputs()
+            detail = {"timeout": "控制指令超时", "camera": "板端图像超时"}.get(line[8:], line[8:])
+            self.status_label.setText(f"板端已停车：{detail}；请检查后重新启用")
+            self._refresh_controls()
+        else:
+            self._drop_connection("板端遥控错误，已断开停车：" + line)
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        gap = now - self._last_tick
+        self._last_tick = now
+        if self._deadline and now > self._deadline:
+            self._drop_connection("遥控握手或停用确认超时，已断开")
+            return
+        if self._armed or self._arming:
+            if not self._context_ok():
+                self.disarm("实时图像中断、窗口失焦或正在编辑，遥控已停用")
+                return
+        if self._armed:
+            oldest_pending = next(iter(self._pending_drives.values()), now)
+            if (gap >= 0.30 or now - self._last_ack > self.ACK_TIMEOUT_SECONDS
+                    or now - oldest_pending > self.ACK_TIMEOUT_SECONDS):
+                self._drop_connection("遥控响应超时，已断开停车，请重新连接")
+            elif now - self._last_drive >= self.HEARTBEAT_SECONDS:
+                self._send_drive()
+
+    def eventFilter(self, watched: object, event: QEvent) -> bool:
+        if self._closed or not (self._armed or self._arming):
+            return False
+        kind = event.type()
+        if kind in (QEvent.KeyPress, QEvent.KeyRelease):
+            key = event.key()
+            if key in (Qt.Key_Space, Qt.Key_Escape):
+                if kind == QEvent.KeyPress:
+                    self.disarm("已急停，请重新启用")
+                return True
+            if kind == QEvent.KeyPress and event.modifiers() & (
+                Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
+            ):
+                self.disarm("正在使用快捷键，遥控已停用")
+                return False
+            if key in self.KEY_NAMES and self._armed:
+                if event.isAutoRepeat():
+                    return True
+                if not self._context_ok():
+                    self.disarm("画面或操作焦点已变化，遥控已停用")
+                    return False
+                name = self.KEY_NAMES[key]
+                if kind == QEvent.KeyPress:
+                    self._keys.add(name)
+                else:
+                    self._keys.discard(name)
+                self._send_drive()
+                return True
+        elif kind in (QEvent.FocusIn, QEvent.MouseButtonPress) and self._is_editor(watched):
+            self.disarm("正在编辑参数，遥控已停用")
+        elif kind == QEvent.WindowDeactivate and watched is self._main_window:
+            self.disarm("窗口失去焦点，遥控已停用")
+        elif kind in (QEvent.Hide, QEvent.Close, QEvent.WindowStateChange) and watched is self._main_window:
+            self.disarm("遥控窗口已关闭或最小化，遥控已停用")
+        elif kind == QEvent.ApplicationStateChange:
+            if QApplication.instance().applicationState() != Qt.ApplicationActive:
+                self.disarm("上位机已切换到后台，遥控已停用")
+        elif kind == QEvent.Show and isinstance(watched, QWidget) and watched.isModal():
+            self.disarm("对话框已打开，遥控已停用")
+        return False
+
+    def shutdown(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self.timer.stop()
+        QApplication.instance().removeEventFilter(self)
+        self._drop_connection("遥控已关闭")

@@ -1,0 +1,352 @@
+"""Qt loopback tests; no board or motor hardware is contacted."""
+
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QKeyEvent, QMouseEvent
+from PySide6.QtNetwork import QAbstractSocket, QHostAddress, QTcpServer
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QVBoxLayout, QWidget
+
+from teleop_panel import TeleopPanel, wheel_pwm
+
+
+class FakeBoard:
+    def __init__(self):
+        self.server = QTcpServer()
+        if not self.server.listen(QHostAddress.LocalHost, 0):
+            raise RuntimeError(self.server.errorString())
+        self.server.newConnection.connect(self.accept)
+        self.client = None
+        self.lines = []
+        self.buffer = bytearray()
+        self.send_acks = self.send_arm = self.send_disarm = True
+        self.banner = b"VH1 READY 1600 300\n"
+
+    def accept(self):
+        self.client = self.server.nextPendingConnection()
+        self.client.readyRead.connect(self.read)
+        self.client.write(self.banner)
+
+    def send(self, text):
+        self.client.write(text.encode("ascii"))
+        self.client.flush()
+
+    def read(self):
+        self.buffer.extend(bytes(self.client.readAll()))
+        while b"\n" in self.buffer:
+            raw, _, tail = self.buffer.partition(b"\n")
+            self.buffer = bytearray(tail)
+            line = raw.decode("ascii")
+            self.lines.append(line)
+            if line == "ARM 1234abcd" and self.send_arm:
+                self.send("ARMED\n")
+            elif line.startswith("ARM ") and line != "ARM 1234abcd":
+                self.send("ERROR pairing\n")
+            elif line == "DISARM" and self.send_disarm:
+                self.send("DISARMED\n")
+            elif line.startswith("DRIVE ") and self.send_acks:
+                self.send("ACK " + line.split()[1] + "\n")
+
+    def drives(self):
+        return [tuple(map(int, line.split()[1:])) for line in self.lines if line.startswith("DRIVE ")]
+
+    def close(self):
+        if self.client:
+            self.client.abort()
+        self.server.close()
+
+
+class TeleopPanelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.board = FakeBoard()
+        self.video_ok = True
+        self.window = QWidget()
+        layout = QVBoxLayout(self.window)
+        self.editor = QLineEdit()
+        layout.addWidget(self.editor)
+        self.panel = TeleopPanel(self.window, lambda: self.video_ok)
+        layout.addWidget(self.panel)
+        self.panel.host_edit.setText("127.0.0.1")
+        self.panel.port_spin.setValue(self.board.server.serverPort())
+        self.panel.code_edit.setText("1234ABCD")
+        self.window.show()
+        self.window.activateWindow()
+        self.panel.setFocus()
+        QTest.qWait(15)
+
+    def tearDown(self):
+        self.panel.shutdown()
+        self.board.close()
+        self.window.close()
+        self.window.deleteLater()
+        QTest.qWait(5)
+
+    def wait_for(self, predicate, timeout=700):
+        end = time.monotonic() + timeout / 1000
+        while not predicate() and time.monotonic() < end:
+            QTest.qWait(5)
+        self.assertTrue(predicate(), self.panel.status_label.text())
+
+    def connect(self):
+        self.panel.connect_button.click()
+        self.wait_for(lambda: self.panel._ready)
+
+    def arm(self):
+        if not self.panel._ready:
+            self.connect()
+        self.panel.arm_button.click()
+        self.wait_for(lambda: self.panel._armed)
+        self.wait_for(lambda: bool(self.board.drives()))
+        self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+
+    def press(self, key):
+        QTest.keyPress(self.panel, key)
+        QTest.qWait(12)
+
+    def release(self, key):
+        QTest.keyRelease(self.panel, key)
+        QTest.qWait(12)
+
+    def test_hold_diagonal_release_and_opposite_keys(self):
+        self.arm()
+        self.press(Qt.Key_W)
+        self.assertEqual(self.board.drives()[-1][1:], (600, 600))
+        QTest.qWait(120)
+        self.assertGreaterEqual(len(self.board.drives()), 4)
+        self.press(Qt.Key_D)
+        self.assertEqual(self.board.drives()[-1][1:], (600, 0))
+        self.release(Qt.Key_D)
+        self.press(Qt.Key_S)
+        self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+        self.release(Qt.Key_W)
+        self.assertEqual(self.board.drives()[-1][1:], (-600, -600))
+        self.release(Qt.Key_S)
+        self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+        seqs = [drive[0] for drive in self.board.drives()]
+        self.assertEqual(seqs, sorted(set(seqs)))
+
+    def test_auto_repeat_release_does_not_drop_held_motion(self):
+        self.arm()
+        self.press(Qt.Key_A)
+        for kind in (QEvent.KeyRelease, QEvent.KeyPress):
+            QApplication.sendEvent(self.panel, QKeyEvent(kind, Qt.Key_A, Qt.NoModifier, "a", True))
+        QTest.qWait(70)
+        self.assertEqual(self.board.drives()[-1][1:], (-600, 600))
+        self.release(Qt.Key_A)
+        self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+
+    def test_emergency_stop_clears_keys_and_rearm_starts_zero(self):
+        self.arm()
+        self.press(Qt.Key_W)
+        self.press(Qt.Key_Space)
+        self.wait_for(lambda: not self.panel._disarming)
+        self.assertFalse(self.panel._armed)
+        self.assertEqual(self.board.lines[-1], "DISARM")
+        self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+        before = len(self.board.drives())
+        self.panel.arm_button.click()
+        self.wait_for(lambda: len(self.board.drives()) > before)
+        self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+        self.assertFalse(self.panel._keys)
+
+    def test_editor_focus_disarms_and_typing_works_when_disarmed(self):
+        self.arm()
+        self.press(Qt.Key_W)
+        self.editor.setFocus()
+        self.wait_for(lambda: "DISARM" in self.board.lines)
+        self.assertFalse(self.panel._armed)
+        self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+        QTest.keyClicks(self.editor, "wasd")
+        self.assertEqual(self.editor.text(), "wasd")
+
+    def test_modified_shortcuts_stop_instead_of_driving(self):
+        for modifier in (Qt.ControlModifier, Qt.AltModifier, Qt.MetaModifier):
+            with self.subTest(modifier=modifier):
+                self.arm()
+                self.press(Qt.Key_W)
+                before = len(self.board.drives())
+                QApplication.sendEvent(self.panel, QKeyEvent(
+                    QEvent.KeyPress, Qt.Key_S, modifier, "s",
+                ))
+                self.wait_for(lambda: not self.panel._disarming)
+                self.assertFalse(self.panel._armed)
+                self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+                self.assertTrue(all(drive[1:] == (0, 0) for drive in self.board.drives()[before:]))
+
+    def test_window_deactivation_disarms(self):
+        self.arm()
+        self.press(Qt.Key_D)
+        QApplication.sendEvent(self.window, QEvent(QEvent.WindowDeactivate))
+        self.wait_for(lambda: "DISARM" in self.board.lines)
+        self.assertFalse(self.panel._armed)
+        self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+
+    def test_video_loss_disarms(self):
+        self.arm()
+        self.press(Qt.Key_W)
+        self.video_ok = False
+        self.wait_for(lambda: "DISARM" in self.board.lines)
+        self.assertFalse(self.panel._armed)
+        self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+
+    def test_opening_modal_dialog_disarms(self):
+        self.arm()
+        self.press(Qt.Key_W)
+        dialog = QDialog(self.window)
+        dialog.setModal(True)
+        dialog.show()
+        try:
+            self.wait_for(lambda: "DISARM" in self.board.lines)
+            self.assertFalse(self.panel._armed)
+            self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+        finally:
+            dialog.close()
+
+    def test_handshake_timeout_does_not_enable_controls(self):
+        self.board.banner = b""
+        self.panel.HANDSHAKE_SECONDS = 0.1
+        self.panel.connect_button.click()
+        self.wait_for(lambda: self.board.client is not None)
+        self.wait_for(lambda: self.panel.socket.state() == QAbstractSocket.UnconnectedState)
+        self.assertFalse(self.panel.arm_button.isEnabled())
+        self.assertFalse(self.board.lines)
+
+    def test_event_loop_stall_cannot_resume_held_motion(self):
+        self.arm()
+        self.press(Qt.Key_W)
+        count = len(self.board.drives())
+        # Simulate a stalled GUI: the next timer must disconnect before writing.
+        self.panel._last_tick = time.monotonic() - 0.31
+        self.panel._tick()
+        self.assertFalse(self.panel._armed)
+        QTest.qWait(25)
+        self.assertEqual(len(self.board.drives()), count)
+        self.assertEqual(self.panel.socket.state(), QAbstractSocket.UnconnectedState)
+
+    def test_missing_ack_disconnects_without_reconnect(self):
+        self.arm()
+        self.board.send_acks = False
+        self.press(Qt.Key_W)
+        self.wait_for(lambda: self.panel.socket.state() == QAbstractSocket.UnconnectedState)
+        self.assertFalse(self.panel._armed)
+        QTest.qWait(80)
+        self.assertEqual(self.panel.socket.state(), QAbstractSocket.UnconnectedState)
+
+    def test_pairing_validation_and_wrong_code_rejected(self):
+        self.connect()
+        self.panel.code_edit.clear()
+        self.panel.arm_button.click()
+        QTest.qWait(15)
+        self.assertFalse(self.board.lines)
+        self.panel.code_edit.setText("badc0ffe")
+        self.panel.arm_button.click()
+        self.wait_for(lambda: self.panel.socket.state() == QAbstractSocket.UnconnectedState)
+        self.assertFalse(self.panel._armed)
+
+    def test_late_armed_after_cancel_does_not_send_motion(self):
+        self.board.send_arm = self.board.send_disarm = False
+        self.connect()
+        self.panel.arm_button.click()
+        self.wait_for(lambda: "ARM 1234abcd" in self.board.lines)
+        self.panel.disarm("取消启用")
+        self.wait_for(lambda: "DISARM" in self.board.lines)
+        self.board.send("ARMED\nDISARMED\n")
+        self.wait_for(lambda: not self.panel._disarming)
+        self.assertFalse(self.panel._armed)
+        self.assertFalse(self.board.drives())
+
+    def test_board_watchdog_notice_disarms_without_auto_rearm(self):
+        self.arm()
+        self.press(Qt.Key_W)
+        self.board.send("STOPPED camera\n")
+        self.wait_for(lambda: not self.panel._armed)
+        before = len(self.board.drives())
+        QTest.qWait(100)
+        self.assertEqual(len(self.board.drives()), before)
+        self.assertIn("板端图像超时", self.panel.status_label.text())
+
+    def test_duplicate_ack_cannot_keep_dead_connection_alive(self):
+        self.arm()
+        self.wait_for(lambda: self.panel._ack_seq > 0)
+        self.board.send_acks = False
+        self.panel._last_ack -= 0.4
+        self.board.send(f"ACK {self.panel._ack_seq}\n")
+        self.wait_for(lambda: self.panel.socket.state() == QAbstractSocket.UnconnectedState)
+        self.assertFalse(self.panel._armed)
+
+    def test_increasing_but_delayed_ack_disconnects(self):
+        self.board.send_acks = False
+        self.arm()
+        seq = self.board.drives()[-1][0]
+        self.panel._pending_drives[seq] = time.monotonic() - 0.36
+        self.board.send(f"ACK {seq}\n")
+        self.wait_for(lambda: self.panel.socket.state() == QAbstractSocket.UnconnectedState)
+        self.assertFalse(self.panel._armed)
+
+    def test_old_pending_drive_times_out_even_after_recent_ack(self):
+        self.arm()
+        self.wait_for(lambda: self.panel._ack_seq > 0)
+        self.board.send_acks = False
+        self.press(Qt.Key_W)
+        seq = self.board.drives()[-1][0]
+        self.panel._pending_drives[seq] = time.monotonic() - 0.36
+        self.panel._last_ack = time.monotonic()
+        self.panel._tick()
+        self.assertFalse(self.panel._armed)
+        self.assertEqual(self.panel.socket.state(), QAbstractSocket.UnconnectedState)
+
+    def test_future_ack_and_bad_banner_disconnect(self):
+        self.connect()
+        self.board.send("ACK 999999\n")
+        self.wait_for(lambda: not self.panel._ready)
+        self.board.banner = b"HTTP/1.1 200 OK\n"
+        self.panel.connect_button.click()
+        self.wait_for(lambda: self.panel.socket.state() == QAbstractSocket.UnconnectedState)
+        self.assertFalse(self.panel._armed)
+
+    def test_mouse_hold_release(self):
+        self.arm()
+        button = self.panel.direction_buttons["S"]
+        QTest.mousePress(button, Qt.LeftButton)
+        QTest.qWait(15)
+        self.assertEqual(self.board.drives()[-1][1:], (-600, -600))
+        QTest.mouseRelease(button, Qt.LeftButton)
+        QTest.qWait(15)
+        self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+
+    def test_mouse_drag_out_and_release_clears_motion(self):
+        self.arm()
+        button = self.panel.direction_buttons["W"]
+        QTest.mousePress(button, Qt.LeftButton)
+        QTest.qWait(15)
+        self.assertEqual(self.board.drives()[-1][1:], (600, 600))
+        outside = QPoint(-15, -15)
+        QApplication.sendEvent(button, QMouseEvent(
+            QEvent.MouseMove, QPointF(outside), QPointF(button.mapToGlobal(outside)),
+            Qt.NoButton, Qt.LeftButton, Qt.NoModifier,
+        ))
+        QTest.mouseRelease(button, Qt.LeftButton, pos=outside)
+        QTest.qWait(15)
+        self.assertFalse(self.panel._mouse_keys)
+        self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+
+    def test_axes_are_limited_to_selected_power(self):
+        self.assertEqual(wheel_pwm({"W", "D"}, 600), (600, 0))
+        self.assertEqual(wheel_pwm({"W", "S", "A", "D"}, 600), (0, 0))
+        self.assertEqual(wheel_pwm({"S", "A"}, 600), (-600, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

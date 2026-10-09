@@ -1,0 +1,200 @@
+// Native-only protocol / watchdog test. No GPIO, PWM or camera libraries linked.
+// g++ -std=c++11 -pthread -Iuser_app/inc user_app/tests/teleop_test.cpp -o /tmp/teleop_test
+// /tmp/teleop_test --serve 0 : loopback fake server, prints LISTEN <port>, code=1234abcd.
+#define TELEOP_TEST_BUILD
+#include "../src/teleop.cpp"
+#include <cassert>
+#include <csignal>
+
+namespace
+{
+std::atomic<bool> serving{true};
+void stop(int) { serving.store(false); }
+
+int port_of(int listener)
+{
+    sockaddr_in address{};
+    socklen_t length = sizeof(address);
+    assert(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+    return ntohs(address.sin_port);
+}
+
+class Client
+{
+public:
+    explicit Client(int port)
+    {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        assert(fd >= 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = htons(port);
+        assert(connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+        timeval timeout{2, 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    }
+    ~Client() { if (fd >= 0) close(fd); }
+    void send_text(const std::string& message)
+    {
+        assert(send(fd, message.data(), message.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(message.size()));
+    }
+    std::string line()
+    {
+        std::string result;
+        char byte;
+        while (recv(fd, &byte, 1, 0) == 1)
+        {
+            if (byte == '\n') return result;
+            result += byte;
+        }
+        return result;
+    }
+    void hangup() { close(fd); fd = -1; }
+    int fd;
+};
+
+void await_output(std::atomic<int>& left, std::atomic<int>& right, int l, int r)
+{
+    const auto start = teleop::now_ms();
+    while ((left.load() != l || right.load() != r) && teleop::now_ms() - start < 200)
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    assert(left.load() == l && right.load() == r);
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    const bool serve = argc == 3 && std::string(argv[1]) == "--serve";
+    const int requested_port = serve ? std::stoi(argv[2]) : 0;
+    assert(requested_port >= 0 && requested_port <= 65535);
+    const int listener = teleop::make_listener(static_cast<std::uint16_t>(requested_port), INADDR_LOOPBACK);
+    assert(listener >= 0);
+    const int port = port_of(listener);
+    std::atomic<std::int64_t> camera{teleop::now_ms()};
+    std::atomic<int> left{0}, right{0};
+    teleop::ControlServer server(listener, serving, camera, [&](int l, int r) {
+        if (serve && (left.load() != l || right.load() != r))
+            std::cout << "OUTPUT " << l << ' ' << r << std::endl;
+        left.store(l);
+        right.store(r);
+    }, "1234abcd");
+    std::thread worker([&] { server.run(); });
+    if (serve)
+    {
+        signal(SIGINT, stop);
+        signal(SIGTERM, stop);
+        std::cout << "LISTEN " << port << std::endl;
+        while (serving.load())
+        {
+            camera.store(teleop::now_ms());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        worker.join();
+        close(listener);
+        return 0;
+    }
+
+    // Invalid pairing cannot arm, fragmented messages and combinations preserve sequence.
+    {
+        Client client(port);
+        assert(client.line() == "VH1 READY 4000 300");
+        client.send_text("ARM wrong\n");
+        assert(client.line() == "ERROR pairing");
+        await_output(left, right, 0, 0);
+    }
+    {
+        Client client(port);
+        assert(client.line() == "VH1 READY 4000 300");
+        camera.store(teleop::now_ms());
+        client.send_text("ARM 1234");
+        client.send_text("abcd\nDRIVE 1 700 350\n");
+        assert(client.line() == "ARMED");
+        assert(client.line() == "ACK 1");
+        await_output(left, right, 700, 350);
+
+        // Second controller must not take ownership or stop the first controller.
+        Client busy(port);
+        assert(busy.line() == "ERROR busy");
+        await_output(left, right, 700, 350);
+
+        const auto start = teleop::now_ms();
+        assert(client.line() == "STOPPED timeout");
+        assert(teleop::now_ms() - start < 450);
+        await_output(left, right, 0, 0);
+        client.send_text("DRIVE 2 700 700\n");
+        assert(client.line() == "ERROR disarmed");
+    }
+    {
+        Client client(port);
+        assert(client.line() == "VH1 READY 4000 300");
+        camera.store(teleop::now_ms());
+        client.send_text("ARM 1234abcd\nDRIVE 1 -500 500\n");
+        assert(client.line() == "ARMED");
+        assert(client.line() == "ACK 1");
+        await_output(left, right, -500, 500);
+        camera.store(teleop::now_ms() - 1001);
+        assert(client.line() == "STOPPED camera");
+        await_output(left, right, 0, 0);
+        camera.store(teleop::now_ms());
+        client.send_text("ARM 1234abcd\nDRIVE 2 500 500\nDISARM\n");
+        assert(client.line() == "ARMED");
+        assert(client.line() == "ACK 2");
+        assert(client.line() == "DISARMED");
+        await_output(left, right, 0, 0);
+        client.send_text("ARM 1234abcd\nDRIVE 3 500 500\n");
+        assert(client.line() == "ARMED");
+        assert(client.line() == "ACK 3");
+        client.hangup();
+        await_output(left, right, 0, 0);
+    }
+    const std::string bad[] = {
+        "DRIVE 1 70000 0\n", "DRIVE 1 0 -1601\n", "DRIVE 1 2 3 junk\n",
+        "DRIVE 18446744073709551616 2 3\n", std::string(1100, 'x') + "\n",
+        "DRIVE 0 0 0\n", "DRIVE 1 0.1 0\n"};
+    for (const auto& message : bad)
+    {
+        Client client(port);
+        assert(client.line() == "VH1 READY 4000 300");
+        camera.store(teleop::now_ms());
+        client.send_text("ARM 1234abcd\nDRIVE 1 500 500\n");
+        assert(client.line() == "ARMED");
+        assert(client.line() == "ACK 1");
+        client.send_text(message);
+        assert(client.line().compare(0, 6, "ERROR ") == 0);
+        await_output(left, right, 0, 0);
+    }
+    {
+        Client client(port);
+        assert(client.line() == "VH1 READY 4000 300");
+        camera.store(teleop::now_ms());
+        client.send_text("ARM 1234abcd\nDRIVE 8 1600 -1600\n");
+        assert(client.line() == "ARMED");
+        assert(client.line() == "ACK 8");
+        client.send_text("DRIVE 8 100 100\n");
+        assert(client.line() == "ERROR sequence");
+        await_output(left, right, 0, 0);
+    }
+    {
+        Client client(port);
+        assert(client.line() == "VH1 READY 4000 300");
+        camera.store(teleop::now_ms() - 1001);
+        client.send_text("ARM 1234abcd\n");
+        assert(client.line() == "ERROR camera_unavailable");
+        await_output(left, right, 0, 0);
+    }
+    {
+        Client client(port);
+        assert(client.line() == "VH1 READY 4000 300");
+        camera.store(teleop::now_ms());
+        client.send_text("ARM 1234abcd\nDRIVE 1 500 500\n");
+        assert(client.line() == "ARMED");
+        assert(client.line() == "ACK 1");
+        await_output(left, right, 500, 500);
+        serving.store(false);
+        worker.join();
+        await_output(left, right, 0, 0);
+    }
+    close(listener);
+    std::cout << "PASS: pairing, fragmentation, exclusive owner, timeout, camera stall, rearm, disarm, disconnect, validation, sequence, shutdown\n";
+}

@@ -16,3 +16,36 @@ bin-release/
 # Project files, i.e. `.project`, `.actionScriptProperties` and `.flexProperties`
 # should NOT be excluded as they contain compiler settings and other important
 # information for Eclipse / Flash Builder.
+
+# Local build outputs and caches (keep source and hardware drawings)
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.venv/
+venv/
+*.o
+*.o.d
+*.log
+
+# Unpacked vendor toolchains/dependencies; upstream archives remain tracked.
+/Loongson_2K300_301_LIB/tools/loongson-gnu-toolchain-*/
+/Loongson_2K300_301_LIB/tools/LQ_Dep_libs/*_install/
+/Loongson_2K300_301_LIB/.vscode/
+
+# Temporary camera captures, not hardware documentation images
+vision_gray.png
+vision_binary.png
+vision_start.png
+vision_trace.png
+
+# Local credentials: never commit secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
