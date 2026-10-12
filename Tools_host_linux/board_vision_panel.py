@@ -43,6 +43,10 @@ class BoardVisionDialog(QDialog):
         self._initial_state = True
         self._pending_apply: tuple[int, ...] | None = None
         self._error_text = ""
+        self.image_fps = 0.0
+        self._image_count = 0
+        self._image_fps_since = time.monotonic()
+        self._stream_status = ""
         self.stream = MjpegStream()
         self.stream_sequence = 0
         self.debug_port = debug_port
@@ -170,6 +174,11 @@ class BoardVisionDialog(QDialog):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll)
         self.timer.start(100)
+        # Image refresh must not inherit the slower diagnostic polling cadence.
+        self.image_timer = QTimer(self)
+        self.image_timer.setTimerType(Qt.PreciseTimer)
+        self.image_timer.timeout.connect(self._poll_image)
+        self.image_timer.start(33)
 
     @staticmethod
     def _spin(minimum: int, maximum: int, value: int) -> QSpinBox:
@@ -204,6 +213,10 @@ class BoardVisionDialog(QDialog):
     def _connected(self) -> None:
         host = self.host_edit.text().strip()
         self._connected_at = time.monotonic()
+        self._image_fps_since = self._connected_at
+        self._image_count = 0
+        self.image_fps = 0.0
+        self._stream_status = ""
         self.apply_button.setEnabled(False)
         self.stream_sequence = 0
         self.stream.start(f"http://{host}:{self.image_port}/stream")
@@ -211,6 +224,7 @@ class BoardVisionDialog(QDialog):
         self.status_label.setText("已连接板端，等待 C++ 扫线结果…")
 
     def _disconnected(self) -> None:
+        self.image_fps = 0.0
         self.apply_button.setEnabled(False)
         self.stream.stop()
         self.canvas.set_frame(None)
@@ -228,6 +242,7 @@ class BoardVisionDialog(QDialog):
         self.socket.abort()
         self._input.clear()
         self._pending_apply = None
+        self.image_fps = 0.0
         self.canvas.set_frame(None)
         self.result_label.setText("板端结果：—")
         self.path_label.setText("板端前瞻偏差：—")
@@ -381,17 +396,29 @@ class BoardVisionDialog(QDialog):
             else:
                 self.status_label.setText("已接收板端 C++ 结果；参数仅在本次板端运行期间有效。")
 
-    def _poll(self) -> None:
+    def _poll_image(self) -> None:
         if self.socket.state() != QAbstractSocket.ConnectedState:
             return
-        self.socket.write(b"GET\n")
         sequence, data, status = self.stream.latest(self.stream_sequence)
+        self._stream_status = status
         if data is not None:
             self.stream_sequence = sequence
             frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
             if frame is not None:
                 self.canvas.set_frame(frame)
                 self._last_image_at = time.monotonic()
+                self._image_count += 1
+        now = time.monotonic()
+        elapsed = now - self._image_fps_since
+        if elapsed >= 1:
+            self.image_fps = self._image_count / elapsed
+            self._image_count = 0
+            self._image_fps_since = now
+
+    def _poll(self) -> None:
+        if self.socket.state() != QAbstractSocket.ConnectedState:
+            return
+        self.socket.write(b"GET\n")
         now = time.monotonic()
         if (self._connected_at and now - self._connected_at > 2 and
             (not self._last_state_at or now - self._last_state_at > 2)):
@@ -401,8 +428,8 @@ class BoardVisionDialog(QDialog):
         elif (self._connected_at and now - self._connected_at > 2 and
               (not self._last_image_at or now - self._last_image_at > 2)):
             self.status_label.setText("板端 8081 叠加图超过 2 秒没有新画面。")
-        elif "正在重连" in status:
-            self.status_label.setText("板端叠加图中断，正在重连：" + status)
+        elif "正在重连" in self._stream_status:
+            self.status_label.setText("板端叠加图中断，正在重连：" + self._stream_status)
 
     def closeEvent(self, event) -> None:
         self.disconnect_board()

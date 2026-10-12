@@ -862,8 +862,11 @@ class VisionHost(QMainWindow):
         if stale >= 2:
             status += f"；{stale:.0f} 秒无新画面"
         recording_status = f"    录制中：{self.recorded_frames} 帧" if self.recording is not None else ""
+        fps_status = (f"原图预览：{self.live_fps:.1f} · 板端扫线显示：{self.board_debug_dialog.image_fps:.1f} 帧/秒"
+                      if self.workspace_tabs.currentIndex() == 0 else
+                      f"预览：{self.live_fps:.1f} 帧/秒")
         self.statusBar().showMessage(
-            f"{status}    预览：{self.live_fps:.1f} 帧/秒{recording_status}"
+            f"{status}    {fps_status}{recording_status}"
         )
 
     def toggle_recording(self) -> None:

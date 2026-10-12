@@ -5,6 +5,10 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import cv2
+import numpy as np
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -98,6 +102,27 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.dialog.apply_config()
         self.assertIn("观察距离必须小于", self.dialog.status_label.text())
         self.assertFalse(any(line.startswith("SET ") for line in self.board.commands))
+
+    def test_image_refresh_is_independent_of_diagnostic_requests(self):
+        self.dialog.connect_board()
+        self.wait_for(lambda: self.dialog.apply_button.isEnabled())
+        self.assertEqual(self.dialog.image_timer.interval(), 33)
+        self.assertEqual(self.dialog.timer.interval(), 100)
+        self.dialog.timer.stop()
+        self.dialog.image_timer.stop()
+        before = len(self.board.commands)
+        jpeg = cv2.imencode(".jpg", np.full((240, 320, 3), 150, np.uint8))[1].tobytes()
+        self.dialog._image_fps_since = time.monotonic() - 1.05
+        with patch.object(self.dialog.stream, "latest", return_value=(1, jpeg, "实时图像")):
+            self.dialog._poll_image()
+        QTest.qWait(20)
+        self.assertIsNotNone(self.dialog.canvas._image)
+        self.assertEqual(len(self.board.commands), before)
+        self.assertGreater(self.dialog.image_fps, 0)
+        self.assertLess(self.dialog.image_fps, 2)  # One decoded frame, not the target 30 FPS.
+        self.dialog._poll()
+        self.wait_for(lambda: len(self.board.commands) > before)
+        self.assertEqual(self.board.commands[-1], "GET")
 
 
 if __name__ == "__main__":
