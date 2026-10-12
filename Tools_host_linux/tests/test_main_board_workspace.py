@@ -80,7 +80,8 @@ class MainBoardWorkspaceTests(unittest.TestCase):
         self.assertFalse(self.host.local_view_controls.isVisible())
         with patch("app.analyze") as local_analyze:
             self.host.connect_stream()
-            self.wait_for(lambda: panel.canvas._image is not None and self.host.current_frame is not None)
+            self.wait_for(lambda: panel.canvas._image is not None and self.host.current_frame is not None
+                          and "偏差 +0.5 px" in panel.path_label.text())
             local_analyze.assert_not_called()
         self.assertEqual(self.raw_stream.address, "http://127.0.0.1:8080/stream")
         self.assertEqual(self.overlay_stream.address, "http://127.0.0.1:8081/stream")

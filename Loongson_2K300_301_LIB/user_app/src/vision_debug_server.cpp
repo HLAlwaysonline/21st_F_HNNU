@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <iostream>
 #include <sstream>
@@ -105,6 +106,11 @@ void DebugServer::send_state(int client)
              << path.center_x2 << ' ' << path.deviation_x2 << ' '
              << path.road_width << ' ' << path.valid_rows << '\n';
     send_line(client, path_out.str());
+        const auto& usage = system_monitor_.latest();
+        std::ostringstream system_out;
+        system_out << "SYSTEM 1 " << usage.timestamp_ms << ' ' << usage.cpu_x100 << ' '
+                   << usage.memory_used_kib << ' ' << usage.memory_total_kib << '\n';
+        send_line(client, system_out.str());
     }
 //========处理客户端命令=========
 void DebugServer::command(int client, const std::string& line)
@@ -140,8 +146,17 @@ void DebugServer::serve()
     {
         int client = -1;
         std::string incoming;
+        std::uint64_t next_system_sample = 0;
         while (!stop_.load() && app_running_.load())
         {
+            const auto now_ms = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+            if (now_ms >= next_system_sample)
+            {
+                system_monitor_.sample(now_ms);
+                next_system_sample = now_ms + 1000;
+            }
             pollfd sockets[2] = {{listener_, POLLIN, 0}, {client, POLLIN, 0}};
             const int count = poll(sockets, 2, 100);
             if (count < 0)

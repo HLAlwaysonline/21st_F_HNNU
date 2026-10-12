@@ -2,6 +2,7 @@
 #define USER_APP_VISION_DEBUG_SERVER_HPP
 
 #include "vision.hpp"
+#include "board_system_monitor.hpp"
 
 #include <atomic>
 #include <mutex>
@@ -34,6 +35,7 @@ class DebugServer
         DebugConfig applied_config_;
     ElementDiagnostic latest_;
     VisionResult latest_path_;
+        BoardSystemMonitor system_monitor_;
     };
 } 
 #endif

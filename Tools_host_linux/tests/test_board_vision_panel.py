@@ -30,6 +30,7 @@ class FakeVisionBoard:
         self.buffer = bytearray()
         self.commands = []
         self.config = (120, 1, 50, 12, 35, 65, 30, 25, 8)
+        self.system_line = None
 
     def accept(self):
         self.client = self.server.nextPendingConnection()
@@ -49,6 +50,8 @@ class FakeVisionBoard:
                                "66 30 30 1 " +
                                " ".join(map(str, self.config)) + "\n").encode("ascii"))
             self.client.write(b"PATH 1 42 123456 1 124 321 1 181 66\n")
+            if self.system_line:
+                self.client.write(self.system_line)
 
     def close(self):
         if self.client:
@@ -123,6 +126,41 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.dialog._poll()
         self.wait_for(lambda: len(self.board.commands) > before)
         self.assertEqual(self.board.commands[-1], "GET")
+
+    def test_resource_telemetry_shows_cpu_and_memory_then_clears_when_stale(self):
+        self.board.system_line = b"SYSTEM 1 1000 3500 196608 262144\n"
+        self.dialog.connect_board()
+        self.wait_for(lambda: self.dialog.cpu_bar.value() == 3500)
+        self.assertEqual(self.dialog.cpu_bar.format(), "CPU：35.0%")
+        self.assertEqual(self.dialog.memory_bar.value(), 7500)
+        self.assertIn("192 / 总计 256 MiB", self.dialog.system_status_label.text())
+        self.dialog.timer.stop()
+        self.dialog._last_system_at = time.monotonic() - 4
+        self.dialog._poll()
+        self.assertEqual(self.dialog.cpu_bar.format(), "CPU：—")
+        self.assertIn("未更新", self.dialog.system_status_label.text())
+        self.dialog._handle_line("SYSTEM 1 1000 3500 196608 262144")
+        self.assertEqual(self.dialog.cpu_bar.format(), "CPU：—")
+        self.dialog._handle_line("SYSTEM 1 2000 2000 131072 262144")
+        self.assertEqual(self.dialog.cpu_bar.value(), 2000)
+        self.assertEqual(self.dialog.memory_bar.value(), 5000)
+        self.dialog.disconnect_board()
+        self.assertEqual(self.dialog.memory_bar.format(), "内存：—")
+
+    def test_unknown_invalid_and_unsupported_system_metrics_are_not_zero_usage(self):
+        self.dialog._handle_line("SYSTEM 1 1000 -1 -1 -1")
+        self.assertIn("不可用", self.dialog.cpu_bar.format())
+        self.assertEqual(self.dialog.memory_bar.format(), "内存：不可用")
+        self.dialog._handle_line("SYSTEM 1 2000 15000 1 10")
+        self.assertEqual(self.dialog._last_system_timestamp, 1000)
+        self.dialog._handle_line("SYSTEM 1 2000 10 20 10")
+        self.assertEqual(self.dialog._last_system_timestamp, 1000)
+        self.dialog.connect_board()
+        self.wait_for(lambda: self.dialog.apply_button.isEnabled())
+        self.dialog._connected_at = time.monotonic() - 4
+        self.dialog._poll()
+        self.assertEqual(self.dialog.cpu_bar.format(), "CPU：—")
+        self.assertIn("需更新", self.dialog.system_status_label.text())
 
 
 if __name__ == "__main__":

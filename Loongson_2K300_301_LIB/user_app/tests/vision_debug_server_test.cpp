@@ -8,6 +8,7 @@
 #include <cassert>
 #include <cstring>
 #include <iostream>
+#include <sstream>
 #include <string>
 
 namespace
@@ -44,16 +45,25 @@ int main()
     send_text(fd, "GET\n");
     assert(read_line(fd).find("STATE 1 0 ") == 0);
     assert(read_line(fd).find("PATH 1 0 ") == 0);
+    assert(read_line(fd).find("SYSTEM 1 ") == 0);
     vision::ElementDiagnostic diagnostic;
     diagnostic.frame = 41;
     vision::VisionResult path;
     path.frame = 41;
-    server.publish(diagnostic, path, server.config());
+    const auto previous = server.config();
+    server.publish(diagnostic, path, previous);
     send_text(fd, "SET 130 0 55 15 40 60 32 28 9\n");
     const std::string updated = read_line(fd);
     assert(updated.find("STATE 1 41 ") == 0);
-    assert(updated.find(" 120 1 50 12 35 65 30 25 8") != std::string::npos);
+    std::ostringstream previous_fields;
+    previous_fields << ' ' << previous.threshold << ' ' << int(previous.auto_threshold) << ' '
+                    << previous.bottom_skip << ' ' << previous.min_width << ' '
+                    << previous.max_shift << ' ' << previous.lookahead << ' '
+                    << previous.cross_expand << ' ' << previous.ring_expand << ' '
+                    << previous.stable_limit;
+    assert(updated.find(previous_fields.str()) != std::string::npos);
     assert(read_line(fd).find("PATH 1 41 ") == 0);
+    assert(read_line(fd).find("SYSTEM 1 ") == 0);
     const vision::DebugConfig config = server.config();
     assert(config.threshold == 130 && !config.auto_threshold);
     assert(config.bottom_skip == 55 && config.lookahead == 60);
@@ -78,7 +88,8 @@ int main()
     assert(applied.find("STATE 1 42 ") == 0);
     assert(applied.find(" 130 0 55 15 40 60 32 28 9") != std::string::npos);
     assert(read_line(fd) == "PATH 1 42 123456 1 129 321 1 181 61");
+    assert(read_line(fd).find("SYSTEM 1 ") == 0);
     close(fd);
     running.store(false);
-    std::cout << "PASS: board debug protocol and parameter validation\n";
+    std::cout << "PASS: board debug protocol, system telemetry and parameter validation\n";
 }

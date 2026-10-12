@@ -13,7 +13,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
-    QLineEdit, QPushButton, QScrollArea, QSpinBox, QSplitter,
+    QLineEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter,
     QVBoxLayout, QWidget,
 )
 
@@ -47,6 +47,8 @@ class BoardVisionDialog(QDialog):
         self._image_count = 0
         self._image_fps_since = time.monotonic()
         self._stream_status = ""
+        self._last_system_at = 0.0
+        self._last_system_timestamp = -1
         self.stream = MjpegStream()
         self.stream_sequence = 0
         self.debug_port = debug_port
@@ -104,6 +106,21 @@ class BoardVisionDialog(QDialog):
         self.content_splitter.setStretchFactor(1, 0)
         self.content_splitter.setSizes([900, 360])
         layout.addWidget(self.content_splitter, 1)
+
+        resources = QGroupBox("龙芯板资源占用（每秒采样）")
+        resource_layout = QVBoxLayout(resources)
+        self.cpu_bar = QProgressBar()
+        self.memory_bar = QProgressBar()
+        for bar in (self.cpu_bar, self.memory_bar):
+            bar.setRange(0, 10000)
+            resource_layout.addWidget(bar)
+        self.cpu_bar.setToolTip("板子所有 CPU 核心的总体使用率，范围 0～100%")
+        self.memory_bar.setToolTip("已占用内存 = MemTotal − MemAvailable，不把全部缓存视为不可用")
+        self.system_status_label = QLabel()
+        self.system_status_label.setWordWrap(True)
+        resource_layout.addWidget(self.system_status_label)
+        parameter_layout.addWidget(resources)
+        self._clear_system_display("未连接板端")
 
         basic = QGroupBox("基础扫线参数（修改后点击应用到板端）")
         basic_layout = QVBoxLayout(basic)
@@ -217,6 +234,9 @@ class BoardVisionDialog(QDialog):
         self._image_count = 0
         self.image_fps = 0.0
         self._stream_status = ""
+        self._last_system_at = 0.0
+        self._last_system_timestamp = -1
+        self._clear_system_display("等待板端资源监测数据…")
         self.apply_button.setEnabled(False)
         self.stream_sequence = 0
         self.stream.start(f"http://{host}:{self.image_port}/stream")
@@ -225,6 +245,7 @@ class BoardVisionDialog(QDialog):
 
     def _disconnected(self) -> None:
         self.image_fps = 0.0
+        self._clear_system_display("板端连接已断开")
         self.apply_button.setEnabled(False)
         self.stream.stop()
         self.canvas.set_frame(None)
@@ -243,6 +264,9 @@ class BoardVisionDialog(QDialog):
         self._input.clear()
         self._pending_apply = None
         self.image_fps = 0.0
+        self._last_system_at = 0.0
+        self._last_system_timestamp = -1
+        self._clear_system_display("未连接板端")
         self.canvas.set_frame(None)
         self.result_label.setText("板端结果：—")
         self.path_label.setText("板端前瞻偏差：—")
@@ -327,6 +351,13 @@ class BoardVisionDialog(QDialog):
             self._input = bytearray(rest)
             self._handle_line(line.decode("ascii", errors="replace").strip())
 
+    def _clear_system_display(self, message: str) -> None:
+        self.cpu_bar.setValue(0)
+        self.cpu_bar.setFormat("CPU：—")
+        self.memory_bar.setValue(0)
+        self.memory_bar.setFormat("内存：—")
+        self.system_status_label.setText(message)
+
     def _handle_line(self, line: str) -> None:
         if line == "BOARDVISION 1":
             return
@@ -335,6 +366,30 @@ class BoardVisionDialog(QDialog):
             self.status_label.setText("板端拒绝参数：" + line)
             return
         parts = line.split()
+        if len(parts) == 6 and parts[0] == "SYSTEM":
+            try:
+                version, timestamp, cpu, used, total = map(int, parts[1:])
+            except ValueError:
+                return
+            if (version != 1 or timestamp < 0 or not -1 <= cpu <= 10000 or
+                not ((used == total == -1) or (0 <= used <= total and total > 0))):
+                return
+            now = time.monotonic()
+            if timestamp < self._last_system_timestamp:
+                return
+            if timestamp != self._last_system_timestamp:
+                self._last_system_at = now
+                self._last_system_timestamp = timestamp
+            elif now - self._last_system_at > 3:
+                return
+            self.cpu_bar.setValue(max(0, cpu))
+            self.cpu_bar.setFormat(f"CPU：{cpu / 100:.1f}%" if cpu >= 0 else "CPU：采样中 / 不可用")
+            self.memory_bar.setValue(round(used / total * 10000) if total > 0 else 0)
+            self.memory_bar.setFormat(f"内存：{used / total * 100:.1f}%" if total > 0 else "内存：不可用")
+            self.system_status_label.setText(
+                f"已用 {used / 1024:.0f} / 总计 {total / 1024:.0f} MiB"
+                if total > 0 else "板端未能读取内存信息")
+            return
         if len(parts) == 10 and parts[0] == "PATH":
             try:
                 version, frame, timestamp, valid, target, center2, deviation2, width, rows = (
@@ -420,6 +475,10 @@ class BoardVisionDialog(QDialog):
             return
         self.socket.write(b"GET\n")
         now = time.monotonic()
+        if self._last_system_at and now - self._last_system_at > 3:
+            self._clear_system_display("资源数据超过 3 秒未更新")
+        elif not self._last_system_at and self._connected_at and now - self._connected_at > 3:
+            self._clear_system_display("板端未提供资源数据，需更新支持监测的 main")
         if (self._connected_at and now - self._connected_at > 2 and
             (not self._last_state_at or now - self._last_state_at > 2)):
             self.status_label.setText("板端诊断超过 2 秒无应答。")
