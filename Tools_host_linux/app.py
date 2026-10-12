@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
 from capture_stream import CaptureStream, parse_live_source
 from camera_settings import CameraSettingsDialog
 from mjpeg_stream import MjpegStream
-from teleop_panel import TeleopPanel
+from teleop_overlay import TeleopOverlay
 from board_vision_panel import BoardVisionDialog
 from vision_core import VisionParams, analyze, warp_birdseye
 
@@ -318,7 +318,11 @@ class VisionHost(QMainWindow):
         self.main_splitter = QSplitter(Qt.Horizontal)
         self.main_splitter.setChildrenCollapsible(False)
         self.main_splitter.setHandleWidth(10)
-        self.main_splitter.addWidget(self.preview_widget)
+        self.local_image_surface = QWidget()
+        surface_layout = QVBoxLayout(self.local_image_surface)
+        surface_layout.setContentsMargins(0, 0, 0, 0)
+        surface_layout.addWidget(self.preview_widget)
+        self.main_splitter.addWidget(self.local_image_surface)
         side_panel = QWidget()
         side_layout = QVBoxLayout(side_panel)
         side_layout.setContentsMargins(7, 3, 7, 3)
@@ -374,21 +378,9 @@ class VisionHost(QMainWindow):
         self.auto_checkbox.toggled.connect(self._auto_changed)
         side_layout.addWidget(controls)
 
-        self.teleop_dialog = QDialog(self)
-        self.teleop_dialog.setWindowTitle("小车遥控")
-        self.teleop_dialog.setModal(False)
-        self.teleop_dialog.resize(960, 185)
-        teleop_layout = QVBoxLayout(self.teleop_dialog)
-        self.teleop_panel = TeleopPanel(self.teleop_dialog, self._teleop_video_ready)
-        teleop_layout.addWidget(self.teleop_panel)
-        teleop_layout.addWidget(QLabel("遥控时保持此窗口在前台，可移到图像旁边；关闭窗口会停车。"))
-        teleop_close = QPushButton("关闭并停车")
-        teleop_close.clicked.connect(self.teleop_dialog.reject)
-        teleop_layout.addWidget(teleop_close, alignment=Qt.AlignRight)
-        self.teleop_dialog.finished.connect(
-            lambda _result: self.teleop_panel.disarm("遥控窗口已关闭，请重新启用")
-        )
         self.board_debug_dialog = BoardVisionDialog(FrameCanvas, self, embedded=True)
+        self.teleop_overlay = TeleopOverlay(self.board_debug_dialog.image_surface, self._teleop_video_ready)
+        self.teleop_panel = self.teleop_overlay.panel
 
         tools = QGroupBox("常用操作")
         tool_grid = QGridLayout(tools)
@@ -551,15 +543,16 @@ class VisionHost(QMainWindow):
         )
 
     def show_teleop(self) -> None:
-        self.teleop_panel.suggest_host(self.url_edit.text().strip())
-        self.teleop_dialog.showNormal()
-        self.teleop_dialog.raise_()
-        self.teleop_dialog.activateWindow()
+        surface = (self.board_debug_dialog.image_surface if self.workspace_tabs.currentIndex() == 0
+                   else self.local_image_surface)
+        self.teleop_overlay.set_surface(surface)
+        self.teleop_overlay.show_controls(self.url_edit.text().strip())
 
     def show_board_debug(self) -> None:
         self.workspace_tabs.setCurrentIndex(0)
 
     def _workspace_changed(self, index: int) -> None:
+        self.teleop_overlay.hide_controls()
         board_mode = index == 0
         self.view_toolbar.setVisible(not board_mode)
         self.local_view_controls.setVisible(not board_mode)
@@ -1102,7 +1095,7 @@ class VisionHost(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.board_debug_dialog.close()
-        self.teleop_dialog.close()
+        self.teleop_overlay.hide_controls()
         self.teleop_panel.shutdown()
         settings = QSettings("VisionHost", "LinuxVisionHost")
         settings.setValue(

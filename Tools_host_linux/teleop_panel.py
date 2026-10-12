@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QApplication, QComboBox, QGroupBox, QHBoxLayout,
+    QAbstractSpinBox, QApplication, QComboBox, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QTextEdit,
     QVBoxLayout, QWidget,
 )
@@ -35,9 +35,10 @@ class TeleopPanel(QGroupBox):
         Qt.Key_W: "W", Qt.Key_S: "S", Qt.Key_A: "A", Qt.Key_D: "D",
     }
 
-    def __init__(self, parent: QWidget, can_drive: Callable[[], bool]) -> None:
+    def __init__(self, parent: QWidget, can_drive: Callable[[], bool],
+                 compact: bool = False) -> None:
         super().__init__("小车遥控（按住行驶，松开停车）", parent)
-        self._main_window = parent
+        self._main_window = parent.window()
         self._can_drive = can_drive
         self._ready = False
         self._arming = False
@@ -91,15 +92,31 @@ class TeleopPanel(QGroupBox):
             "QPushButton { background:#b8272e;color:white;font-weight:bold;padding:5px 9px; }"
         )
         self.stop_button.clicked.connect(lambda: self.disarm("已急停，请重新启用"))
-        for widget in (
+        connection_widgets = (
             QLabel("板子 IP"), self.host_edit, QLabel("端口"), self.port_spin,
             QLabel("配对码"), self.code_edit,
             self.connect_button, self.arm_button, QLabel("动力 PWM"),
             self.power_spin,
-        ):
-            connection_row.addWidget(widget)
-        connection_row.addStretch(1)
-        layout.addLayout(connection_row)
+        )
+        if compact:
+            self.host_edit.setMaximumWidth(160)
+            self.port_spin.setFixedWidth(70)
+            self.power_spin.setFixedWidth(70)
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(6)
+            for index, widget in enumerate(connection_widgets[:4]):
+                grid.addWidget(widget, 0, index)
+            for index, widget in enumerate((connection_widgets[4], self.code_edit,
+                                             connection_widgets[8], self.power_spin)):
+                grid.addWidget(widget, 1, index)
+            grid.addWidget(self.connect_button, 2, 0, 1, 2)
+            grid.addWidget(self.arm_button, 2, 2, 1, 2)
+            layout.addLayout(grid)
+        else:
+            for widget in connection_widgets:
+                connection_row.addWidget(widget)
+            connection_row.addStretch(1)
+            layout.addLayout(connection_row)
 
         drive_row = QHBoxLayout()
         drive_row.setSpacing(8)
@@ -112,11 +129,15 @@ class TeleopPanel(QGroupBox):
             button.released.connect(lambda name=key: self._mouse_direction(name, False))
             self.direction_buttons[key] = button
             drive_row.addWidget(button)
-        drive_row.addWidget(self.stop_button)
         self.status_label = QLabel("未连接遥控；先连接实时图像和板端遥控服务")
         self.status_label.setWordWrap(True)
-        drive_row.addWidget(self.status_label, 1)
+        if not compact:
+            drive_row.addWidget(self.stop_button)
+            drive_row.addWidget(self.status_label, 1)
         layout.addLayout(drive_row)
+        if compact:
+            layout.addWidget(self.stop_button)
+            layout.addWidget(self.status_label)
 
         self.socket = QTcpSocket(self)
         self.socket.setReadBufferSize(self.MAX_BUFFER)
@@ -232,6 +253,7 @@ class TeleopPanel(QGroupBox):
         app = QApplication.instance()
         return (
             app.activeWindow() is self._main_window
+            and self.isVisible()
             and self._main_window.isVisible()
             and not self._main_window.isMinimized()
             and app.activeModalWidget() is None
@@ -436,7 +458,7 @@ class TeleopPanel(QGroupBox):
             self.disarm("正在编辑参数，遥控已停用")
         elif kind == QEvent.WindowDeactivate and watched is self._main_window:
             self.disarm("窗口失去焦点，遥控已停用")
-        elif kind in (QEvent.Hide, QEvent.Close, QEvent.WindowStateChange) and watched is self._main_window:
+        elif kind in (QEvent.Hide, QEvent.Close, QEvent.WindowStateChange) and watched in (self._main_window, self):
             self.disarm("遥控窗口已关闭或最小化，遥控已停用")
         elif kind == QEvent.ApplicationStateChange:
             if QApplication.instance().applicationState() != Qt.ApplicationActive:
