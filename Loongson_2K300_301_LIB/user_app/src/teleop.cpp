@@ -16,10 +16,8 @@
 #include <functional>
 #include <future>
 #include <iostream>
-#include <iomanip>
 #include <limits>
 #include <memory>
-#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -94,9 +92,9 @@ class ControlServer
     public:
         ControlServer(int listener, std::atomic<bool>& running,
                     const std::atomic<std::int64_t>& camera_frame,
-                    std::function<void(int, int)> output, const std::string& pairing_code)
+                    std::function<void(int, int)> output)
             : listener_(listener), running_(running), camera_frame_(camera_frame),
-            output_(std::move(output)), pairing_code_(pairing_code) {}
+            output_(std::move(output)) {}
 
         ~ControlServer() { disconnect(); }
 
@@ -191,7 +189,7 @@ class ControlServer
             setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
             client_ = fd;
             incoming_.clear();
-            outgoing_ = "VH1 READY " + std::to_string(kMaxPwm) + " 300\n";
+            outgoing_ = "VH2 READY " + std::to_string(kMaxPwm) + " 300\n";
             last_sequence_ = 0;
             neutral();
         }
@@ -233,7 +231,7 @@ class ControlServer
             if (line.compare(0, 3, "ARM") == 0)
             {
                 neutral();
-                if (line != "ARM " + pairing_code_) { fail("pairing"); return; }
+                if (line != "ARM") { fail("syntax"); return; }
                 if (!camera_ready()) { fail("camera_unavailable"); return; }
                 armed_ = true;
                 last_command_ms_ = now_ms();
@@ -279,7 +277,6 @@ class ControlServer
         std::atomic<bool>& running_;
         const std::atomic<std::int64_t>& camera_frame_;
         std::function<void(int, int)> output_;
-        std::string pairing_code_;
         bool armed_ = false;
         std::uint64_t last_sequence_ = 0;
         std::int64_t last_command_ms_ = 0;
@@ -348,20 +345,6 @@ bool run_with_vision()
             return false;
         }
         close(memory_fd);
-        std::string pairing_code;
-        try
-        {
-            std::random_device random;
-            std::ostringstream value;
-            value << std::hex << std::setfill('0') << std::setw(8)
-                << static_cast<std::uint32_t>(random());
-            pairing_code = value.str();
-        }
-        catch (const std::exception& error)
-        {
-            std::cerr << "[teleop] pairing code generation failed: " << error.what() << '\n';
-            return false;
-        }
         const int listener = make_listener(kPort);
         if (listener < 0)
         {
@@ -391,10 +374,10 @@ bool run_with_vision()
                     initialized.set_value(true);
                     ready_sent = true;
                     ControlServer server(listener, ls_system_running, camera_frame_ms,
-                        [&](int left, int right) { motors->set(left, right); }, pairing_code);
+                        [&](int left, int right) { motors->set(left, right); });
                     std::cout << "[teleop] TCP 8090, initial PWM=0, max=" << kMaxPwm
                               << ", watchdog=300 ms\n";
-                    std::cout << "[teleop] pairing code: " << pairing_code << std::endl;
+                    std::cout << "[teleop] VH2: connect by IP; explicit ARM required, no pairing code\n" << std::flush;
                     server.run();
                 }
                 catch (const std::exception& error)

@@ -1,6 +1,6 @@
 // Native-only protocol / watchdog test. No GPIO, PWM or camera libraries linked.
 // g++ -std=c++11 -pthread -Iuser_app/inc user_app/tests/teleop_test.cpp -o /tmp/teleop_test
-// /tmp/teleop_test --serve 0 : loopback fake server, prints LISTEN <port>, code=1234abcd.
+// /tmp/teleop_test --serve 0 : loopback fake server, prints LISTEN <port>, no motor hardware.
 #define TELEOP_TEST_BUILD
 #include "../src/teleop.cpp"
 #include <cassert>
@@ -78,7 +78,7 @@ int main(int argc, char** argv)
             std::cout << "OUTPUT " << l << ' ' << r << std::endl;
         left.store(l);
         right.store(r);
-    }, "1234abcd");
+    });
     std::thread worker([&] { server.run(); });
     if (serve)
     {
@@ -95,20 +95,28 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    // Invalid pairing cannot arm, fragmented messages and combinations preserve sequence.
+    // Malformed ARM cannot arm, fragmented messages and combinations preserve sequence.
     {
         Client client(port);
-        assert(client.line() == "VH1 READY 4000 300");
-        client.send_text("ARM wrong\n");
-        assert(client.line() == "ERROR pairing");
+        assert(client.line() == "VH2 READY 4000 300");
+        await_output(left, right, 0, 0);
+        client.send_text("DRIVE 1 600 600\n");
+        assert(client.line() == "ERROR disarmed");
         await_output(left, right, 0, 0);
     }
     {
         Client client(port);
-        assert(client.line() == "VH1 READY 4000 300");
+        assert(client.line() == "VH2 READY 4000 300");
+        client.send_text("ARM wrong\n");
+        assert(client.line() == "ERROR syntax");
+        await_output(left, right, 0, 0);
+    }
+    {
+        Client client(port);
+        assert(client.line() == "VH2 READY 4000 300");
         camera.store(teleop::now_ms());
-        client.send_text("ARM 1234");
-        client.send_text("abcd\nDRIVE 1 700 350\n");
+        client.send_text("AR");
+        client.send_text("M\nDRIVE 1 700 350\n");
         assert(client.line() == "ARMED");
         assert(client.line() == "ACK 1");
         await_output(left, right, 700, 350);
@@ -127,9 +135,9 @@ int main(int argc, char** argv)
     }
     {
         Client client(port);
-        assert(client.line() == "VH1 READY 4000 300");
+        assert(client.line() == "VH2 READY 4000 300");
         camera.store(teleop::now_ms());
-        client.send_text("ARM 1234abcd\nDRIVE 1 -500 500\n");
+        client.send_text("ARM\nDRIVE 1 -500 500\n");
         assert(client.line() == "ARMED");
         assert(client.line() == "ACK 1");
         await_output(left, right, -500, 500);
@@ -137,27 +145,27 @@ int main(int argc, char** argv)
         assert(client.line() == "STOPPED camera");
         await_output(left, right, 0, 0);
         camera.store(teleop::now_ms());
-        client.send_text("ARM 1234abcd\nDRIVE 2 500 500\nDISARM\n");
+        client.send_text("ARM\nDRIVE 2 500 500\nDISARM\n");
         assert(client.line() == "ARMED");
         assert(client.line() == "ACK 2");
         assert(client.line() == "DISARMED");
         await_output(left, right, 0, 0);
-        client.send_text("ARM 1234abcd\nDRIVE 3 500 500\n");
+        client.send_text("ARM\nDRIVE 3 500 500\n");
         assert(client.line() == "ARMED");
         assert(client.line() == "ACK 3");
         client.hangup();
         await_output(left, right, 0, 0);
     }
     const std::string bad[] = {
-        "DRIVE 1 70000 0\n", "DRIVE 1 0 -1601\n", "DRIVE 1 2 3 junk\n",
+        "DRIVE 1 70000 0\n", "DRIVE 1 0 -4001\n", "DRIVE 1 2 3 junk\n",
         "DRIVE 18446744073709551616 2 3\n", std::string(1100, 'x') + "\n",
         "DRIVE 0 0 0\n", "DRIVE 1 0.1 0\n"};
     for (const auto& message : bad)
     {
         Client client(port);
-        assert(client.line() == "VH1 READY 4000 300");
+        assert(client.line() == "VH2 READY 4000 300");
         camera.store(teleop::now_ms());
-        client.send_text("ARM 1234abcd\nDRIVE 1 500 500\n");
+        client.send_text("ARM\nDRIVE 1 500 500\n");
         assert(client.line() == "ARMED");
         assert(client.line() == "ACK 1");
         client.send_text(message);
@@ -166,9 +174,9 @@ int main(int argc, char** argv)
     }
     {
         Client client(port);
-        assert(client.line() == "VH1 READY 4000 300");
+        assert(client.line() == "VH2 READY 4000 300");
         camera.store(teleop::now_ms());
-        client.send_text("ARM 1234abcd\nDRIVE 8 1600 -1600\n");
+        client.send_text("ARM\nDRIVE 8 4000 -4000\n");
         assert(client.line() == "ARMED");
         assert(client.line() == "ACK 8");
         client.send_text("DRIVE 8 100 100\n");
@@ -177,17 +185,17 @@ int main(int argc, char** argv)
     }
     {
         Client client(port);
-        assert(client.line() == "VH1 READY 4000 300");
+        assert(client.line() == "VH2 READY 4000 300");
         camera.store(teleop::now_ms() - 1001);
-        client.send_text("ARM 1234abcd\n");
+        client.send_text("ARM\n");
         assert(client.line() == "ERROR camera_unavailable");
         await_output(left, right, 0, 0);
     }
     {
         Client client(port);
-        assert(client.line() == "VH1 READY 4000 300");
+        assert(client.line() == "VH2 READY 4000 300");
         camera.store(teleop::now_ms());
-        client.send_text("ARM 1234abcd\nDRIVE 1 500 500\n");
+        client.send_text("ARM\nDRIVE 1 500 500\n");
         assert(client.line() == "ARMED");
         assert(client.line() == "ACK 1");
         await_output(left, right, 500, 500);
@@ -196,5 +204,5 @@ int main(int argc, char** argv)
         await_output(left, right, 0, 0);
     }
     close(listener);
-    std::cout << "PASS: pairing, fragmentation, exclusive owner, timeout, camera stall, rearm, disarm, disconnect, validation, sequence, shutdown\n";
+    std::cout << "PASS: explicit arm, fragmentation, exclusive owner, timeout, camera stall, rearm, disarm, disconnect, validation, sequence, shutdown\n";
 }

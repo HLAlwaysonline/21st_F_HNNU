@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QApplication, QComboBox, QGridLayout, QGroupBox, QHBoxLayout,
+    QAbstractSpinBox, QApplication, QComboBox, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QTextEdit,
     QVBoxLayout, QWidget,
 )
@@ -35,8 +35,7 @@ class TeleopPanel(QGroupBox):
         Qt.Key_W: "W", Qt.Key_S: "S", Qt.Key_A: "A", Qt.Key_D: "D",
     }
 
-    def __init__(self, parent: QWidget, can_drive: Callable[[], bool],
-                 compact: bool = False) -> None:
+    def __init__(self, parent: QWidget, can_drive: Callable[[], bool]) -> None:
         super().__init__("小车遥控（按住行驶，松开停车）", parent)
         self._main_window = parent.window()
         self._can_drive = can_drive
@@ -70,11 +69,6 @@ class TeleopPanel(QGroupBox):
         self.port_spin.setRange(1, 65535)
         self.port_spin.setValue(8090)
         self.port_spin.setFixedWidth(86)
-        self.code_edit = QLineEdit()
-        self.code_edit.setPlaceholderText("8 位配对码")
-        self.code_edit.setMaxLength(8)
-        self.code_edit.setFixedWidth(108)
-        self.code_edit.setToolTip("填写板端本次启动时输出的 8 位配对码；不会保存")
         self.connect_button = QPushButton("连接遥控")
         self.connect_button.clicked.connect(self._toggle_connection)
         self.arm_button = QPushButton("启用 WASD")
@@ -92,31 +86,14 @@ class TeleopPanel(QGroupBox):
             "QPushButton { background:#b8272e;color:white;font-weight:bold;padding:5px 9px; }"
         )
         self.stop_button.clicked.connect(lambda: self.disarm("已急停，请重新启用"))
-        connection_widgets = (
+        for widget in (
             QLabel("板子 IP"), self.host_edit, QLabel("端口"), self.port_spin,
-            QLabel("配对码"), self.code_edit,
             self.connect_button, self.arm_button, QLabel("动力 PWM"),
             self.power_spin,
-        )
-        if compact:
-            self.host_edit.setMaximumWidth(160)
-            self.port_spin.setFixedWidth(70)
-            self.power_spin.setFixedWidth(70)
-            grid = QGridLayout()
-            grid.setHorizontalSpacing(6)
-            for index, widget in enumerate(connection_widgets[:4]):
-                grid.addWidget(widget, 0, index)
-            for index, widget in enumerate((connection_widgets[4], self.code_edit,
-                                             connection_widgets[8], self.power_spin)):
-                grid.addWidget(widget, 1, index)
-            grid.addWidget(self.connect_button, 2, 0, 1, 2)
-            grid.addWidget(self.arm_button, 2, 2, 1, 2)
-            layout.addLayout(grid)
-        else:
-            for widget in connection_widgets:
-                connection_row.addWidget(widget)
-            connection_row.addStretch(1)
-            layout.addLayout(connection_row)
+        ):
+            connection_row.addWidget(widget)
+        connection_row.addStretch(1)
+        layout.addLayout(connection_row)
 
         drive_row = QHBoxLayout()
         drive_row.setSpacing(8)
@@ -131,13 +108,9 @@ class TeleopPanel(QGroupBox):
             drive_row.addWidget(button)
         self.status_label = QLabel("未连接遥控；先连接实时图像和板端遥控服务")
         self.status_label.setWordWrap(True)
-        if not compact:
-            drive_row.addWidget(self.stop_button)
-            drive_row.addWidget(self.status_label, 1)
+        drive_row.addWidget(self.stop_button)
+        drive_row.addWidget(self.status_label, 1)
         layout.addLayout(drive_row)
-        if compact:
-            layout.addWidget(self.stop_button)
-            layout.addWidget(self.status_label)
 
         self.socket = QTcpSocket(self)
         self.socket.setReadBufferSize(self.MAX_BUFFER)
@@ -170,7 +143,6 @@ class TeleopPanel(QGroupBox):
         self.host_edit.setEnabled(not connected)
         self.port_spin.setEnabled(not connected)
         self.power_spin.setEnabled(not (self._armed or self._arming))
-        self.code_edit.setEnabled(not (self._armed or self._arming))
         self.arm_button.setEnabled(self._ready and not self._disarming)
         self.arm_button.setText("停用 WASD" if self._armed or self._arming else "启用 WASD")
         for button in self.direction_buttons.values():
@@ -268,10 +240,6 @@ class TeleopPanel(QGroupBox):
             return
         if not self._ready or self._disarming:
             return
-        code = self.code_edit.text().strip()
-        if not re.fullmatch(r"[0-9a-fA-F]{8}", code):
-            self.status_label.setText("请填写板端本次启动时输出的 8 位十六进制配对码")
-            return
         self.setFocus(Qt.OtherFocusReason)
         if not self._context_ok():
             self.status_label.setText("启用失败：请保持上位机在前台，并连接正在更新的实时图像")
@@ -279,7 +247,7 @@ class TeleopPanel(QGroupBox):
         self._clear_inputs()
         self._arming = True
         self._deadline = time.monotonic() + self.HANDSHAKE_SECONDS
-        if self._write(f"ARM {code.lower()}\n"):
+        if self._write("ARM\n"):
             self.status_label.setText("正在启用，等待板端确认…")
         self._refresh_controls()
 
@@ -346,7 +314,10 @@ class TeleopPanel(QGroupBox):
     def _handle_line(self, line: str) -> None:
         now = time.monotonic()
         if not self._ready:
-            match = re.fullmatch(r"VH1 READY ([0-9]{1,5}) ([0-9]{1,4})", line)
+            if line.startswith("VH1 READY "):
+                self._drop_connection("板端仍是配对码版本，请更新板端 main 后再连接")
+                return
+            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})", line)
             if not match or not 1 <= int(match[1]) <= 10000 or not 100 <= int(match[2]) <= 300:
                 self._drop_connection("不是兼容的遥控服务，请检查板端程序和端口")
                 return

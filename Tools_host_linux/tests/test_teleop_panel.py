@@ -28,7 +28,7 @@ class FakeBoard:
         self.lines = []
         self.buffer = bytearray()
         self.send_acks = self.send_arm = self.send_disarm = True
-        self.banner = b"VH1 READY 1600 300\n"
+        self.banner = b"VH2 READY 1600 300\n"
 
     def accept(self):
         self.client = self.server.nextPendingConnection()
@@ -46,10 +46,10 @@ class FakeBoard:
             self.buffer = bytearray(tail)
             line = raw.decode("ascii")
             self.lines.append(line)
-            if line == "ARM 1234abcd" and self.send_arm:
+            if line == "ARM" and self.send_arm:
                 self.send("ARMED\n")
-            elif line.startswith("ARM ") and line != "ARM 1234abcd":
-                self.send("ERROR pairing\n")
+            elif line.startswith("ARM "):
+                self.send("ERROR syntax\n")
             elif line == "DISARM" and self.send_disarm:
                 self.send("DISARMED\n")
             elif line.startswith("DRIVE ") and self.send_acks:
@@ -80,7 +80,6 @@ class TeleopPanelTests(unittest.TestCase):
         layout.addWidget(self.panel)
         self.panel.host_edit.setText("127.0.0.1")
         self.panel.port_spin.setValue(self.board.server.serverPort())
-        self.panel.code_edit.setText("1234ABCD")
         self.window.show()
         self.window.activateWindow()
         self.panel.setFocus()
@@ -244,22 +243,19 @@ class TeleopPanelTests(unittest.TestCase):
         QTest.qWait(80)
         self.assertEqual(self.panel.socket.state(), QAbstractSocket.UnconnectedState)
 
-    def test_pairing_validation_and_wrong_code_rejected(self):
-        self.connect()
-        self.panel.code_edit.clear()
-        self.panel.arm_button.click()
-        QTest.qWait(15)
-        self.assertFalse(self.board.lines)
-        self.panel.code_edit.setText("badc0ffe")
-        self.panel.arm_button.click()
-        self.wait_for(lambda: self.panel.socket.state() == QAbstractSocket.UnconnectedState)
+    def test_old_pairing_server_is_rejected_with_update_message(self):
+        self.board.banner = b"VH1 READY 1600 300\n"
+        self.panel.connect_button.click()
+        self.wait_for(lambda: "更新板端 main" in self.panel.status_label.text())
+        self.assertEqual(self.panel.socket.state(), QAbstractSocket.UnconnectedState)
         self.assertFalse(self.panel._armed)
+        self.assertFalse(self.board.lines)
 
     def test_late_armed_after_cancel_does_not_send_motion(self):
         self.board.send_arm = self.board.send_disarm = False
         self.connect()
         self.panel.arm_button.click()
-        self.wait_for(lambda: "ARM 1234abcd" in self.board.lines)
+        self.wait_for(lambda: "ARM" in self.board.lines)
         self.panel.disarm("取消启用")
         self.wait_for(lambda: "DISARM" in self.board.lines)
         self.board.send("ARMED\nDISARMED\n")

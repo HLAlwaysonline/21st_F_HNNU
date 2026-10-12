@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
 from capture_stream import CaptureStream, parse_live_source
 from camera_settings import CameraSettingsDialog
 from mjpeg_stream import MjpegStream
-from teleop_overlay import TeleopOverlay
+from teleop_dock import TeleopDock
 from board_vision_panel import BoardVisionDialog
 from vision_core import VisionParams, analyze, warp_birdseye
 
@@ -318,11 +318,7 @@ class VisionHost(QMainWindow):
         self.main_splitter = QSplitter(Qt.Horizontal)
         self.main_splitter.setChildrenCollapsible(False)
         self.main_splitter.setHandleWidth(10)
-        self.local_image_surface = QWidget()
-        surface_layout = QVBoxLayout(self.local_image_surface)
-        surface_layout.setContentsMargins(0, 0, 0, 0)
-        surface_layout.addWidget(self.preview_widget)
-        self.main_splitter.addWidget(self.local_image_surface)
+        self.main_splitter.addWidget(self.preview_widget)
         side_panel = QWidget()
         side_layout = QVBoxLayout(side_panel)
         side_layout.setContentsMargins(7, 3, 7, 3)
@@ -379,8 +375,8 @@ class VisionHost(QMainWindow):
         side_layout.addWidget(controls)
 
         self.board_debug_dialog = BoardVisionDialog(FrameCanvas, self, embedded=True)
-        self.teleop_overlay = TeleopOverlay(self.board_debug_dialog.image_surface, self._teleop_video_ready)
-        self.teleop_panel = self.teleop_overlay.panel
+        self.teleop_dock = TeleopDock(root, self._teleop_video_ready)
+        self.teleop_panel = self.teleop_dock.panel
 
         tools = QGroupBox("常用操作")
         tool_grid = QGridLayout(tools)
@@ -414,6 +410,7 @@ class VisionHost(QMainWindow):
         self.workspace_tabs.addTab(self.board_debug_dialog, "板端实时扫线")
         self.workspace_tabs.addTab(self.main_splitter, "电脑预览 / 图片 / 视频")
         layout.addWidget(self.workspace_tabs, 1)
+        layout.addWidget(self.teleop_dock)
         board_tools = QGroupBox("常用操作")
         board_tool_layout = QGridLayout(board_tools)
         for index, (title, callback) in enumerate((
@@ -543,16 +540,13 @@ class VisionHost(QMainWindow):
         )
 
     def show_teleop(self) -> None:
-        surface = (self.board_debug_dialog.image_surface if self.workspace_tabs.currentIndex() == 0
-                   else self.local_image_surface)
-        self.teleop_overlay.set_surface(surface)
-        self.teleop_overlay.show_controls(self.url_edit.text().strip())
+        self.teleop_dock.show_controls(self.url_edit.text().strip())
 
     def show_board_debug(self) -> None:
         self.workspace_tabs.setCurrentIndex(0)
 
     def _workspace_changed(self, index: int) -> None:
-        self.teleop_overlay.hide_controls()
+        self.teleop_dock.hide_controls()
         board_mode = index == 0
         self.view_toolbar.setVisible(not board_mode)
         self.local_view_controls.setVisible(not board_mode)
@@ -1095,7 +1089,7 @@ class VisionHost(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.board_debug_dialog.close()
-        self.teleop_overlay.hide_controls()
+        self.teleop_dock.hide_controls()
         self.teleop_panel.shutdown()
         settings = QSettings("VisionHost", "LinuxVisionHost")
         settings.setValue(
