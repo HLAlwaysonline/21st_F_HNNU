@@ -8,6 +8,7 @@ import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
+from urllib.parse import urlparse
 
 import cv2
 import numpy as np
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QSplitter,
+    QTabWidget,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -196,6 +198,7 @@ class VisionHost(QMainWindow):
             ("preview_rows", self.preview_widget),
             ("preview_top", self.top_splitter),
             ("preview_bottom", self.bottom_splitter),
+            ("board_columns", self.board_debug_dialog.content_splitter),
         ):
             saved = settings.value(key)
             if saved is not None:
@@ -207,7 +210,7 @@ class VisionHost(QMainWindow):
         self.stream_timer.timeout.connect(self.poll_stream)
         self.stream_timer.start(33)
         self._set_playback_enabled(False)
-        self.statusBar().showMessage("可单独查看任一画面，或勾选多图组合；拖动灰色分隔线调整大小。")
+        self.statusBar().showMessage("填写板子 IP 或图像地址，连接后直接显示板端扫线和实际参数。")
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -250,15 +253,20 @@ class VisionHost(QMainWindow):
         self.hidden_views = QWidget(root)
         self.hidden_views.hide()
 
-        view_row = QHBoxLayout()
-        view_row.addWidget(QLabel("画面显示"))
+        self.view_toolbar = QWidget()
+        view_row = QHBoxLayout(self.view_toolbar)
+        view_row.setContentsMargins(0, 0, 0, 0)
+        self.local_view_controls = QWidget()
+        local_views = QHBoxLayout(self.local_view_controls)
+        local_views.setContentsMargins(0, 0, 0, 0)
+        local_views.addWidget(QLabel("画面显示"))
         self.view_preset = QComboBox()
         self.view_preset.addItems([
             "自选多图", "只看原图", "只看灰度图", "只看二值图",
             "只看边线图", "只看鸟瞰图", "显示全部五图",
         ])
         self.view_preset.currentIndexChanged.connect(self._on_view_preset)
-        view_row.addWidget(self.view_preset)
+        local_views.addWidget(self.view_preset)
         self.view_order = ("raw", "gray", "binary", "overlay", "bird")
         self.view_checks: dict[str, QCheckBox] = {}
         for index, (key, title) in enumerate((
@@ -269,15 +277,13 @@ class VisionHost(QMainWindow):
             checkbox.setChecked(index < 4)
             checkbox.toggled.connect(self._on_view_check)
             self.view_checks[key] = checkbox
-            view_row.addWidget(checkbox)
+            local_views.addWidget(checkbox)
+        view_row.addWidget(self.local_view_controls)
         view_row.addStretch(1)
-        self.board_debug_button = QPushButton("板端扫线 / 环岛 / 十字")
-        self.board_debug_button.clicked.connect(self.show_board_debug)
-        view_row.addWidget(self.board_debug_button)
         self.teleop_button = QPushButton("遥控小车")
         self.teleop_button.clicked.connect(self.show_teleop)
-        view_row.addWidget(self.teleop_button)
-        layout.addLayout(view_row)
+        source_row.addWidget(self.teleop_button)
+        layout.addWidget(self.view_toolbar)
 
         self.preview_widget = QSplitter(Qt.Vertical)
         self.top_splitter = QSplitter(Qt.Horizontal)
@@ -382,7 +388,7 @@ class VisionHost(QMainWindow):
         self.teleop_dialog.finished.connect(
             lambda _result: self.teleop_panel.disarm("遥控窗口已关闭，请重新启用")
         )
-        self.board_debug_dialog = BoardVisionDialog(FrameCanvas, self)
+        self.board_debug_dialog = BoardVisionDialog(FrameCanvas, self, embedded=True)
 
         tools = QGroupBox("常用操作")
         tool_grid = QGridLayout(tools)
@@ -412,9 +418,26 @@ class VisionHost(QMainWindow):
         self.info_label.setWordWrap(True)
         side_layout.addWidget(self.info_label)
         side_layout.addStretch(1)
-        layout.addWidget(self.main_splitter, 1)
+        self.workspace_tabs = QTabWidget()
+        self.workspace_tabs.addTab(self.board_debug_dialog, "板端实时扫线")
+        self.workspace_tabs.addTab(self.main_splitter, "电脑预览 / 图片 / 视频")
+        layout.addWidget(self.workspace_tabs, 1)
+        board_tools = QGroupBox("常用操作")
+        board_tool_layout = QGridLayout(board_tools)
+        for index, (title, callback) in enumerate((
+            ("保存板端画面", self.save_screenshot),
+            ("保存原始帧", self.save_raw_frame),
+            ("使用手册", self.show_manual),
+        )):
+            button = QPushButton(title)
+            button.clicked.connect(callback)
+            board_tool_layout.addWidget(button, index // 2, index % 2)
+        parameters = self.board_debug_dialog.parameter_layout
+        parameters.insertWidget(parameters.count() - 1, board_tools)
 
-        playback = QHBoxLayout()
+        self.playback_widget = QWidget()
+        playback = QHBoxLayout(self.playback_widget)
+        playback.setContentsMargins(0, 0, 0, 0)
         self.previous_button = QPushButton("上一帧")
         self.previous_button.clicked.connect(self.previous_video_frame)
         self.play_button = QPushButton("播放")
@@ -434,7 +457,9 @@ class VisionHost(QMainWindow):
         ):
             playback.addWidget(widget)
         playback.setStretch(3, 1)
-        layout.addLayout(playback)
+        layout.addWidget(self.playback_widget)
+        self.workspace_tabs.currentChanged.connect(self._workspace_changed)
+        self._workspace_changed(0)
 
         self.pixel_label = QLabel("原图像素：—")
         self.statusBar().addPermanentWidget(self.pixel_label)
@@ -532,16 +557,27 @@ class VisionHost(QMainWindow):
         self.teleop_dialog.activateWindow()
 
     def show_board_debug(self) -> None:
-        self.board_debug_dialog.suggest_host(self.url_edit.text().strip())
-        self.board_debug_dialog.showNormal()
-        self.board_debug_dialog.raise_()
-        self.board_debug_dialog.activateWindow()
+        self.workspace_tabs.setCurrentIndex(0)
+
+    def _workspace_changed(self, index: int) -> None:
+        board_mode = index == 0
+        self.view_toolbar.setVisible(not board_mode)
+        self.local_view_controls.setVisible(not board_mode)
+        self.playback_widget.setVisible(not board_mode)
+        self.camera_settings_button.setVisible(not board_mode)
+        self.connect_button.setText("连接板端" if board_mode else "连接图像源")
+        self.url_edit.setPlaceholderText(
+            "板子 IP（例如 10.193.130.108）或 http://板子IP:8080/stream"
+            if board_mode else "MJPEG/RTSP 地址，或 /dev/video0、摄像头编号 0")
+        self.refresh_analysis()
 
     def _teleop_video_ready(self) -> bool:
         return (
             self.source_mode == "live"
             and self.current_frame is not None
             and time.monotonic() - self.last_frame_at <= 1.0
+            and (self.workspace_tabs.currentIndex() != 0 or
+                 time.monotonic() - self.board_debug_dialog._last_image_at <= 1.0)
         )
 
     def _release_video(self) -> None:
@@ -553,6 +589,7 @@ class VisionHost(QMainWindow):
 
     def _stop_previous_source(self) -> None:
         self.teleop_panel.disarm("切换图像源，遥控已停止")
+        self.board_debug_dialog.disconnect_board()
         self._stop_recording()
         self._release_video()
         self.stream.stop()
@@ -612,7 +649,7 @@ class VisionHost(QMainWindow):
         self.refresh_analysis()
 
     def refresh_analysis(self) -> None:
-        if self.current_frame is None:
+        if self.current_frame is None or self.workspace_tabs.currentIndex() == 0:
             return
         try:
             result = analyze(self.current_frame, self._params())
@@ -661,6 +698,7 @@ class VisionHost(QMainWindow):
             QMessageBox.warning(self, APP_TITLE, str(exc))
             return
         self._stop_previous_source()
+        self.workspace_tabs.setCurrentIndex(1)
         self.source_mode = "image"
         self.source_label.setText(f"来源：图片  {path}")
         self._load_frame(frame)
@@ -674,6 +712,7 @@ class VisionHost(QMainWindow):
             QMessageBox.warning(self, APP_TITLE, "无法打开视频。请检查格式或文件是否损坏。")
             return
         self._stop_previous_source()
+        self.workspace_tabs.setCurrentIndex(1)
         self.video = capture
         self.source_mode = "video"
         fps = capture.get(cv2.CAP_PROP_FPS)
@@ -736,6 +775,7 @@ class VisionHost(QMainWindow):
 
     def open_demo(self) -> None:
         self._stop_previous_source()
+        self.workspace_tabs.setCurrentIndex(1)
         height, width = 240, 320
         frame = np.full((height, width, 3), (45, 45, 50), dtype=np.uint8)
         road = np.asarray([(115, 0), (210, 0), (265, 239), (55, 239)], dtype=np.int32)
@@ -747,6 +787,22 @@ class VisionHost(QMainWindow):
 
     def connect_stream(self) -> None:
         address = self.url_edit.text().strip()
+        board_mode = self.workspace_tabs.currentIndex() == 0
+        if board_mode:
+            try:
+                parsed = urlparse(address if "://" in address else "http://" + address)
+                if (parsed.scheme != "http" or not parsed.hostname or
+                        parsed.username or parsed.password or
+                        any(char.isspace() for char in address)):
+                    raise ValueError("请填写板子 IP 或不含空格的 HTTP 图像地址")
+                host = parsed.hostname
+                if ":" in host:
+                    raise ValueError("当前板端连接请使用 IPv4 地址或主机名")
+                address = f"http://{host}:{parsed.port or 8080}/stream"
+            except ValueError as exc:
+                QMessageBox.warning(self, APP_TITLE, str(exc))
+                return
+            self.url_edit.setText(address)
         try:
             kind, source = parse_live_source(address)
         except ValueError as exc:
@@ -765,10 +821,15 @@ class VisionHost(QMainWindow):
         self.last_frame_at = self.live_fps_start
         self.live_fps = 0.0
         self.source_label.setText(f"来源：实时图像  {address}")
+        if board_mode:
+            self.board_debug_dialog.host_edit.setText(host)
+            self.board_debug_dialog.connect_board()
+            self.source_label.setText(f"板端：{host} · 扫线画面 8081 · 诊断/调参 8091 · 原始帧 {parsed.port or 8080}")
         self.statusBar().showMessage("正在连接图像源…")
 
     def disconnect_stream(self) -> None:
         self.teleop_panel.disarm("图像流已断开，遥控已停止")
+        self.board_debug_dialog.disconnect_board()
         if self.source_mode == "live":
             self._stop_recording()
             self.stream.stop()
@@ -898,7 +959,10 @@ class VisionHost(QMainWindow):
         self.statusBar().showMessage("已清除鸟瞰图标定。", 4000)
 
     def save_screenshot(self) -> None:
-        if self.current_frame is None:
+        board_mode = self.workspace_tabs.currentIndex() == 0
+        if (board_mode and self.board_debug_dialog.canvas._image is None) or (
+            not board_mode and self.current_frame is None
+        ):
             QMessageBox.information(self, APP_TITLE, "当前没有画面可保存。")
             return
         default = str(Path.home() / f"vision_{time.strftime('%Y%m%d_%H%M%S')}.png")
@@ -907,7 +971,8 @@ class VisionHost(QMainWindow):
             return
         if not path.lower().endswith(".png"):
             path += ".png"
-        if not self.preview_widget.grab().save(path, "PNG"):
+        preview = self.board_debug_dialog.canvas if board_mode else self.preview_widget
+        if not preview.grab().save(path, "PNG"):
             QMessageBox.warning(self, APP_TITLE, "截图保存失败。")
         else:
             self.statusBar().showMessage(f"截图已保存：{path}", 6000)
@@ -1049,6 +1114,7 @@ class VisionHost(QMainWindow):
             ("preview_rows", self.preview_widget),
             ("preview_top", self.top_splitter),
             ("preview_bottom", self.bottom_splitter),
+            ("board_columns", self.board_debug_dialog.content_splitter),
         ):
             settings.setValue(key, splitter.saveState())
         self._stop_recording()

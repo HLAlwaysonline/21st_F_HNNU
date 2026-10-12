@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import time
+from pathlib import Path
 from urllib.parse import urlparse
 
 import cv2
@@ -10,7 +12,7 @@ import numpy as np
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QGroupBox, QHBoxLayout, QLabel,
+    QCheckBox, QDialog, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
     QLineEdit, QPushButton, QScrollArea, QSpinBox, QSplitter,
     QVBoxLayout, QWidget,
 )
@@ -20,8 +22,11 @@ from mjpeg_stream import MjpegStream
 
 class BoardVisionDialog(QDialog):
     def __init__(self, canvas_class, parent=None,
-                 debug_port: int = 8091, image_port: int = 8081) -> None:
+                 debug_port: int = 8091, image_port: int = 8081,
+                 embedded: bool = False) -> None:
         super().__init__(parent)
+        if embedded:
+            self.setWindowFlags(Qt.Widget)
         self.setWindowTitle("板端扫线 · 环岛与十字调试")
         self.resize(1280, 820)
         self.socket = QTcpSocket(self)
@@ -44,7 +49,9 @@ class BoardVisionDialog(QDialog):
         self.image_port = image_port
 
         layout = QVBoxLayout(self)
-        source = QHBoxLayout()
+        self.source_controls = QWidget()
+        source = QHBoxLayout(self.source_controls)
+        source.setContentsMargins(0, 0, 0, 0)
         self.host_edit = QLineEdit()
         self.host_edit.setPlaceholderText("龙芯板 IP，例如 10.193.130.108")
         self.connect_button = QPushButton("连接板端诊断")
@@ -56,7 +63,8 @@ class BoardVisionDialog(QDialog):
         source.addWidget(QLabel("诊断 TCP 8091 · 板端叠加图 HTTP 8081"))
         source.addWidget(self.connect_button)
         source.addWidget(self.disconnect_button)
-        layout.addLayout(source)
+        layout.addWidget(self.source_controls)
+        self.source_controls.setVisible(not embedded)
 
         self.content_splitter = QSplitter(Qt.Horizontal)
         self.content_splitter.setChildrenCollapsible(False)
@@ -79,6 +87,7 @@ class BoardVisionDialog(QDialog):
 
         parameter_pane = QWidget()
         parameter_layout = QVBoxLayout(parameter_pane)
+        self.parameter_layout = parameter_layout
         parameter_layout.setContentsMargins(6, 0, 6, 0)
         parameter_layout.setSpacing(10)
         parameter_scroll = QScrollArea()
@@ -102,9 +111,16 @@ class BoardVisionDialog(QDialog):
         self.width = self._spin(1, 320, 12)
         self.shift = self._spin(1, 320, 35)
         self.lookahead = self._spin(1, 239, 65)
-        basic_items = (("固定阈值", self.threshold), ("底部跳过", self.bottom),
-                       ("最小白宽", self.width), ("每行最大位移", self.shift),
-                       ("观察距离", self.lookahead))
+        self.threshold.setToolTip("固定二值化阈值；开启大津法时使用板端自动计算值")
+        self.bottom.setToolTip("从图像底部跳过的行数，用于避开车头；起始行 y=239−此值")
+        self.width.setToolTip("允许跟踪的连续白色区域最小宽度，单位为原始图像像素")
+        self.shift.setToolTip("相邻扫描行的白色区域中心最大位移，单位为像素")
+        self.lookahead.setToolTip("从起始行向上观察的行数；红色横线标出目标行")
+        self.auto.toggled.connect(lambda checked: self.threshold.setEnabled(not checked))
+        self.threshold.setEnabled(not self.auto.isChecked())
+        basic_items = (("固定阈值", self.threshold), ("底部跳过行数", self.bottom),
+                       ("最小白色宽度", self.width), ("每行最大位移", self.shift),
+                       ("前瞻距离（行）", self.lookahead))
         for index, (title, widget) in enumerate(basic_items):
             pair = QHBoxLayout()
             pair.setSpacing(5)
@@ -122,6 +138,9 @@ class BoardVisionDialog(QDialog):
         self.cross = self._spin(1, 320, 30)
         self.ring = self._spin(1, 320, 25)
         self.stable = self._spin(0, 320, 8)
+        self.cross.setToolTip("左右边界都向外展开达到此值时，判为十字候选")
+        self.ring.setToolTip("一侧向外展开达到此值时，检查环岛候选")
+        self.stable.setToolTip("环岛候选的另一侧允许的最大外扩像素；不是帧数")
         element_items = (("十字双侧外扩 ≥", self.cross),
                          ("环岛单侧外扩 ≥", self.ring),
                          ("环岛另一侧外扩 ≤", self.stable))
@@ -137,7 +156,13 @@ class BoardVisionDialog(QDialog):
         self.apply_button.setEnabled(False)
         self.apply_button.clicked.connect(self.apply_config)
         parameter_layout.addWidget(self.apply_button)
-        note = QLabel("仅用于视觉诊断；不会启动车辆自动行驶。")
+        self.save_config_button = QPushButton("保存板端参数文件")
+        self.save_config_button.clicked.connect(self.save_config)
+        self.load_config_button = QPushButton("读取板端参数文件")
+        self.load_config_button.clicked.connect(self.load_config)
+        parameter_layout.addWidget(self.save_config_button)
+        parameter_layout.addWidget(self.load_config_button)
+        note = QLabel("画面和结果来自板端 C++。修改后点击应用；仅本次板端运行有效。")
         note.setWordWrap(True)
         parameter_layout.addWidget(note)
         parameter_layout.addStretch(1)
@@ -179,7 +204,7 @@ class BoardVisionDialog(QDialog):
     def _connected(self) -> None:
         host = self.host_edit.text().strip()
         self._connected_at = time.monotonic()
-        self.apply_button.setEnabled(True)
+        self.apply_button.setEnabled(False)
         self.stream_sequence = 0
         self.stream.start(f"http://{host}:{self.image_port}/stream")
         self.socket.write(b"GET\n")
@@ -213,6 +238,58 @@ class BoardVisionDialog(QDialog):
                 self.bottom.value(), self.width.value(), self.shift.value(),
                 self.lookahead.value(), self.cross.value(), self.ring.value(),
                 self.stable.value())
+
+    def save_config(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "保存板端视觉参数", str(Path.home() / "board_vision_params.json"),
+            "JSON 文件 (*.json)")
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        names = ("threshold", "auto_threshold", "bottom_skip", "min_width",
+                 "max_shift", "lookahead", "cross_expand", "ring_expand", "stable_limit")
+        payload = {"kind": "board_vision", "version": 1,
+                   "parameters": dict(zip(names, self._values()))}
+        try:
+            Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.warning(self, "板端视觉参数", f"保存失败：{exc}")
+            return
+        self.status_label.setText("参数文件已保存；文件中的值是当前表单值。")
+
+    def load_config(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "读取板端视觉参数", str(Path.home()), "JSON 文件 (*.json)")
+        if not path:
+            return
+        names = ("threshold", "auto_threshold", "bottom_skip", "min_width",
+                 "max_shift", "lookahead", "cross_expand", "ring_expand", "stable_limit")
+        widgets = (self.threshold, self.auto, self.bottom, self.width,
+                   self.shift, self.lookahead, self.cross, self.ring, self.stable)
+        try:
+            payload = json.loads(Path(path).read_text(encoding="utf-8"))
+            if payload.get("kind") != "board_vision" or payload.get("version") != 1:
+                raise ValueError("请选择板端参数文件，电脑预览参数不能直接应用到板端")
+            parameters = payload["parameters"]
+            values = tuple(parameters[name] for name in names)
+            for value, widget in zip(values, widgets):
+                low, high = (0, 1) if widget is self.auto else (widget.minimum(), widget.maximum())
+                if type(value) is not int or not low <= value <= high:
+                    raise ValueError("参数类型或范围不正确")
+            if values[5] >= 240 - values[2]:
+                raise ValueError("前瞻距离必须小于 240 减去底部跳过行数")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            QMessageBox.warning(self, "板端视觉参数", f"读取失败：{exc}")
+            return
+        for widget, value in zip(widgets, values):
+            with QSignalBlocker(widget):
+                if widget is self.auto:
+                    widget.setChecked(bool(value))
+                else:
+                    widget.setValue(value)
+        self.threshold.setEnabled(not self.auto.isChecked())
+        self.status_label.setText("参数已读入表单；点击“应用参数到板端”后才生效。")
 
     def apply_config(self) -> None:
         if self.socket.state() != QAbstractSocket.ConnectedState:
@@ -273,6 +350,7 @@ class BoardVisionDialog(QDialog):
         (version, frame, used, sy, sl, sr, ty, tl, tr, rows,
          left, right, candidate, *config) = values
         self._last_state_at = time.monotonic()
+        self.apply_button.setEnabled(True)
         if frame != self._last_frame:
             self._last_frame = frame
             self._last_frame_at = self._last_state_at
@@ -288,6 +366,7 @@ class BoardVisionDialog(QDialog):
                         widget.setValue(value)
             self._initial_state = False
             self._pending_apply = None
+            self.threshold.setEnabled(not self.auto.isChecked())
         names = ("普通/未命中", "十字候选", "左环岛候选", "右环岛候选", "观察行未找到")
         label = names[candidate] if 0 <= candidate < len(names) else "未知"
         self.result_label.setText(
@@ -297,7 +376,10 @@ class BoardVisionDialog(QDialog):
         if frame == 0:
             self.status_label.setText("诊断连接成功，等待板端摄像头有效帧。")
         elif self._pending_apply is None:
-            self.status_label.setText("已接收板端 C++ 结果；参数仅在本次板端运行期间有效。")
+            if self._values() != tuple(config):
+                self.status_label.setText("表单参数已修改，点击“应用参数到板端”后才生效。")
+            else:
+                self.status_label.setText("已接收板端 C++ 结果；参数仅在本次板端运行期间有效。")
 
     def _poll(self) -> None:
         if self.socket.state() != QAbstractSocket.ConnectedState:
