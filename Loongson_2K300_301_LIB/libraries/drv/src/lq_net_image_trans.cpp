@@ -4,6 +4,8 @@
 #include <sstream>
 #include <algorithm>
 #include <fcntl.h>
+#include <poll.h>
+#include <cerrno>
 #include "lq_signal_handle.hpp"
 
 /********************************************************************************
@@ -151,17 +153,32 @@ void lq_http_image_server::cleanup()
  ********************************************************************************/
 void lq_http_image_server::server_loop()
 {
+    int listener;
+    {
+        std::lock_guard<std::mutex> lock(this->server_mtx_);
+        listener = this->server_fd_;
+    }
+    if (listener < 0) return;
     // 设置套接字为非阻塞模式，以便能够及时响应信号
-    int flags = fcntl(this->server_fd_, F_GETFL, 0);
-    fcntl(this->server_fd_, F_SETFL, flags | O_NONBLOCK);
+    int flags = fcntl(listener, F_GETFL, 0);
+    fcntl(listener, F_SETFL, flags | O_NONBLOCK);
     // 持续接受客户端连接
     while (this->running_ && ls_system_running.load()) {
+        // 有连接时立即唤醒；空闲时等待事件，避免每 10 微秒调用 accept。
+        pollfd event{listener, POLLIN, 0};
+        const int ready = poll(&event, 1, 100);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (!this->running_ || !ls_system_running.load()) break;
+        if (event.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+        if (ready == 0 || !(event.revents & POLLIN)) continue;
         struct sockaddr_in client_addr;
         socklen_t client_addr_len = sizeof(client_addr);
         // 接受客户端连接
-        int client_fd = accept(this->server_fd_, (struct sockaddr*)&client_addr, &client_addr_len);
+        int client_fd = accept(listener, (struct sockaddr*)&client_addr, &client_addr_len);
         if (client_fd == -1) {
-            usleep(10);
             continue;
         }
         // 添加到客户端列表

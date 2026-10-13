@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -60,7 +61,7 @@ public:
 
 private:
     int                  server_fd_;        // 服务器套接字文件描述符
-    bool                 running_;          // 服务器运行状态
+    std::atomic<bool>    running_;          // 跨线程服务器运行状态
     uint16_t             port_;             // 服务器端口
     std::thread          server_thread_;    // 服务器线程
     mutable std::mutex   server_mtx_;       // 保护服务器状态的互斥锁

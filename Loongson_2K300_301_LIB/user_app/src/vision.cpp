@@ -333,79 +333,89 @@ bool stream_gray_http(void (*on_frame)())
                     trace, start, config.lookahead, binary.cols,
                     diagnostic.frame, timestamp_ms);
 
-                cv::Mat overlay;
-                cv::cvtColor(upright, overlay, cv::COLOR_GRAY2BGR);
-                const int target_y = start.y - config.lookahead;
-                if (start.y >= 0)
-                    cv::line(overlay, cv::Point(0, start.y),
-                             cv::Point(binary.cols - 1, start.y),
-                             cv::Scalar(255, 0, 0), 1);
-                if (target_y >= 0)
-                    cv::line(overlay, cv::Point(0, target_y),
-                             cv::Point(binary.cols - 1, target_y),
-                             cv::Scalar(0, 0, 255), 1);
-                if (start.valid)
+                debug_control.publish(diagnostic, path, config);
+                // 扫线逐帧计算，叠加图只在需要图传的帧上绘制。
+                if (frame_number % 4 == 0)
                 {
-                    cv::circle(overlay, cv::Point(start.left_x, start.y),
-                               3, cv::Scalar(0, 0, 255), -1);
-                    cv::circle(overlay, cv::Point(start.right_x, start.y),
-                               3, cv::Scalar(0, 255, 255), -1);
-                }
-                for (std::size_t i = 1; i < trace.center.size(); ++i)
-                {
-                    cv::line(overlay, trace.left[i - 1], trace.left[i],
-                             cv::Scalar(0, 0, 255), 1);
-                    cv::line(overlay, trace.right[i - 1], trace.right[i],
-                             cv::Scalar(0, 255, 255), 1);
-                    cv::line(overlay, trace.center[i - 1], trace.center[i],
-                             cv::Scalar(0, 255, 0), 1);
-                }
-
-
-                // 紫线标出扫线停止的行
-                if ((trace.stop_reason == TraceStopReason::NoWhiteSegment ||
-                    trace.stop_reason == TraceStopReason::CenterJumpExceeded) &&
-                    trace.stop_y >= 0)
+                    cv::Mat overlay;
+                    cv::cvtColor(upright, overlay, cv::COLOR_GRAY2BGR);
+                    const int target_y = start.y - config.lookahead;
+                    if (start.y >= 0)
+                        cv::line(overlay, cv::Point(0, start.y),
+                                 cv::Point(binary.cols - 1, start.y),
+                                 cv::Scalar(255, 0, 0), 1);
+                    if (target_y >= 0)
+                        cv::line(overlay, cv::Point(0, target_y),
+                                 cv::Point(binary.cols - 1, target_y),
+                                 cv::Scalar(0, 0, 255), 1);
+                    if (start.valid)
                     {
-                        cv::line
-                        (
-                            overlay,
-                            cv::Point(0, trace.stop_y),
-                            cv::Point(binary.cols - 1, trace.stop_y),
-                            cv::Scalar(255, 0, 255),
-                            1
-                        );
+                        cv::circle(overlay, cv::Point(start.left_x, start.y),
+                                   3, cv::Scalar(0, 0, 255), -1);
+                        cv::circle(overlay, cv::Point(start.right_x, start.y),
+                                   3, cv::Scalar(0, 255, 255), -1);
+                    }
+                    for (std::size_t i = 1; i < trace.center.size(); ++i)
+                    {
+                        cv::line(overlay, trace.left[i - 1], trace.left[i],
+                                 cv::Scalar(0, 0, 255), 1);
+                        cv::line(overlay, trace.right[i - 1], trace.right[i],
+                                 cv::Scalar(0, 255, 255), 1);
+                        cv::line(overlay, trace.center[i - 1], trace.center[i],
+                                 cv::Scalar(0, 255, 0), 1);
                     }
 
 
-                if (diagnostic.target_left >= 0)
-                {
-                    cv::circle(overlay,
-                        cv::Point(diagnostic.target_left, diagnostic.target_y),
-                        4, cv::Scalar(255, 0, 255), -1);
-                    cv::circle(overlay,
-                        cv::Point(diagnostic.target_right, diagnostic.target_y),
-                        4, cv::Scalar(255, 0, 255), -1);
+                    // 紫线标出扫线停止的行
+                    if ((trace.stop_reason == TraceStopReason::NoWhiteSegment ||
+                        trace.stop_reason == TraceStopReason::CenterJumpExceeded) &&
+                        trace.stop_y >= 0)
+                        {
+                            cv::line
+                            (
+                                overlay,
+                                cv::Point(0, trace.stop_y),
+                                cv::Point(binary.cols - 1, trace.stop_y),
+                                cv::Scalar(255, 0, 255),
+                                1
+                            );
+                        }
+
+
+                    if (diagnostic.target_left >= 0)
+                    {
+                        cv::circle(overlay,
+                            cv::Point(diagnostic.target_left, diagnostic.target_y),
+                            4, cv::Scalar(255, 0, 255), -1);
+                        cv::circle(overlay,
+                            cv::Point(diagnostic.target_right, diagnostic.target_y),
+                            4, cv::Scalar(255, 0, 255), -1);
+                    }
+                    if (path.valid)
+                        cv::circle(overlay,
+                            cv::Point(path.center_x2 / 2, path.target_y),
+                            4, cv::Scalar(255, 0, 255), -1);
+                    static const char* names[] = {"NORMAL", "CROSS?", "LEFT RING?",
+                                                   "RIGHT RING?", "NO TARGET"};
+                    cv::putText(overlay, names[diagnostic.candidate],
+                        cv::Point(5, 18), cv::FONT_HERSHEY_SIMPLEX, 0.45,
+                        cv::Scalar(40, 255, 40), 1);
+                    cv::putText(overlay, "F" + std::to_string(diagnostic.frame),
+                        cv::Point(240, 18), cv::FONT_HERSHEY_SIMPLEX, 0.42,
+                        cv::Scalar(40, 255, 40), 1);
+                    const std::string deviation_text = path.valid
+                        ? cv::format("DEV %+.1f", path.deviation_x2 / 2.0)
+                        : "DEV INVALID";
+                    cv::putText(overlay, deviation_text, cv::Point(5, 235),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.42,
+                        cv::Scalar(255, 0, 255), 1);
+                    if (!debug_stream.push_frame(overlay, 75))
+                    {
+                        std::cerr << "[vision] debug image push failed\n";
+                        return false;
+                    }
                 }
-                if (path.valid)
-                    cv::circle(overlay,
-                        cv::Point(path.center_x2 / 2, path.target_y),
-                        4, cv::Scalar(255, 0, 255), -1);
-                static const char* names[] = {"NORMAL", "CROSS?", "LEFT RING?",
-                                               "RIGHT RING?", "NO TARGET"};
-                cv::putText(overlay, names[diagnostic.candidate],
-                    cv::Point(5, 18), cv::FONT_HERSHEY_SIMPLEX, 0.45,
-                    cv::Scalar(40, 255, 40), 1);
-                cv::putText(overlay, "F" + std::to_string(diagnostic.frame),
-                    cv::Point(240, 18), cv::FONT_HERSHEY_SIMPLEX, 0.42,
-                    cv::Scalar(40, 255, 40), 1);
-                const std::string deviation_text = path.valid
-                    ? cv::format("DEV %+.1f", path.deviation_x2 / 2.0)
-                    : "DEV INVALID";
-                cv::putText(overlay, deviation_text, cv::Point(5, 235),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.42,
-                    cv::Scalar(255, 0, 255), 1);
-                debug_control.publish(diagnostic, path, config);
+
 
                 if (frame_number == 0)
                     {
@@ -450,7 +460,8 @@ bool stream_gray_http(void (*on_frame)())
                             << ", trace_rows=" << trace.center.size() << '\n';
                     }
 
-                if (frame_number % 2 == 0)
+                // 原图预览也最多发送采集帧率的四分之一。
+                if (frame_number % 4 == 0)
                     {
                         if (!raw_server.push_frame(upright, 80))
                         {
@@ -458,13 +469,6 @@ bool stream_gray_http(void (*on_frame)())
                             return false;
                         }
                     }
-                // 诊断画面约为采集帧率的四分之一，减少板端双路 JPEG 编码负担。
-                if (frame_number % 4 == 0 &&
-                    !debug_stream.push_frame(overlay, 75))
-                {
-                    std::cerr << "[vision] debug image push failed\n";
-                    return false;
-                }
 
                 // 记录帧数
                 ++frame_number;
