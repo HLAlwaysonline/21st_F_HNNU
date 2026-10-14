@@ -64,7 +64,10 @@ namespace vision
         int min_width
         );
 
-    //========在二值图像中查找车道线=========
+    // 沿轮廓点序列均值滤波，再按弧长重采样；单位仍是原图像素。
+    std::vector<cv::Point2f> process_border(
+        const BorderTrace& border, int filter_window = 5, float spacing = 3.0f);
+
     enum class TraceStopReason : std::uint8_t
         {
             InvalidInput,
@@ -73,13 +76,12 @@ namespace vision
             NoWhiteSegment,
             CenterJumpExceeded
         };
-    //===是一个“轨迹结果”数据结构，用来保存一帧图像中检测到的道路边界和跟踪状态。
+    // 新轮廓的同行输出视图，供当前前瞻/诊断接口使用；不再逐行搜索白段。
     struct RoadTrace
         {
             std::vector<cv::Point> left;
             std::vector<cv::Point> right;
             std::vector<cv::Point> center;
-
             TraceStopReason stop_reason = TraceStopReason::InvalidInput;
             int stop_y = -1;
         };
@@ -89,8 +91,8 @@ namespace vision
         {
             bool input_ok = false;
 
-            int left_clipped_rows = 0;   // 白段延伸到画面左端的行数
-            int right_clipped_rows = 0;  // 白段延伸到画面右端的行数
+            int left_clipped_rows = 0;   // 原始左轮廓碰到画面左端的行数
+            int right_clipped_rows = 0;  // 原始右轮廓碰到画面右端的行数
 
             int width_jump_rows = 0;     // 宽度变化超过警戒值的行数
             int max_width_step = 0;      // 最大的相邻行宽度变化
@@ -108,8 +110,8 @@ namespace vision
             int threshold = 135;// 二值化阈值
             bool auto_threshold = true;// 是否自动阈值
             int bottom_skip = 50;// 底部跳过行数
-            int min_width = 12;// 车道线最小宽度
-            int max_shift = 35;// 车道线最大偏移
+            int min_width = 12;// 起点白段/轮廓同行配对的最小宽度
+            int max_shift = 35;// 轮廓同行中点的最大相邻行偏移
             int lookahead = 65;// 前向搜索距离
             int cross_expand = 30;// 车道线扩展距离
             int ring_expand = 25;// 环岛扩展距离
@@ -162,6 +164,12 @@ namespace vision
     ElementDiagnostic diagnose_elements(
         const RoadTrace& trace, const StartLine& start,
         const DebugConfig& config);
+    // 取每侧轮廓首次向上经过该行的位置；没有双侧数据就停止，不补造丢线。
+    RoadTrace make_road_trace(
+        const BorderTrace& raw_left, const BorderTrace& raw_right,
+        const std::vector<cv::Point2f>& left,
+        const std::vector<cv::Point2f>& right,
+        const StartLine& start, int image_width, const DebugConfig& config);
     //=======寻线函数========
     RoadTrace trace_white_road(
             const cv::Mat& binary,
