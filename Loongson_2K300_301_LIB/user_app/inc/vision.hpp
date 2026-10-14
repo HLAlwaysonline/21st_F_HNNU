@@ -68,22 +68,12 @@ namespace vision
     std::vector<cv::Point2f> process_border(
         const BorderTrace& border, int filter_window = 5, float spacing = 3.0f);
 
-    enum class TraceStopReason : std::uint8_t
-        {
-            InvalidInput,
-            NoStart,
-            ReachedTop,
-            NoWhiteSegment,
-            CenterJumpExceeded
-        };
     // 新轮廓的同行输出视图，供当前前瞻/诊断接口使用；不再逐行搜索白段。
     struct RoadTrace
         {
             std::vector<cv::Point> left;
             std::vector<cv::Point> right;
             std::vector<cv::Point> center;
-            TraceStopReason stop_reason = TraceStopReason::InvalidInput;
-            int stop_y = -1;
         };
 
     // 扫线质量诊断：统计整条已提取轨迹。
@@ -170,13 +160,6 @@ namespace vision
         const std::vector<cv::Point2f>& left,
         const std::vector<cv::Point2f>& right,
         const StartLine& start, int image_width, const DebugConfig& config);
-    //=======寻线函数========
-    RoadTrace trace_white_road(
-            const cv::Mat& binary,
-            const StartLine& start,
-            int min_width,
-            int max_shift
-        );
     //========捕获图像并保存为 vision_gray.png 和 vision_binary.png=========
     bool capture_and_save();
     //========通过 HTTP 流式传输旋转后的灰度图像=========
