@@ -7,6 +7,44 @@
 
 namespace vision
 {
+    // 道路像素的三种状态。
+    constexpr int kRoadBlack = 0;
+    constexpr int kRoadWhite = 255;
+    constexpr int kRoadInvalid = 125;
+
+    // 安全读取道路像素。
+    // valid_mask 为空时，只检查图像类型、坐标和像素值。
+    // valid_mask 非空时：0 表示无效区域，非零表示有效区域。
+    int road_pixel_at(
+            const cv::Mat& binary,
+            int x,
+            int y,
+            const cv::Mat& valid_mask = cv::Mat()
+        );
+    // 独立边界跟踪的停止原因。
+    enum class BorderStopReason : std::uint8_t
+        {
+            InvalidSeed, // 0：输入或起点不合法
+            ReachedTop,  // 1：到达图像顶部
+            BelowStart,  // 2：试图进入起始行下方
+            TurnLimit,   // 3：净转向累计达到保护上限
+            StepLimit    // 4：迭代次数达到保护上限
+        };
+// 独立边界跟踪的结果。
+    struct BorderTrace
+        {
+            std::vector<cv::Point> points;
+            int invalid_samples = 0; // 移动时，侧方为无效区域的次数
+            BorderStopReason stop_reason = BorderStopReason::InvalidSeed;
+        };
+
+    // follow_left=true 跟踪左边界，false 跟踪右边界。
+    BorderTrace trace_border(
+            const cv::Mat& binary,
+            cv::Point seed,
+            bool follow_left,
+            int max_steps = 1200
+        );
     //========查找起始线=========
     struct StartLine
         {
@@ -44,6 +82,25 @@ namespace vision
             TraceStopReason stop_reason = TraceStopReason::InvalidInput;
             int stop_y = -1;
         };
+
+    // 扫线质量诊断：统计整条已提取轨迹。
+    struct TraceQuality
+        {
+            bool input_ok = false;
+
+            int left_clipped_rows = 0;   // 白段延伸到画面左端的行数
+            int right_clipped_rows = 0;  // 白段延伸到画面右端的行数
+
+            int width_jump_rows = 0;     // 宽度变化超过警戒值的行数
+            int max_width_step = 0;      // 最大的相邻行宽度变化
+            int max_width_step_y = -1;   // 最大变化发生在哪一行
+        };
+    //========分析轨迹质量=========
+    TraceQuality analyze_trace_quality(
+        const RoadTrace& trace,
+        int image_width,// 图像宽度
+        int width_step_limit// 宽度变化警戒值
+        );
     // 板端每帧使用的参数；上位机的“板端调试”窗口只读写这一份。
     struct DebugConfig
         {
@@ -81,6 +138,9 @@ namespace vision
             std::uint64_t frame = 0;
             std::uint64_t timestamp_ms = 0; // steady_clock 单调时间
             bool valid = false;
+            bool target_found = false;   // 是否扫描到合法的前瞻行数据
+            bool left_visible = false;   // 前瞻行左端点没有碰到画面左端
+            bool right_visible = false;  // 前瞻行右端点没有碰到画面右端
             int target_y = -1;//前瞻行数
             int center_x2 = -1;// 中线 x 的两倍，保留半像素
             int deviation_x2 = 0;// 相对图像中心的偏差两倍；正值向右

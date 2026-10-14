@@ -318,14 +318,41 @@ bool stream_gray_http(void (*on_frame)())
 
                 const DebugConfig config = debug_control.config();
                 cv::Mat binary;
-                const double used_threshold = cv::threshold(
+                const double used_threshold = cv::threshold(    
                     upright, binary, config.auto_threshold ? 0.0 : config.threshold,
                     255, cv::THRESH_BINARY |
                     (config.auto_threshold ? cv::THRESH_OTSU : 0));
-                const StartLine start = find_start_line(
-                    binary, config.bottom_skip, config.min_width);
+                    // 只在第一帧验证像素读取接口。
+                    if (frame_number == 0)
+                    {
+                        std::cout
+                            << "[vision] pixel access:"
+                            << " left_out=" << road_pixel_at(binary, -1, 0)
+                            << " right_out=" << road_pixel_at(binary, binary.cols, 0)
+                            << " inside=" << road_pixel_at(binary, 0, 0)
+                            << std::endl;
+                    }
+                const StartLine start = find_start_line(binary, config.bottom_skip, config.min_width);
+                BorderTrace left_border;
+                BorderTrace right_border;
+                    if (start.valid)
+                    {
+                        left_border = trace_border(
+                            binary,
+                            cv::Point(start.left_x, start.y),
+                            true);
+
+                        right_border = trace_border(
+                            binary,
+                            cv::Point(start.right_x, start.y),
+                            false);
+                    }
+
                 const RoadTrace trace = trace_white_road(
                     binary, start, config.min_width, config.max_shift);
+                    // 20像素是初始诊断警戒值，后面根据实际图像调整。
+                const TraceQuality quality = analyze_trace_quality(
+                    trace, binary.cols, 20);// 20像素是初始诊断警戒值，后面根据实际图像调整。
                 ElementDiagnostic diagnostic = diagnose_elements(trace, start, config);
                 diagnostic.frame = frame_number + 1;
                 diagnostic.threshold_used = static_cast<int>(std::lround(used_threshold));
@@ -365,7 +392,70 @@ bool stream_gray_http(void (*on_frame)())
                                  cv::Scalar(0, 255, 0), 1);
                     }
 
+                    // 新左边界：紫色。
+                    if (left_border.points.size() > 1)
+                    {
+                        cv::polylines(
+                            overlay, left_border.points, false,
+                            cv::Scalar(255, 0, 255), 1);
+                    }
 
+                    // 新右边界：青色。
+                    if (right_border.points.size() > 1)
+                    {
+                        cv::polylines(
+                            overlay, right_border.points, false,
+                            cv::Scalar(255, 255, 0), 1);
+                    }
+                    
+                    cv::putText(
+                    overlay,
+                    cv::format(
+                        "B L:%d I:%d S:%d R:%d I:%d S:%d",
+                        static_cast<int>(left_border.points.size()),
+                        left_border.invalid_samples,
+                        static_cast<int>(left_border.stop_reason),
+                        static_cast<int>(right_border.points.size()),
+                        right_border.invalid_samples,
+                        static_cast<int>(right_border.stop_reason)),
+                    cv::Point(5, 72),
+                    cv::FONT_HERSHEY_SIMPLEX,
+                    0.35,
+                    cv::Scalar(255, 255, 255),
+                    1);
+
+                    if (frame_number == 0)
+                    {
+                        // 构造一张直道：第3～8列为白色。
+                        cv::Mat sample(8, 12, CV_8UC1, cv::Scalar(0));
+                        sample.colRange(3, 9).setTo(255);
+
+                        const auto test_left =
+                            trace_border(sample, cv::Point(3, 6), true);
+
+                        const auto test_right =
+                            trace_border(sample, cv::Point(8, 6), false);
+
+                        if (test_left.points.size() != 7 ||
+                            test_right.points.size() != 7 ||
+                            test_left.stop_reason != BorderStopReason::ReachedTop ||
+                            test_right.stop_reason != BorderStopReason::ReachedTop)
+                        {
+                            std::cerr << "[vision] border self-check failed\n";
+                            return false;
+                        }
+
+                        std::cout
+                            << "[vision] border self-check passed"
+                            << "\n[vision] border:"
+                            << " L_points=" << left_border.points.size()
+                            << " L_invalid=" << left_border.invalid_samples
+                            << " L_stop=" << static_cast<int>(left_border.stop_reason)
+                            << " R_points=" << right_border.points.size()
+                            << " R_invalid=" << right_border.invalid_samples
+                            << " R_stop=" << static_cast<int>(right_border.stop_reason)
+                            << '\n';
+    }
                     // 紫线标出扫线停止的行
                     if ((trace.stop_reason == TraceStopReason::NoWhiteSegment ||
                         trace.stop_reason == TraceStopReason::CenterJumpExceeded) &&
@@ -409,6 +499,64 @@ bool stream_gray_http(void (*on_frame)())
                     cv::putText(overlay, deviation_text, cv::Point(5, 235),
                         cv::FONT_HERSHEY_SIMPLEX, 0.42,
                         cv::Scalar(255, 0, 255), 1);
+                        // 诊断画面上显示轨迹质量信息
+                        const bool quality_warning =
+                            !quality.input_ok ||
+                            quality.left_clipped_rows > 0 ||
+                            quality.right_clipped_rows > 0 ||
+                            quality.width_jump_rows > 0;
+
+                        const std::string quality_text = quality.input_ok
+                            ? cv::format("Q L:%d R:%d W:%d MAX:%d",
+                                        quality.left_clipped_rows,
+                                        quality.right_clipped_rows,
+                                        quality.width_jump_rows,
+                                        quality.max_width_step)
+                            : "Q NO TRACE";
+
+                        cv::putText(
+                            overlay,
+                            quality_text,
+                            cv::Point(5, 36),
+                            cv::FONT_HERSHEY_SIMPLEX,
+                            0.4,
+                            quality_warning
+                                ? cv::Scalar(0, 165, 255)
+                                : cv::Scalar(0, 255, 0),
+                            1);// 0,165,255 是橙色，0,255,0 是绿色
+
+                            const char* target_text = "TARGET NOT FOUND";
+
+                            if (path.target_found)
+                            {
+                                if (!path.left_visible && !path.right_visible)
+                                {
+                                    target_text = "TARGET BOTH CLIPPED";
+                                }
+                                else if (!path.left_visible)
+                                {
+                                    target_text = "TARGET LEFT CLIPPED";
+                                }
+                                else if (!path.right_visible)
+                                {
+                                    target_text = "TARGET RIGHT CLIPPED";
+                                }
+                                else
+                                {
+                                    target_text = "TARGET BOTH VISIBLE";
+                                }
+                            }
+
+                            cv::putText(
+                                overlay,
+                                target_text,
+                                cv::Point(5, 54),
+                                cv::FONT_HERSHEY_SIMPLEX,
+                                0.4,
+                                path.valid
+                                    ? cv::Scalar(0, 255, 0)
+                                    : cv::Scalar(0, 165, 255),
+                                1);
                     if (!debug_stream.push_frame(overlay, 75))
                     {
                         std::cerr << "[vision] debug image push failed\n";
@@ -416,7 +564,7 @@ bool stream_gray_http(void (*on_frame)())
                     }
                 }
 
-
+                            
                 if (frame_number == 0)
                     {
                         cv::Mat start_debug;
