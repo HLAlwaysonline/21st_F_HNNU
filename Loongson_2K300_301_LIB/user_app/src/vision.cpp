@@ -322,16 +322,6 @@ bool stream_gray_http(void (*on_frame)())
                     upright, binary, config.auto_threshold ? 0.0 : config.threshold,
                     255, cv::THRESH_BINARY |
                     (config.auto_threshold ? cv::THRESH_OTSU : 0));
-                    // 只在第一帧验证像素读取接口。
-                    if (frame_number == 0)
-                    {
-                        std::cout
-                            << "[vision] pixel access:"
-                            << " left_out=" << road_pixel_at(binary, -1, 0)
-                            << " right_out=" << road_pixel_at(binary, binary.cols, 0)
-                            << " inside=" << road_pixel_at(binary, 0, 0)
-                            << std::endl;
-                    }
                 const StartLine start = find_start_line(binary, config.bottom_skip, config.min_width);
                 // ponytail: 60是当前安装画面的调试上界，换安装位置后需重新验证。
                 constexpr int kBorderTopY = 60;
@@ -343,7 +333,7 @@ bool stream_gray_http(void (*on_frame)())
                     binary, start, config.min_width, config.max_shift);
                     // 20像素是初始诊断警戒值，后面根据实际图像调整。
                 const TraceQuality quality = analyze_trace_quality(
-                    trace, binary.cols, 20);// 20像素是初始诊断警戒值，后面根据实际图像调整。
+                    trace, binary.cols, 20);
                 ElementDiagnostic diagnostic = diagnose_elements(trace, start, config);
                 diagnostic.frame = frame_number + 1;
                 diagnostic.threshold_used = static_cast<int>(std::lround(used_threshold));
