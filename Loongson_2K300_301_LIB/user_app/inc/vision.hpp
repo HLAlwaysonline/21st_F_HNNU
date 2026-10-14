@@ -21,14 +21,16 @@ namespace vision
             int y,
             const cv::Mat& valid_mask = cv::Mat()
         );
-    // 独立边界跟踪的停止原因。
+    // 配对边界跟踪的停止原因；保留原0～4编号。
     enum class BorderStopReason : std::uint8_t
         {
             InvalidSeed, // 0：输入或起点不合法
             ReachedTop,  // 1：到达图像顶部
             BelowStart,  // 2：试图进入起始行下方
             TurnLimit,   // 3：净转向累计达到保护上限
-            StepLimit    // 4：迭代次数达到保护上限
+            StepLimit,   // 4：迭代次数达到保护上限
+            MetOther,    // 5：两侧相遇、相邻或碰到对方路径
+            ReachedLimit // 6：到达有效区域上边界
         };
 // 独立边界跟踪的结果。
     struct BorderTrace
@@ -38,13 +40,6 @@ namespace vision
             BorderStopReason stop_reason = BorderStopReason::InvalidSeed;
         };
 
-    // follow_left=true 跟踪左边界，false 跟踪右边界。
-    BorderTrace trace_border(
-            const cv::Mat& binary,
-            cv::Point seed,
-            bool follow_left,
-            int max_steps = 1200
-        );
     //========查找起始线=========
     struct StartLine
         {
@@ -53,9 +48,15 @@ namespace vision
             int left_x = -1;
             int right_x = -1;
         };
-    
-    
-    
+    // 同时写入两侧轮廓；top_y使用原图行坐标，不裁切或改变图像尺寸。
+    void trace_borders(
+        const cv::Mat& binary,
+        const StartLine& start,
+        BorderTrace& left,
+        BorderTrace& right,
+        int top_y,
+        int max_steps = 1200);
+
     //========在二值图像中查找起始线========= 
     StartLine find_start_line(
         const cv::Mat& binary,

@@ -333,20 +333,11 @@ bool stream_gray_http(void (*on_frame)())
                             << std::endl;
                     }
                 const StartLine start = find_start_line(binary, config.bottom_skip, config.min_width);
+                // ponytail: 60是当前安装画面的调试上界，换安装位置后需重新验证。
+                constexpr int kBorderTopY = 60;
                 BorderTrace left_border;
                 BorderTrace right_border;
-                    if (start.valid)
-                    {
-                        left_border = trace_border(
-                            binary,
-                            cv::Point(start.left_x, start.y),
-                            true);
-
-                        right_border = trace_border(
-                            binary,
-                            cv::Point(start.right_x, start.y),
-                            false);
-                    }
+                trace_borders(binary, start, left_border, right_border, kBorderTopY);
 
                 const RoadTrace trace = trace_white_road(
                     binary, start, config.min_width, config.max_shift);
@@ -430,11 +421,14 @@ bool stream_gray_http(void (*on_frame)())
                         cv::Mat sample(8, 12, CV_8UC1, cv::Scalar(0));
                         sample.colRange(3, 9).setTo(255);
 
-                        const auto test_left =
-                            trace_border(sample, cv::Point(3, 6), true);
-
-                        const auto test_right =
-                            trace_border(sample, cv::Point(8, 6), false);
+                        StartLine sample_start;
+                        sample_start.valid = true;
+                        sample_start.y = 6;
+                        sample_start.left_x = 3;
+                        sample_start.right_x = 8;
+                        BorderTrace test_left;
+                        BorderTrace test_right;
+                        trace_borders(sample, sample_start, test_left, test_right, 0);
 
                         if (test_left.points.size() != 7 ||
                             test_right.points.size() != 7 ||
