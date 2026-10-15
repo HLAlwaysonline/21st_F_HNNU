@@ -559,12 +559,16 @@ class VisionHost(QMainWindow):
         self.refresh_analysis()
 
     def _teleop_video_ready(self) -> bool:
+        if self.source_mode != "live":
+            return False
+        if self.workspace_tabs.currentIndex() == 0:
+            # 以正在观看的扫线图判断；后台原图仅用于截图和录像。
+            panel = self.board_debug_dialog
+            return (panel.canvas._image is not None
+                    and time.monotonic() - panel._last_image_at <= 1.0)
         return (
-            self.source_mode == "live"
-            and self.current_frame is not None
+            self.current_frame is not None
             and time.monotonic() - self.last_frame_at <= 1.0
-            and (self.workspace_tabs.currentIndex() != 0 or
-                 time.monotonic() - self.board_debug_dialog._last_image_at <= 1.0)
         )
 
     def _release_video(self) -> None:

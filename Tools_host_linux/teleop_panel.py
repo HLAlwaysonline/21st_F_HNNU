@@ -178,6 +178,7 @@ class TeleopPanel(QGroupBox):
         self._refresh_controls()
 
     def _drop_connection(self, reason: str) -> None:
+        print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] {reason}", flush=True)
         # abort discards Qt's queued motion commands; the board stops on EOF.
         self._ready = self._arming = self._armed = self._disarming = False
         self._clear_inputs()
@@ -189,6 +190,8 @@ class TeleopPanel(QGroupBox):
         self._refresh_controls()
 
     def _disconnected(self) -> None:
+        if self._ready or self._deadline:
+            print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] 遥控连接由对端或网络断开", flush=True)
         self._ready = self._arming = self._armed = self._disarming = False
         self._clear_inputs()
         self._deadline = 0.0
@@ -253,6 +256,8 @@ class TeleopPanel(QGroupBox):
 
     def disarm(self, reason: str = "遥控已停用") -> None:
         was_active = self._armed or self._arming
+        if was_active:
+            print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] {reason}", flush=True)
         self._clear_inputs()
         if self._armed:
             # A zero command is queued immediately, followed by protocol disarm.
@@ -373,6 +378,7 @@ class TeleopPanel(QGroupBox):
             self._pending_drives.clear()
             self._clear_inputs()
             detail = {"timeout": "控制指令超时", "camera": "板端图像超时"}.get(line[8:], line[8:])
+            print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] 板端已停车：{detail}", flush=True)
             self.status_label.setText(f"板端已停车：{detail}；请检查后重新启用")
             self._refresh_controls()
         else:
@@ -387,13 +393,19 @@ class TeleopPanel(QGroupBox):
             return
         if self._armed or self._arming:
             if not self._context_ok():
-                self.disarm("实时图像中断、窗口失焦或正在编辑，遥控已停用")
+                self.disarm("当前实时画面超过1秒未更新，遥控已停用"
+                            if not self._can_drive() else
+                            "窗口失焦、面板不可见或正在编辑，遥控已停用")
                 return
         if self._armed:
             oldest_pending = next(iter(self._pending_drives.values()), now)
             if (gap >= 0.30 or now - self._last_ack > self.ACK_TIMEOUT_SECONDS
                     or now - oldest_pending > self.ACK_TIMEOUT_SECONDS):
-                self._drop_connection("遥控响应超时，已断开停车，请重新连接")
+                self._drop_connection(
+                    "遥控响应超时，已断开停车，请重新连接 "
+                    f"（界面间隔{gap * 1000:.0f}ms / "
+                    f"应答间隔{(now - self._last_ack) * 1000:.0f}ms / "
+                    f"最早待确认{(now - oldest_pending) * 1000:.0f}ms）")
             elif now - self._last_drive >= self.HEARTBEAT_SECONDS:
                 self._send_drive()
 

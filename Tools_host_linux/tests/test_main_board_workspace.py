@@ -111,6 +111,28 @@ class MainBoardWorkspaceTests(unittest.TestCase):
         self.assertIsNone(panel.canvas._image)
         self.assertFalse(self.host._teleop_video_ready())
 
+    def test_teleop_requires_visible_live_image_not_background_raw_stream(self):
+        self.host.connect_stream()
+        panel = self.host.board_debug_dialog
+        self.wait_for(lambda: panel.canvas._image is not None)
+        self.host.last_frame_at = time.monotonic() - 2
+        self.host.current_frame = None
+        self.assertTrue(self.host._teleop_video_ready())
+        panel._last_image_at = time.monotonic() - 2
+        self.assertFalse(self.host._teleop_video_ready())
+        panel._last_image_at = time.monotonic()
+        panel.canvas._image = None
+        self.assertFalse(self.host._teleop_video_ready())
+
+        self.host.workspace_tabs.setCurrentIndex(1)
+        self.assertFalse(self.host._teleop_video_ready())
+        self.host.current_frame = np.zeros((240, 320, 3), np.uint8)
+        self.assertFalse(self.host._teleop_video_ready())
+        self.host.last_frame_at = time.monotonic()
+        self.assertTrue(self.host._teleop_video_ready())
+        self.host.source_mode = "image"
+        self.assertFalse(self.host._teleop_video_ready())
+
     def test_board_parameter_file_round_trip_does_not_send_commands(self):
         panel = self.host.board_debug_dialog
         panel.bottom.setValue(55)
