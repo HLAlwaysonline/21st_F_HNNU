@@ -377,7 +377,8 @@ class TeleopPanel(QGroupBox):
             self._deadline = 0.0
             self._pending_drives.clear()
             self._clear_inputs()
-            detail = {"timeout": "控制指令超时", "camera": "板端图像超时"}.get(line[8:], line[8:])
+            detail = {"timeout": "控制指令超时", "camera": "板端图像超时",
+                      "disarmed": "遥控已停用"}.get(line[8:], line[8:])
             print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] 板端已停车：{detail}", flush=True)
             self.status_label.setText(f"板端已停车：{detail}；请检查后重新启用")
             self._refresh_controls()

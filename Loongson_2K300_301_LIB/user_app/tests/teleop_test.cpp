@@ -126,12 +126,32 @@ int main(int argc, char** argv)
         assert(busy.line() == "ERROR busy");
         await_output(left, right, 700, 350);
 
+        // 超时不能丢弃半行TCP数据，否则剩余字节会被误判为畸形命令。
+        client.send_text("DRI");
         const auto start = teleop::now_ms();
         assert(client.line() == "STOPPED timeout");
         assert(teleop::now_ms() - start < 450);
         await_output(left, right, 0, 0);
-        client.send_text("DRIVE 2 700 700\n");
-        assert(client.line() == "ERROR disarmed");
+        client.send_text("VE 2 700 700\nDRIVE 3 800 800\n");
+        assert(client.line() == "STOPPED timeout");
+        assert(client.line() == "STOPPED timeout");
+        await_output(left, right, 0, 0);
+        camera.store(teleop::now_ms());
+        // 连接仍可用，但只有新的显式ARM后才能恢复输出。
+        client.send_text("ARM\nDRIVE 4 500 250\n");
+        assert(client.line() == "ARMED");
+        assert(client.line() == "ACK 4");
+        await_output(left, right, 500, 250);
+        client.send_text("DISARM\nDRIVE 5 900 900\n");
+        assert(client.line() == "DISARMED");
+        assert(client.line() == "STOPPED disarmed");
+        await_output(left, right, 0, 0);
+        client.send_text("ARM\nDRIVE 6 200 200\n");
+        assert(client.line() == "ARMED");
+        assert(client.line() == "ACK 6");
+        await_output(left, right, 200, 200);
+        client.hangup();
+        await_output(left, right, 0, 0);
     }
     {
         Client client(port);
@@ -142,6 +162,9 @@ int main(int argc, char** argv)
         assert(client.line() == "ACK 1");
         await_output(left, right, -500, 500);
         camera.store(teleop::now_ms() - 1001);
+        assert(client.line() == "STOPPED camera");
+        await_output(left, right, 0, 0);
+        client.send_text("DRIVE 2 900 900\n");
         assert(client.line() == "STOPPED camera");
         await_output(left, right, 0, 0);
         camera.store(teleop::now_ms());
@@ -204,5 +227,5 @@ int main(int argc, char** argv)
         await_output(left, right, 0, 0);
     }
     close(listener);
-    std::cout << "PASS: explicit arm, fragmentation, exclusive owner, timeout, camera stall, rearm, disarm, disconnect, validation, sequence, shutdown\n";
+    std::cout << "PASS: explicit arm, fragmentation across timeout, late-drive discard, exclusive owner, timeout, camera stall, rearm, disarm, disconnect, validation, sequence, shutdown\n";
 }

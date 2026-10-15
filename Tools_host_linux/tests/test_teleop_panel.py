@@ -105,9 +105,10 @@ class TeleopPanelTests(unittest.TestCase):
     def arm(self):
         if not self.panel._ready:
             self.connect()
+        before = len(self.board.drives())
         self.panel.arm_button.click()
         self.wait_for(lambda: self.panel._armed)
-        self.wait_for(lambda: bool(self.board.drives()))
+        self.wait_for(lambda: len(self.board.drives()) > before)
         self.assertEqual(self.board.drives()[-1][1:], (0, 0))
 
     def press(self, key):
@@ -264,14 +265,19 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(self.board.drives())
 
     def test_board_watchdog_notice_disarms_without_auto_rearm(self):
-        self.arm()
-        self.press(Qt.Key_W)
-        self.board.send("STOPPED camera\n")
-        self.wait_for(lambda: not self.panel._armed)
-        before = len(self.board.drives())
-        QTest.qWait(100)
-        self.assertEqual(len(self.board.drives()), before)
-        self.assertIn("板端图像超时", self.panel.status_label.text())
+        for reason, detail in (("camera", "板端图像超时"),
+                               ("timeout", "控制指令超时"),
+                               ("disarmed", "遥控已停用")):
+            with self.subTest(reason=reason):
+                self.arm()
+                self.press(Qt.Key_W)
+                self.board.send(f"STOPPED {reason}\n")
+                self.wait_for(lambda: not self.panel._armed)
+                before = len(self.board.drives())
+                QTest.qWait(100)
+                self.assertEqual(len(self.board.drives()), before)
+                self.assertEqual(self.panel.socket.state(), QAbstractSocket.ConnectedState)
+                self.assertIn(detail, self.panel.status_label.text())
 
     def test_duplicate_ack_cannot_keep_dead_connection_alive(self):
         self.arm()

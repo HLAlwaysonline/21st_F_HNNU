@@ -149,6 +149,7 @@ class ControlServer
             incoming_.clear();
             outgoing_.clear();
             last_sequence_ = 0;
+            stopped_reason_ = nullptr;
         }
 
         void fail(const char* reason)
@@ -169,7 +170,8 @@ class ControlServer
             if (reason)
             {
                 neutral();
-                incoming_.clear();
+                // 保留TCP中的半行，避免迟到的后半行被误判为畸形命令。
+                stopped_reason_ = reason;
                 outgoing_ += std::string("STOPPED ") + reason + "\n";
             }
         }
@@ -225,6 +227,7 @@ class ControlServer
             if (line == "DISARM")
             {
                 neutral();
+                stopped_reason_ = "disarmed";
                 outgoing_ += "DISARMED\n";
                 return;
             }
@@ -233,6 +236,7 @@ class ControlServer
                 neutral();
                 if (line != "ARM") { fail("syntax"); return; }
                 if (!camera_ready()) { fail("camera_unavailable"); return; }
+                stopped_reason_ = nullptr;
                 armed_ = true;
                 last_command_ms_ = now_ms();
                 outgoing_ += "ARMED\n";
@@ -249,11 +253,20 @@ class ControlServer
                 fail("malformed");
                 return;
             }
-            if (!armed_) { fail("disarmed"); return; }
+            if (!armed_)
+            {
+                // 停车后到达的旧指令仅回告状态，绝不输出或自动重新启用。
+                if (stopped_reason_)
+                    outgoing_ += std::string("STOPPED ") + stopped_reason_ + "\n";
+                else
+                    fail("disarmed");
+                return;
+            }
             if (seq <= last_sequence_) { fail("sequence"); return; }
             if (!camera_ready())
             {
                 neutral();
+                stopped_reason_ = "camera";
                 outgoing_ += "STOPPED camera\n";
                 return;
             }
@@ -278,6 +291,7 @@ class ControlServer
         const std::atomic<std::int64_t>& camera_frame_;
         std::function<void(int, int)> output_;
         bool armed_ = false;
+        const char* stopped_reason_ = nullptr;
         std::uint64_t last_sequence_ = 0;
         std::int64_t last_command_ms_ = 0;
         std::string incoming_, outgoing_;
