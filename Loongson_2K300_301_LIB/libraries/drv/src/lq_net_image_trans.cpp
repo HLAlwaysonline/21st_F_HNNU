@@ -6,7 +6,39 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <cerrno>
+#include <chrono>
 #include "lq_signal_handle.hpp"
+
+namespace
+{
+// 非阻塞发送完整数据；慢客户端最多等待约1秒，退出时可由shutdown唤醒。
+bool send_all(int fd, const void* data, std::size_t size,
+              const std::atomic<bool>& running)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    const char* bytes = static_cast<const char*>(data);
+    while (size && running.load() && ls_system_running.load())
+    {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        const ssize_t sent = send(fd, bytes, size, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (sent > 0)
+        {
+            bytes += sent;
+            size -= static_cast<std::size_t>(sent);
+        }
+        else if (sent < 0 && errno == EINTR) continue;
+        else if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        {
+            pollfd event{fd, POLLOUT, 0};
+            const int ready = poll(&event, 1, 100);
+            if (ready < 0 && errno != EINTR) return false;
+            if (event.revents & (POLLERR | POLLHUP | POLLNVAL)) return false;
+        }
+        else return false;
+    }
+    return size == 0;
+}
+}
 
 /********************************************************************************
  * @brief   默认构造函数.
@@ -85,6 +117,11 @@ bool lq_http_image_server::start(uint16_t port)
         goto lq_http_server_error;
     }
     // 启动服务器线程
+    {
+        std::lock_guard<std::mutex> frame_lock(this->frame_mtx_);
+        this->frame_buffer_.clear();
+        this->frame_sequence_ = 0;
+    }
     this->running_ = true;
     this->port_ = port;
     this->server_thread_ = std::thread(&lq_http_image_server::server_loop, this);
@@ -111,24 +148,32 @@ void lq_http_image_server::stop() noexcept
             lq_log_warn("HTTP 服务器未启动");
             return;
         }
-        this->running_ = false;
-        // 关闭服务器套接字，唤醒阻塞在accept的线程
+        {
+            std::lock_guard<std::mutex> frame_lock(this->frame_mtx_);
+            this->running_ = false;
+        }
+        this->frame_ready_.notify_all();
+        // 先唤醒监听线程，等它退出后再关闭，防止描述符复用。
         if (this->server_fd_ >= 0) {
-            close(this->server_fd_);
-            this->server_fd_ = -1;
+            shutdown(this->server_fd_, SHUT_RDWR);
         }
     }
     // 等待服务器线程结束（在锁外等待，避免死锁）
     if (this->server_thread_.joinable()) {
         this->server_thread_.join();
     }
-    // 关闭所有客户端连接
     {
-        std::lock_guard<std::mutex> clients_lock(this->clients_mtx_);
+        std::lock_guard<std::mutex> lock(this->server_mtx_);
+        if (this->server_fd_ >= 0) close(this->server_fd_);
+        this->server_fd_ = -1;
+    }
+    // 唤醒读写阻塞的客户端；由所属线程关闭fd，避免重复关闭。
+    {
+        std::unique_lock<std::mutex> clients_lock(this->clients_mtx_);
         for (int client_fd : this->clients_) {
-            close(client_fd);
+            shutdown(client_fd, SHUT_RDWR);
         }
-        this->clients_.clear();
+        this->clients_done_.wait(clients_lock, [this] { return this->clients_.empty(); });
     }
     lq_log_info("HTTP 服务器已停止");
 }
@@ -201,15 +246,18 @@ void lq_http_image_server::handle_client(int client_fd)
 {
     // 统一资源清理Lambda
     auto clean_client = [this, client_fd](const char* reason) {
-        close(client_fd);
         std::lock_guard<std::mutex> lock(this->clients_mtx_);
+        close(client_fd);
         auto it = std::find(this->clients_.begin(), this->clients_.end(), client_fd);
         if (it != this->clients_.end())
         {
             this->clients_.erase(it);
         }
         lq_log_info("HTTP 客户端 %d 已断开：%s", client_fd, reason);
+        this->clients_done_.notify_all();
     };
+    timeval request_timeout{2, 0};
+    setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &request_timeout, sizeof(request_timeout));
     char buffer[1024] = {0};
     if (read(client_fd, buffer, sizeof(buffer) - 1) <= 0) {
         clean_client("读取请求失败");
@@ -217,11 +265,11 @@ void lq_http_image_server::handle_client(int client_fd)
     }
     // ====================== 过滤浏览器自动请求 ======================
     if (strstr(buffer, "GET /favicon.ico") != nullptr) {
-        close(client_fd);
+        clean_client("favicon请求");
         return;
     }
     if (strstr(buffer, "HEAD /") != nullptr) {
-        close(client_fd);
+        clean_client("HEAD请求");
         return;
     }
     // 判断是否为MJPEG流请求以及超时时间
@@ -237,14 +285,14 @@ void lq_http_image_server::handle_client(int client_fd)
             "Pragma: no-cache\r\n"
             "Expires: 0\r\n"
             "Access-Control-Allow-Origin: *\r\n\r\n";
-        if (send(client_fd, response.c_str(), response.length(), MSG_NOSIGNAL) <= 0) {
+        if (!send_all(client_fd, response.data(), response.size(), this->running_)) {
             lq_log_error("HTTP 客户端 %d 写入响应头失败", client_fd);
             clean_client("响应头发送失败");
             return;
         }
         lq_log_info("HTTP 客户端 %d 已连接，请求MJPEG流", client_fd);
         time_t last_activity = time(nullptr);
-        std::vector<uint8_t> last_frame_data;
+        std::uint64_t last_sequence = 0;
         // 无帧率限制：有新帧立刻发送，全速推流
         while (this->running_ && ls_system_running.load()) {
             // 空闲超时检测
@@ -252,16 +300,18 @@ void lq_http_image_server::handle_client(int client_fd)
                 lq_log_info("HTTP 客户端 %d 连接超时", client_fd);
                 break;
             }
-            // 最小锁粒度获取最新帧
+            // 等新帧；空闲检查仅10次/秒，不再每毫秒复制和比较JPEG。
             std::vector<uint8_t> frame_data;
             {
-                std::lock_guard<std::mutex> lock(this->frame_mtx_);
+                std::unique_lock<std::mutex> lock(this->frame_mtx_);
+                this->frame_ready_.wait_for(lock, std::chrono::milliseconds(100), [&] {
+                    return !this->running_ || !ls_system_running.load() ||
+                           this->frame_sequence_ != last_sequence;
+                });
+                if (!this->running_ || !ls_system_running.load()) break;
+                if (this->frame_sequence_ == last_sequence) continue;
                 frame_data = this->frame_buffer_;
-            }
-            // 无帧时极短休眠，不空转、不占高CPU; 相同帧跳过，减少无效发包
-            if ((frame_data.empty()) || last_frame_data == frame_data) {
-                usleep(1000);
-                continue;
+                last_sequence = this->frame_sequence_;
             }
             // 构造MJPEG帧分隔头
             std::string frame_header =
@@ -269,12 +319,11 @@ void lq_http_image_server::handle_client(int client_fd)
                 "Content-Type: image/jpeg\r\n"
                 "Content-Length: " + std::to_string(frame_data.size()) + "\r\n\r\n";
             // 分段安全发送
-            if (send(client_fd, frame_header.c_str(), frame_header.length(), MSG_NOSIGNAL) <= 0) break;
-            if (send(client_fd, frame_data.data(), frame_data.size(), MSG_NOSIGNAL) <= 0) break;
-            if (send(client_fd, "\r\n", 2, MSG_NOSIGNAL) <= 0) break;
+            if (!send_all(client_fd, frame_header.data(), frame_header.size(), this->running_)) break;
+            if (!send_all(client_fd, frame_data.data(), frame_data.size(), this->running_)) break;
+            if (!send_all(client_fd, "\r\n", 2, this->running_)) break;
             // 更新状态
             last_activity = time(nullptr);
-            last_frame_data.swap(frame_data);
         }
         clean_client("MJPEG流连接结束");
     } else {
@@ -313,7 +362,7 @@ void lq_http_image_server::handle_client(int client_fd)
         html_response += "</body>\r\n";
         html_response += "</html>\r\n";
         // =============================================================================
-        send(client_fd, html_response.c_str(), html_response.length(), MSG_NOSIGNAL);
+        send_all(client_fd, html_response.data(), html_response.size(), this->running_);
         lq_log_info("HTTP 客户端 %d 已连接，发送HTML页面", client_fd);
         clean_client("HTML页面请求完成");
     }
@@ -347,9 +396,12 @@ bool lq_http_image_server::push_frame(const cv::Mat &img, int quality)
         return false;
     }
     // 更新帧缓冲区
-    std::lock_guard<std::mutex> lock(this->frame_mtx_);
-    this->frame_buffer_ = jpeg_buf;
-    
+    {
+        std::lock_guard<std::mutex> lock(this->frame_mtx_);
+        this->frame_buffer_.swap(jpeg_buf);
+        ++this->frame_sequence_;
+    }
+    this->frame_ready_.notify_all();
     return true;
 }
 

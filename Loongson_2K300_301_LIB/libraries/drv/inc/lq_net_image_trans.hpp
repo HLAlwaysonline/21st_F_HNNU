@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <memory>
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -67,8 +68,11 @@ private:
     mutable std::mutex   server_mtx_;       // 保护服务器状态的互斥锁
     std::vector<int>     clients_;          // 活跃客户端连接列表
     mutable std::mutex   clients_mtx_;      // 保护客户端列表的互斥锁
+    std::condition_variable clients_done_;  // 析构前等待所有客户端退出
     std::vector<uint8_t> frame_buffer_;     // 图像帧缓冲区
     mutable std::mutex   frame_mtx_;        // 保护帧缓冲区的互斥锁
+    std::condition_variable frame_ready_;   // 有新帧时才唤醒图传线程
+    std::uint64_t frame_sequence_ = 0;       // 按发布序号判断更新，避免反复比较整帧
 };
 
 #endif
