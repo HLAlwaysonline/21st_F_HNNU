@@ -47,6 +47,7 @@ public:
     bool push_frame(const cv::Mat &img, int quality = 50);  // 推送图像帧（应为JPEG格式）
     
     bool     is_running() const noexcept;   // 检查服务器是否运行
+    bool     has_clients() const noexcept;  // 无接收端时跳过JPEG编码和叠加绘图
     uint16_t get_port()   const noexcept;   // 获取服务器端口
     void     cleanup() override;            // 清理资源
 

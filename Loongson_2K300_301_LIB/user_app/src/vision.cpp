@@ -254,7 +254,8 @@ bool stream_gray_http(void (*on_frame)())
 
                 debug_control.publish(diagnostic, path, config);
                 // 跟踪与路径逐帧计算，叠加图只在需要图传的帧上绘制。
-                if (frame_number % 4 == 0)
+                if (frame_number % 4 == 0 &&
+                    (frame_number == 0 || debug_stream.has_clients()))
                 {
                     cv::Mat overlay;
                     cv::cvtColor(upright, overlay, cv::COLOR_GRAY2BGR);

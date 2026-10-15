@@ -7,33 +7,25 @@
 #include <poll.h>
 #include <cerrno>
 #include <chrono>
+#include <netinet/tcp.h>
 #include "lq_signal_handle.hpp"
 
 namespace
 {
-// 非阻塞发送完整数据；慢客户端最多等待约1秒，退出时可由shutdown唤醒。
+// 阻塞等待交给内核；SO_SNDTIMEO限制无进展的等待，shutdown负责退出唤醒。
 bool send_all(int fd, const void* data, std::size_t size,
               const std::atomic<bool>& running)
 {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     const char* bytes = static_cast<const char*>(data);
     while (size && running.load() && ls_system_running.load())
     {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        const ssize_t sent = send(fd, bytes, size, MSG_NOSIGNAL | MSG_DONTWAIT);
+        const ssize_t sent = send(fd, bytes, size, MSG_NOSIGNAL);
         if (sent > 0)
         {
             bytes += sent;
             size -= static_cast<std::size_t>(sent);
         }
         else if (sent < 0 && errno == EINTR) continue;
-        else if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
-        {
-            pollfd event{fd, POLLOUT, 0};
-            const int ready = poll(&event, 1, 100);
-            if (ready < 0 && errno != EINTR) return false;
-            if (event.revents & (POLLERR | POLLHUP | POLLNVAL)) return false;
-        }
         else return false;
     }
     return size == 0;
@@ -258,6 +250,12 @@ void lq_http_image_server::handle_client(int client_fd)
     };
     timeval request_timeout{2, 0};
     setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &request_timeout, sizeof(request_timeout));
+    // 接受的客户端为阻塞socket；避免旧帧大量堆积及小段发送等待确认。
+    timeval send_timeout{3, 0};
+    int buffer_size = 16 * 1024, no_delay = 1;
+    setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
+    setsockopt(client_fd, SOL_SOCKET, SO_SNDBUF, &buffer_size, sizeof(buffer_size));
+    setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
     char buffer[1024] = {0};
     if (read(client_fd, buffer, sizeof(buffer) - 1) <= 0) {
         clean_client("读取请求失败");
@@ -319,9 +317,15 @@ void lq_http_image_server::handle_client(int client_fd)
                 "Content-Type: image/jpeg\r\n"
                 "Content-Length: " + std::to_string(frame_data.size()) + "\r\n\r\n";
             // 分段安全发送
-            if (!send_all(client_fd, frame_header.data(), frame_header.size(), this->running_)) break;
-            if (!send_all(client_fd, frame_data.data(), frame_data.size(), this->running_)) break;
-            if (!send_all(client_fd, "\r\n", 2, this->running_)) break;
+            if (!send_all(client_fd, frame_header.data(), frame_header.size(), this->running_) ||
+                !send_all(client_fd, frame_data.data(), frame_data.size(), this->running_) ||
+                !send_all(client_fd, "\r\n", 2, this->running_))
+            {
+                if (this->running_ && ls_system_running.load())
+                    lq_log_warn("HTTP端口%d 客户端%d 图传发送失败: %s",
+                                this->port_, client_fd, std::strerror(errno));
+                break;
+            }
             // 更新状态
             last_activity = time(nullptr);
         }
@@ -389,6 +393,7 @@ bool lq_http_image_server::push_frame(const cv::Mat &img, int quality)
         return false;
     }
     // 编码为JPEG
+    if (!this->has_clients()) return true;
     std::vector<uint8_t> jpeg_buf;
     std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, quality};
     if (!cv::imencode(".jpg", img, jpeg_buf, params)) {
@@ -416,6 +421,12 @@ bool lq_http_image_server::is_running() const noexcept
 {
     std::lock_guard<std::mutex> lock(this->server_mtx_);
     return this->running_;
+}
+
+bool lq_http_image_server::has_clients() const noexcept
+{
+    std::lock_guard<std::mutex> lock(this->clients_mtx_);
+    return !this->clients_.empty();
 }
 
 /********************************************************************************

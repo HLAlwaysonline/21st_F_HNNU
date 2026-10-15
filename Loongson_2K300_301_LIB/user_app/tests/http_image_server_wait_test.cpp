@@ -29,31 +29,55 @@ void complete_send_test()
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
     int buffer_size = 4096;
     assert(setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &buffer_size, sizeof(buffer_size)) == 0);
+    timeval timeout{0, 200000};
+    assert(setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0);
     std::vector<char> sent(1024 * 1024);
     for (std::size_t i = 0; i < sent.size(); ++i) sent[i] = static_cast<char>(i % 251);
     std::vector<char> received;
     std::thread reader([&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
-        char bytes[257];
+        char bytes[4096];
         while (received.size() < sent.size())
         {
             const auto count = recv(pair[1], bytes, sizeof(bytes), 0);
             if (count <= 0) break;
             received.insert(received.end(), bytes, bytes + count);
+            std::this_thread::sleep_for(std::chrono::milliseconds(6));
         }
     });
+    const auto progress_start = std::chrono::steady_clock::now();
     const bool complete = send_all(pair[0], sent.data(), sent.size(), ls_system_running);
     shutdown(pair[0], SHUT_WR);
     reader.join();
     assert(complete && received == sent);
+    assert(std::chrono::steady_clock::now() - progress_start > std::chrono::seconds(1));
     close(pair[0]);
     close(pair[1]);
 
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
     assert(setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &buffer_size, sizeof(buffer_size)) == 0);
+    assert(setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0);
     const auto start = std::chrono::steady_clock::now();
     assert(!send_all(pair[0], sent.data(), sent.size(), ls_system_running));
     assert(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(1500));
+    close(pair[0]);
+    close(pair[1]);
+
+    // 对端不读时，服务停止仍可通过shutdown打断阻塞发送。
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    assert(setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &buffer_size, sizeof(buffer_size)) == 0);
+    timeout = timeval{3, 0};
+    assert(setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0);
+    bool cancelled = false;
+    std::thread sender([&] {
+        cancelled = !send_all(pair[0], sent.data(), sent.size(), ls_system_running);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const auto shutdown_start = std::chrono::steady_clock::now();
+    shutdown(pair[0], SHUT_RDWR);
+    sender.join();
+    assert(cancelled);
+    assert(std::chrono::steady_clock::now() - shutdown_start < std::chrono::milliseconds(500));
     close(pair[0]);
     close(pair[1]);
 }
@@ -75,6 +99,7 @@ int main()
     complete_send_test();
     lq_http_image_server server(18980);
     assert(server.is_running());
+    assert(!server.has_clients());
     const double before = cpu_ms();
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     const double idle_cpu = cpu_ms() - before;
@@ -101,6 +126,7 @@ int main()
     const char stream_request[] = "GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n";
     assert(send(stream, stream_request, sizeof(stream_request) - 1, MSG_NOSIGNAL) == sizeof(stream_request) - 1);
     assert(recv(stream, buffer, sizeof(buffer), 0) > 0);
+    assert(server.has_clients());
     const double stream_before = cpu_ms();
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     const double stream_idle_cpu = cpu_ms() - stream_before;
@@ -110,6 +136,7 @@ int main()
     server.stop();
     assert(std::chrono::steady_clock::now() - stop_start < std::chrono::milliseconds(500));
     assert(!server.is_running());
+    assert(!server.has_clients());
     close(stream);
     close(no_request);
     assert(server.start(18980));
