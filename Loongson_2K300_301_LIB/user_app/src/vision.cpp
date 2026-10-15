@@ -178,7 +178,7 @@ bool stream_gray_http(void (*on_frame)())
         try
         {
             lq_camera_ex camera(
-                320, 240, 120,
+                320, 240, 60, // 暂降至60帧，减轻采集、视觉处理和图传负担。
                 LQ_CAMERA_0CPU_MJPG,
                 "/dev/video0"
             );
