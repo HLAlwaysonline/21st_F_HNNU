@@ -80,19 +80,78 @@ class MainBoardWorkspaceTests(unittest.TestCase):
         self.assertFalse(self.host.local_view_controls.isVisible())
         with patch("app.analyze") as local_analyze:
             self.host.connect_stream()
-            self.wait_for(lambda: panel.canvas._image is not None and self.host.current_frame is not None
+            self.wait_for(lambda: panel.canvas._image is not None
                           and "偏差 +0.5 px" in panel.path_label.text())
             local_analyze.assert_not_called()
-        self.assertEqual(self.raw_stream.address, "http://127.0.0.1:8080/stream")
+        self.assertFalse(self.raw_stream.active)
+        self.assertIsNone(self.raw_stream.address)
         self.assertEqual(self.overlay_stream.address, "http://127.0.0.1:8081/stream")
         pixel = panel.canvas._image.toImage().pixelColor(100, 100)
         self.assertEqual((pixel.red(), pixel.green(), pixel.blue()), (255, 255, 0))
-        self.assertEqual(tuple(self.host.current_frame[100, 100]), (20, 30, 40))
+        self.assertIsNone(self.host.current_frame)
         self.assertIn("偏差 +0.5 px", panel.path_label.text())
         self.assertFalse(panel.threshold.isEnabled())
         self.assertTrue(self.host._teleop_video_ready())
         panel._last_image_at = time.monotonic() - 2
         self.assertFalse(self.host._teleop_video_ready())
+
+    def test_raw_frame_is_requested_once_and_preview_tab_can_keep_it_running(self):
+        self.host.connect_stream()
+        self.wait_for(lambda: self.overlay_stream.active)
+        self.assertFalse(self.raw_stream.active)
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "raw.png")
+            with patch("app.QFileDialog.getSaveFileName", return_value=(path, "")):
+                self.host.save_raw_frame()
+                self.assertTrue(self.raw_stream.active)
+                self.wait_for(lambda: Path(path).exists())
+            saved = cv2.imread(path)
+            self.assertEqual(tuple(saved[100, 100]), (20, 30, 40))
+        self.assertFalse(self.raw_stream.active)
+        self.assertIsNone(self.host._pending_raw_action)
+        self.host.workspace_tabs.setCurrentIndex(1)
+        self.assertTrue(self.raw_stream.active)
+        self.host.workspace_tabs.setCurrentIndex(0)
+        self.assertFalse(self.raw_stream.active)
+
+    def test_recording_starts_raw_stream_and_releases_it_when_stopped(self):
+        self.host.connect_stream()
+        self.wait_for(lambda: self.overlay_stream.active)
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "raw.avi")
+            with patch("app.QFileDialog.getSaveFileName", return_value=(path, "")):
+                self.host.toggle_recording()
+                self.wait_for(lambda: self.host.recording is not None)
+            self.assertTrue(self.raw_stream.active)
+            self.wait_for(lambda: self.host.recorded_frames >= 2)
+            self.host.toggle_recording()
+            self.assertIsNone(self.host.recording)
+            self.assertFalse(self.raw_stream.active)
+            video = cv2.VideoCapture(path)
+            ok, frame = video.read()
+            video.release()
+            self.assertTrue(ok)
+            self.assertLess(int(np.max(np.abs(frame[100, 100].astype(int)
+                                             - np.array([20, 30, 40])))), 8)
+
+    def test_cancel_raw_operation_or_disconnect_clears_pending_request(self):
+        self.host.connect_stream()
+        self.wait_for(lambda: self.overlay_stream.active)
+        with patch("app.QFileDialog.getSaveFileName", return_value=("", "")):
+            self.host.toggle_recording()
+            self.wait_for(lambda: self.host._pending_raw_action is None)
+        self.assertIsNone(self.host.recording)
+        self.assertFalse(self.raw_stream.active)
+        self.host.save_raw_frame()
+        self.host.disconnect_stream()
+        self.assertIsNone(self.host._pending_raw_action)
+        self.assertFalse(self.raw_stream.active)
+        self.host.connect_stream()
+        self.host.save_raw_frame()
+        self.host.close()
+        self.assertIsNone(self.host._pending_raw_action)
+        self.assertFalse(self.raw_stream.active)
+        self.assertFalse(self.host.stream_timer.isActive())
 
     def test_parameter_edit_requires_apply_and_source_switch_clears_board(self):
         self.host.connect_stream()

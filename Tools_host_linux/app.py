@@ -164,6 +164,8 @@ class VisionHost(QMainWindow):
         self.resize(1440, 900)
         self.stream: MjpegStream | CaptureStream = MjpegStream()
         self.stream_sequence = 0
+        self._board_raw_url: str | None = None
+        self._pending_raw_action = None
         self.local_camera_path: str | None = None
         self.source_mode: str | None = None
         self.current_frame: np.ndarray | None = None
@@ -547,6 +549,13 @@ class VisionHost(QMainWindow):
 
     def _workspace_changed(self, index: int) -> None:
         self.teleop_dock.hide_controls()
+        if self.source_mode == "live" and self._board_raw_url:
+            self._pending_raw_action = None
+            if self.recording is None:
+                self.stream.stop()
+                if index != 0:
+                    self.stream_sequence = 0
+                    self.stream.start(self._board_raw_url)
         board_mode = index == 0
         self.view_toolbar.setVisible(not board_mode)
         self.local_view_controls.setVisible(not board_mode)
@@ -579,12 +588,14 @@ class VisionHost(QMainWindow):
             self.video = None
 
     def _stop_previous_source(self) -> None:
+        self._pending_raw_action = None
         self.teleop_panel.disarm("切换图像源，遥控已停止")
         self.board_debug_dialog.disconnect_board()
         self._stop_recording()
         self._release_video()
         self.stream.stop()
         self.stream_sequence = 0
+        self._board_raw_url = None
         self.local_camera_path = None
         self.corners = []
         self.selecting_corners = False
@@ -802,7 +813,9 @@ class VisionHost(QMainWindow):
         self._stop_previous_source()
         self.teleop_panel.suggest_host(address)
         self.stream = MjpegStream() if kind == "mjpeg" else CaptureStream()
-        self.stream.start(source)
+        self._board_raw_url = source if board_mode else None
+        if not board_mode:
+            self.stream.start(source)
         if kind == "capture" and (isinstance(source, int) or source.startswith("/dev/")):
             self.local_camera_path = f"/dev/video{source}" if isinstance(source, int) else source
         self.source_mode = "live"
@@ -815,16 +828,18 @@ class VisionHost(QMainWindow):
         if board_mode:
             self.board_debug_dialog.host_edit.setText(host)
             self.board_debug_dialog.connect_board()
-            self.source_label.setText(f"板端：{host} · 扫线画面 8081 · 诊断/调参 8091 · 原始帧 {parsed.port or 8080}")
+            self.source_label.setText(f"板端：{host} · 扫线画面 8081 · 诊断/调参 8091 · 原图 {parsed.port or 8080} 按需接收")
         self.statusBar().showMessage("正在连接图像源…")
 
     def disconnect_stream(self) -> None:
+        self._pending_raw_action = None
         self.teleop_panel.disarm("图像流已断开，遥控已停止")
         self.board_debug_dialog.disconnect_board()
         if self.source_mode == "live":
             self._stop_recording()
             self.stream.stop()
             self.source_mode = None
+            self._board_raw_url = None
             self.local_camera_path = None
             self.source_label.setText("来源：已断开实时图像")
             self.statusBar().showMessage("图像流已断开。")
@@ -843,6 +858,11 @@ class VisionHost(QMainWindow):
     def poll_stream(self) -> None:
         if self.source_mode != "live":
             return
+        if (self.workspace_tabs.currentIndex() == 0 and self._board_raw_url
+                and self.recording is None and self._pending_raw_action is None):
+            self.statusBar().showMessage(
+                f"板端扫线显示：{self.board_debug_dialog.image_fps:.1f} 帧/秒 · 原图按需接收")
+            return
         sequence, data, status = self.stream.latest(self.stream_sequence)
         if data is not None:
             self.stream_sequence = sequence
@@ -855,6 +875,11 @@ class VisionHost(QMainWindow):
                 self._load_frame(frame)
                 self.live_frame_count += 1
                 self.last_frame_at = time.monotonic()
+                if self._pending_raw_action is not None:
+                    action, self._pending_raw_action = self._pending_raw_action, None
+                    action()
+                    if self.workspace_tabs.currentIndex() == 0 and self.recording is None:
+                        self._stop_recording()
         now = time.monotonic()
         if now - self.live_fps_start >= 1:
             self.live_fps = self.live_frame_count / (now - self.live_fps_start)
@@ -874,11 +899,35 @@ class VisionHost(QMainWindow):
         )
 
     def toggle_recording(self) -> None:
+        if self._pending_raw_action is not None:
+            self._pending_raw_action = None
+            self._stop_recording()
+            self.statusBar().showMessage("已取消等待原始画面。", 4000)
+            return
         if self.recording is not None:
             count = self.recorded_frames
             self._stop_recording()
             self.statusBar().showMessage(f"录制结束，保存了 {count} 帧。", 6000)
             return
+        self._with_raw_frame(self._start_recording)
+
+    def _with_raw_frame(self, action) -> None:
+        # 复用现有接收器：平时只看扫线图，截图/录像时才启动原图。
+        if (self.source_mode == "live" and self._board_raw_url
+                and self.workspace_tabs.currentIndex() == 0 and self.recording is None):
+            if self._pending_raw_action is None:
+                self._pending_raw_action = action
+                self.current_frame = None
+                self.stream_sequence = 0
+                self.live_fps = 0.0
+                self.live_frame_count = 0
+                self.live_fps_start = self.last_frame_at = time.monotonic()
+                self.stream.start(self._board_raw_url)
+                self.statusBar().showMessage("正在接收本次操作所需的原始画面…")
+            return
+        action()
+
+    def _start_recording(self) -> None:
         if self.source_mode != "live" or self.current_frame is None:
             QMessageBox.information(self, APP_TITLE, "请先连接图像源并等待实时画面。")
             return
@@ -889,7 +938,8 @@ class VisionHost(QMainWindow):
         if not path.lower().endswith(".avi"):
             path += ".avi"
         height, width = self.current_frame.shape[:2]
-        fps = min(60.0, max(5.0, self.live_fps or 25.0))
+        fps = min(60.0, max(5.0, self.live_fps or
+                           (15.0 if self._board_raw_url else 25.0)))
         writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), fps, (width, height))
         if not writer.isOpened():
             QMessageBox.warning(self, APP_TITLE, "无法创建 AVI 文件，请检查保存路径。")
@@ -906,6 +956,8 @@ class VisionHost(QMainWindow):
             self.recording = None
         self.recording_size = None
         self.record_button.setText("录制实时画面")
+        if self._board_raw_url and self.workspace_tabs.currentIndex() == 0:
+            self.stream.stop()
 
     def on_raw_hover(self, x: int, y: int) -> None:
         if self.current_frame is None:
@@ -972,6 +1024,9 @@ class VisionHost(QMainWindow):
             self.statusBar().showMessage(f"截图已保存：{path}", 6000)
 
     def save_raw_frame(self) -> None:
+        self._with_raw_frame(self._save_raw_frame)
+
+    def _save_raw_frame(self) -> None:
         if self.current_frame is None:
             QMessageBox.information(self, APP_TITLE, "当前没有原始帧可保存。")
             return
@@ -1095,6 +1150,8 @@ class VisionHost(QMainWindow):
         dialog.exec()
 
     def closeEvent(self, event) -> None:
+        self._pending_raw_action = None
+        self.stream_timer.stop()
         self.board_debug_dialog.close()
         self.teleop_dock.hide_controls()
         self.teleop_panel.shutdown()
