@@ -1,0 +1,137 @@
+#include "vision_ring.hpp"
+
+#include <cassert>
+#include <iostream>
+#include <limits>
+
+namespace
+{
+using namespace vision;
+RingObservation road()
+{
+    RingObservation o;
+    o.start_valid = true;
+    o.left.samples = o.right.samples = 80;
+    return o;
+}
+RingObservation corner(bool left, CornerType type, int lost = 0)
+{
+    auto o = road();
+    auto& b = left ? o.left : o.right;
+    b.corners = 1;
+    b.first_corner = type;
+    b.invalid_samples = lost;
+    b.turn_sum_deg = 110;
+    return o;
+}
+struct Run
+{
+    RingTracker tracker;
+    RingStatus status;
+    std::uint64_t frame = 0, time = 1000;
+    RingStatus step(const RingObservation& o, unsigned count = 1, unsigned dt = 50)
+    {
+        for (unsigned i = 0; i < count; ++i)
+        {
+            time += dt;
+            status = tracker.update(o, ++frame, time);
+        }
+        return status;
+    }
+    Run() { step(road(), 25); }
+};
+void lap(bool left)
+{
+    Run run;
+    const auto expected = [left](int code) { return code + (left ? 0 : 1); };
+    assert(ring_reference_code(run.step(corner(left, CornerType::Lower, 8), 6)) == expected(1));
+    assert(ring_reference_code(run.step(road(), 6)) == expected(11));
+    assert(ring_reference_code(run.step(corner(left, CornerType::Upper), 6)) == expected(21));
+    assert(ring_reference_code(run.step(road(), 6)) == expected(31));
+    assert(ring_reference_code(run.step(corner(!left, CornerType::Lower), 6)) == expected(41));
+    assert(ring_reference_code(run.step(corner(left, CornerType::Upper), 6)) == expected(61));
+    // 丢线/碰边不得冒充普通道路恢复。
+    auto clipped = road();
+    clipped.left.invalid_samples = 1;
+    assert(run.step(clipped, 8).phase == RingPhase::Recovering);
+    assert(run.step(road(), 6).phase == RingPhase::Normal);
+    assert(run.status.side == RingSide::None);
+    // 出环后的冷却期，不立刻被相同拐点重新触发。
+    assert(run.step(corner(left, CornerType::Upper), 6).phase == RingPhase::Normal);
+}
+}
+
+int main()
+{
+    using namespace vision;
+    lap(true);
+    lap(false);
+    Run run;
+    auto cross = corner(true, CornerType::Lower, 8);
+    cross.right = cross.left;
+    assert(run.step(cross, 50).phase == RingPhase::Normal);
+    assert(run.step(corner(true, CornerType::Unknown, 8), 10).phase == RingPhase::Normal);
+    for (unsigned i = 0; i < 50; ++i)
+        assert(run.step(corner(i % 2 == 0, CornerType::Upper)).phase == RingPhase::Normal);
+
+    // 单帧不会触发；旧序号、旧时间及同帧重复不能凑满确认。
+    auto upper = corner(true, CornerType::Upper);
+    assert(run.step(upper).phase == RingPhase::Normal);
+    for (unsigned i = 0; i < 100; ++i)
+    {
+        auto status = run.tracker.update(upper, run.frame, run.time);
+        assert(!status.observation_valid && status.phase == RingPhase::Normal);
+    }
+    assert(!run.tracker.update(upper, run.frame + 1, run.time - 1).observation_valid);
+    assert(run.step(upper, 3).phase == RingPhase::Entering); // 参考直接21/22入口
+    auto no_corner_but_clipped = road();
+    no_corner_but_clipped.left.invalid_samples = 8;
+    assert(run.step(no_corner_but_clipped, 8).phase == RingPhase::Entering);
+    auto missing = road();
+    missing.left.samples = 0;
+    assert(!run.step(missing).observation_valid);
+    assert(run.status.phase == RingPhase::Entering);
+    assert(run.step(missing, 12).phase == RingPhase::Fault);
+    // 恢复需连续普通道路500ms；仅有“没有拐点”但观测无效不能恢复。
+    assert(run.step(missing, 12).phase == RingPhase::Fault);
+    assert(run.step(road(), 6).phase == RingPhase::Fault);
+    assert(run.step(road(), 5).phase == RingPhase::Normal);
+
+    Run paused;
+    assert(paused.step(upper, 3).phase == RingPhase::Entering);
+    assert(paused.step(road(), 1, 501).phase == RingPhase::Fault);
+    Run stalled;
+    const auto lower = corner(false, CornerType::Lower, 8);
+    assert(stalled.step(lower, 3).phase == RingPhase::Approach);
+    assert(stalled.step(lower, 61, 250).phase == RingPhase::Fault);
+
+    Run side_branch;
+    assert(side_branch.step(lower, 3).phase == RingPhase::Approach);
+    assert(side_branch.step(road(), 3).phase == RingPhase::EntryGap);
+    assert(side_branch.step(road(), 11).phase == RingPhase::Normal);
+    // 还没进入环岛便恢复普通道路，只撤销候选，不宣称已绕环。
+
+    Run invalid;
+    auto bad = upper;
+    bad.left.turn_sum_deg = std::numeric_limits<float>::quiet_NaN();
+    assert(!invalid.step(bad, 8).observation_valid);
+    bad = upper;
+    bad.left.invalid_samples = -1;
+    assert(!invalid.step(bad).observation_valid);
+    bad = upper;
+    bad.left.first_corner = CornerType::Invalid;
+    assert(!invalid.step(bad).observation_valid);
+    bad = upper;
+    bad.start_valid = false;
+    assert(!invalid.step(bad).observation_valid);
+    bad = upper;
+    bad.right.samples = 24;
+    assert(!invalid.step(bad, 10).observation_valid);
+    assert(invalid.status.phase == RingPhase::Normal);
+
+    // 不同采样频率至少经过80ms，不能在120FPS下仅3帧便跳阶段。
+    Run fast;
+    assert(fast.step(upper, 3, 8).phase == RingPhase::Normal);
+    assert(fast.step(upper, 9, 8).phase == RingPhase::Entering);
+    std::cout << "PASS: mirrored ring stages, cross rejection, freshness and recovery guards\n";
+}

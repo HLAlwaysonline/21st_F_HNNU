@@ -1,4 +1,5 @@
 #include "vision.hpp"
+#include "vision_ring.hpp"
 #include "vision_debug_server.hpp"
 #include "lq_camera_ex.hpp"
 #include "lq_net_image_trans.hpp"
@@ -15,6 +16,20 @@ namespace vision
 {
 namespace
 {
+RingBoundaryEvidence ring_evidence(
+    const std::vector<cv::Point2f>& path, const BorderTrace& raw,
+    const std::vector<BorderTurn>& turns, const std::vector<CornerType>& types)
+{
+    RingBoundaryEvidence result;
+    result.samples = path.size();
+    result.invalid_samples = raw.invalid_samples;
+    result.corners = types.size();
+    if (!types.empty()) result.first_corner = types.front();
+    for (const auto& turn : turns)
+        if (std::abs(turn.angle_deg) > 10) result.turn_sum_deg += std::abs(turn.angle_deg);
+    return result;
+}
+
 // 绘制轮廓
 void draw_border(cv::Mat& image, const std::vector<cv::Point2f>& path,
                  const cv::Scalar& color)
@@ -215,6 +230,10 @@ bool stream_gray_http(void (*on_frame)())
             }
 
             std::uint64_t frame_number = 0;
+            RingTracker ring_tracker;
+            DebugConfig ring_config = debug_control.config();
+            int last_ring_code = -1;
+            std::uint64_t last_ring_log_ms = 0;
 
 
             // 对应当前固定安装姿态、320×240、已旋转180度的图像。
@@ -303,6 +322,13 @@ bool stream_gray_http(void (*on_frame)())
                 if (on_frame) on_frame();
 
                 const DebugConfig config = debug_control.config();
+                // 输入图/起点配置变化时不继承此前的环岛阶段。
+                if (config.threshold != ring_config.threshold ||
+                    config.auto_threshold != ring_config.auto_threshold ||
+                    config.bottom_skip != ring_config.bottom_skip ||
+                    config.min_width != ring_config.min_width)
+                    ring_tracker = RingTracker{};
+                ring_config = config;
                 cv::Mat binary;
                 const double used_threshold = cv::threshold(    
                     upright, binary, config.auto_threshold ? 0.0 : config.threshold,
@@ -372,6 +398,25 @@ bool stream_gray_http(void (*on_frame)())
                 // 每帧计算分类，不依赖上位机是否连接。
                 const auto right_corner_types =
                     classify_corners(right_path, right_corners);
+                const RingObservation ring_observation{
+                    start.valid,
+                    ring_evidence(left_path, left_border, left_turns, left_corner_types),
+                    ring_evidence(right_path, right_border, right_turns, right_corner_types)};
+                const RingStatus ring_status = ring_tracker.update(
+                    ring_observation, frame_number + 1, timestamp_ms);
+                const int ring_code = ring_reference_code(ring_status);
+                if (ring_code != last_ring_code || timestamp_ms - last_ring_log_ms >= 1000)
+                {
+                    last_ring_code = ring_code;
+                    last_ring_log_ms = timestamp_ms;
+                    std::cout << "[ring] DIAG frame=" << frame_number + 1
+                              << " code=" << ring_code
+                              << " side=" << static_cast<int>(ring_status.side)
+                              << " phase=" << ring_phase_name(ring_status.phase)
+                              << " observed=" << ring_status.observation_valid
+                              << " turn_sum=" << ring_observation.left.turn_sum_deg
+                              << ',' << ring_observation.right.turn_sum_deg << '\n';
+                }
                 // 每帧计算路径，不依赖上位机是否连接。
                 const RoadTrace trace = make_road_trace(
                     left_border, right_border, left_path, right_path,
@@ -555,6 +600,15 @@ bool stream_gray_http(void (*on_frame)())
                             static_cast<int>(right_normal_pixels.size())),
                         cv::Point(5, 140), cv::FONT_HERSHEY_SIMPLEX, 0.3,
                         cv::Scalar(255, 100, 0), 1);
+
+                    cv::putText(overlay,
+                        cv::format("RING DIAG %s%d %s %s",
+                            ring_status.side == RingSide::Left ? "L" :
+                            ring_status.side == RingSide::Right ? "R" : "-", ring_code,
+                            ring_phase_name(ring_status.phase),
+                            ring_status.observation_valid ? "OBS" : "WAIT"),
+                        cv::Point(5, 154), cv::FONT_HERSHEY_SIMPLEX, 0.3,
+                        cv::Scalar(0, 200, 255), 1);
 
                     // 测试用
                     // 下面继续保留原来的 if (frame_number == 0) 和测试代码

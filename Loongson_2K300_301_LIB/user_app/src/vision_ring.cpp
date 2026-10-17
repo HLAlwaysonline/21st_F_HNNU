@@ -1,0 +1,168 @@
+#include "vision_ring.hpp"
+
+#include <cmath>
+
+namespace vision
+{
+namespace
+{
+bool usable(const RingBoundaryEvidence& b)
+{
+    return b.samples >= 25 && b.samples <= 2401 &&
+        b.invalid_samples >= 0 && b.invalid_samples <= 1200 &&
+        b.corners <= b.samples && std::isfinite(b.turn_sum_deg) &&
+        b.turn_sum_deg >= 0 && b.turn_sum_deg <= 180.0f * b.samples &&
+        (b.corners == 0 || b.first_corner == CornerType::Lower ||
+         b.first_corner == CornerType::Upper || b.first_corner == CornerType::Unknown);
+}
+bool ordinary(const RingObservation& o)
+{
+    return o.left.corners == 0 && o.right.corners == 0 &&
+        o.left.invalid_samples == 0 && o.right.invalid_samples == 0 &&
+        o.left.turn_sum_deg < 100 && o.right.turn_sum_deg < 100;
+}
+}
+
+int ring_reference_code(const RingStatus& status)
+{
+    if (status.phase == RingPhase::Normal || status.phase == RingPhase::Fault)
+        return static_cast<int>(status.phase);
+    return static_cast<int>(status.phase) + (status.side == RingSide::Right ? 1 : 0);
+}
+const char* ring_phase_name(RingPhase phase)
+{
+    switch (phase)
+    {
+    case RingPhase::Normal: return "NORMAL";
+    case RingPhase::Approach: return "APPROACH";
+    case RingPhase::EntryGap: return "ENTRY_GAP";
+    case RingPhase::Entering: return "ENTERING";
+    case RingPhase::Inside: return "INSIDE";
+    case RingPhase::Exiting: return "EXITING";
+    case RingPhase::Recovering: return "RECOVERING";
+    default: return "FAULT";
+    }
+}
+
+RingStatus RingTracker::update(const RingObservation& o,
+                              std::uint64_t frame, std::uint64_t now)
+{
+    status_.observation_valid = false;
+    // 旧帧、重复帧、时钟回退不能积累确认次数，也不更新新鲜度基准。
+    if (initialized_ && (frame <= last_frame_ || now <= last_time_))
+    {
+        pending_frames_ = 0;
+        return status_;
+    }
+    const bool gap = initialized_ && now - last_time_ > 500;
+    if (!initialized_)
+    {
+        initialized_ = true;
+        stage_since_ = last_good_time_ = now;
+    }
+    last_frame_ = frame;
+    last_time_ = now;
+    const bool active = status_.phase != RingPhase::Normal &&
+                        status_.phase != RingPhase::Fault;
+    if (active && (gap || now - last_good_time_ > 500 || now - stage_since_ > 15000))
+    {
+        status_.phase = RingPhase::Fault;
+        stage_since_ = now;
+        pending_frames_ = 0;
+    }
+    if (!o.start_valid || !usable(o.left) || !usable(o.right))
+    {
+        pending_frames_ = 0;
+        return status_;
+    }
+    status_.observation_valid = true;
+    last_good_time_ = now;
+    if (gap) pending_frames_ = 0;
+
+    RingPhase next = status_.phase;
+    RingSide side = status_.side;
+    const bool both_empty = o.left.corners == 0 && o.right.corners == 0 &&
+        o.left.invalid_samples == 0 && o.right.invalid_samples == 0;
+    const auto& inner = side == RingSide::Right ? o.right : o.left;
+    const auto& outer = side == RingSide::Right ? o.left : o.right;
+    // ponytail: 当前为图像转角诊断门限，并非参考IPM采样数值的等价移植。
+    // 动力接入前须用带状态的实车录像校验，不凭该状态宣称路径可用。
+    switch (status_.phase)
+    {
+    case RingPhase::Normal:
+        // 两侧同时有拐点优先留给十字核验；不抢占为单侧环岛。
+        if (now - stage_since_ < 1000 ||
+            (o.left.corners > 0 && o.right.corners > 0)) break;
+        for (const RingSide candidate : {RingSide::Left, RingSide::Right})
+        {
+            const auto& a = candidate == RingSide::Left ? o.left : o.right;
+            const auto& b = candidate == RingSide::Left ? o.right : o.left;
+            if (a.corners == 0 || b.corners != 0 || b.turn_sum_deg >= 100) continue;
+            if (a.first_corner == CornerType::Lower &&
+                a.invalid_samples + b.invalid_samples > 5)
+                next = RingPhase::Approach;
+            else if (a.first_corner == CornerType::Upper && b.invalid_samples == 0)
+                next = RingPhase::Entering;
+            else continue;
+            side = candidate;
+            break;
+        }
+        break;
+    case RingPhase::Approach:
+        if (both_empty) next = RingPhase::EntryGap;
+        else if (outer.corners > 0) next = RingPhase::Normal;
+        break;
+    case RingPhase::EntryGap:
+        if (inner.corners > 0 && inner.first_corner == CornerType::Upper &&
+            outer.corners == 0 && outer.invalid_samples == 0)
+            next = RingPhase::Entering;
+        else if (outer.corners > 0) next = RingPhase::Fault; // 不在已识别后静默换左右
+        else if (ordinary(o)) next = RingPhase::Normal; // 支路候选消失且普通道路持续恢复
+        break;
+    case RingPhase::Entering:
+        if (both_empty) next = RingPhase::Inside;
+        break;
+    case RingPhase::Inside:
+        if (inner.corners == 0 && inner.invalid_samples == 0 &&
+            outer.corners > 0 && outer.first_corner == CornerType::Lower)
+            next = RingPhase::Exiting;
+        break;
+    case RingPhase::Exiting:
+        if (inner.corners > 0 && inner.first_corner == CornerType::Upper &&
+            outer.corners == 0 && outer.invalid_samples == 0)
+            next = RingPhase::Recovering;
+        break;
+    case RingPhase::Recovering:
+    case RingPhase::Fault:
+        // 真正看清普通双边道路后恢复；不能把丢线当作“拐点消失”。
+        if (ordinary(o)) next = RingPhase::Normal;
+        break;
+    }
+    if (next == status_.phase)
+    {
+        pending_frames_ = 0;
+        return status_;
+    }
+    if (pending_frames_ == 0 || next != pending_phase_ || side != pending_side_)
+    {
+        pending_phase_ = next;
+        pending_side_ = side;
+        pending_frames_ = 0;
+        pending_since_ = now;
+    }
+    if (pending_frames_ < 6) ++pending_frames_;
+    const bool recovery = status_.phase == RingPhase::Fault ||
+        (status_.phase == RingPhase::EntryGap && next == RingPhase::Normal);
+    const bool longer = status_.phase == RingPhase::Entering ||
+                        status_.phase == RingPhase::Recovering || recovery;
+    if (pending_frames_ >= (longer ? 6u : 3u) &&
+        now - pending_since_ >= (recovery ? 500u : longer ? 150u : 80u))
+    {
+        status_.phase = next;
+        status_.side = next == RingPhase::Normal ? RingSide::None : side;
+        stage_since_ = now;
+        pending_frames_ = 0;
+    }
+    return status_;
+}
+}
