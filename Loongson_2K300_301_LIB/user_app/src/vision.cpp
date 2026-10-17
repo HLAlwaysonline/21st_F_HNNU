@@ -1,5 +1,6 @@
 #include "vision.hpp"
 #include "vision_ring.hpp"
+#include "vision_cross.hpp"
 #include "vision_debug_server.hpp"
 #include "lq_camera_ex.hpp"
 #include "lq_net_image_trans.hpp"
@@ -234,6 +235,8 @@ bool stream_gray_http(void (*on_frame)())
             DebugConfig ring_config = debug_control.config();
             int last_ring_code = -1;
             std::uint64_t last_ring_log_ms = 0;
+            CrossReason last_cross_reason = CrossReason::BadInput;
+            std::uint64_t last_cross_log_ms = 0;
 
 
             // 对应当前固定安装姿态、320×240、已旋转180度的图像。
@@ -427,9 +430,25 @@ bool stream_gray_http(void (*on_frame)())
                 ElementDiagnostic diagnostic = diagnose_elements(trace, start, config);
                 diagnostic.frame = frame_number + 1;
                 diagnostic.threshold_used = static_cast<int>(std::lround(used_threshold));
-                const VisionResult path = make_vision_result(
-                    trace, start, config.lookahead, binary.cols,
+                const bool ring_active = ring_status.phase != RingPhase::Normal &&
+                    ring_status.phase != RingPhase::Approach && ring_status.phase != RingPhase::EntryGap;
+                const CrossStraightPath cross = ring_active ? CrossStraightPath{} : recover_cross_straight(
+                    binary, start, trace,
+                    cross_entry_corner(left_path, left_corners, left_corner_types),
+                    cross_entry_corner(right_path, right_corners, right_corner_types), config, kBorderTopY);
+                const VisionResult path = select_cross_result(
+                    cross, trace, start, config, binary.cols,
                     diagnostic.frame, timestamp_ms);
+                if (cross.reason != last_cross_reason || timestamp_ms - last_cross_log_ms >= 1000)
+                {
+                    last_cross_reason = cross.reason;
+                    last_cross_log_ms = timestamp_ms;
+                    std::cout << "[cross] frame=" << diagnostic.frame
+                              << " reason=" << cross_reason_name(cross.reason)
+                              << " candidate=" << cross.candidate << " entry_y=" << cross.entry_y
+                              << " exit_y=" << cross.exit_y
+                              << " selected=" << (path.source == PathSource::CrossStraight) << '\n';
+                }
 
                 debug_control.publish(diagnostic, path, config);
                 // 跟踪与路径逐帧计算，叠加图只在需要图传的帧上绘制。
@@ -467,6 +486,8 @@ bool stream_gray_http(void (*on_frame)())
                     draw_border(overlay, left_normal_pixels, cv::Scalar(255, 100, 0));
                     draw_border(overlay, right_normal_pixels, cv::Scalar(255, 100, 0));
                     draw_path(overlay, left_path, right_path, trace);// 绘制路径
+                    if (cross.reason == CrossReason::Ready && cross.trace.center.size() > 1)
+                        cv::polylines(overlay, cross.trace.center, false, cv::Scalar(255, 255, 255), 2);
                     // 绘制拐点
                     const auto draw_corners =
                         [&](const std::vector<cv::Point2f>& points,
@@ -610,6 +631,12 @@ bool stream_gray_http(void (*on_frame)())
                         cv::Point(5, 154), cv::FONT_HERSHEY_SIMPLEX, 0.3,
                         cv::Scalar(0, 200, 255), 1);
 
+                    cv::putText(overlay,
+                        std::string("CROSS ") + cross_reason_name(cross.reason) +
+                            (path.source == PathSource::CrossStraight ? " SELECTED" : ""),
+                        cv::Point(5, 168), cv::FONT_HERSHEY_SIMPLEX, 0.3,
+                        cv::Scalar(255, 255, 255), 1);
+
                     // 测试用
                     // 下面继续保留原来的 if (frame_number == 0) 和测试代码
                     if (frame_number == 0)
@@ -674,7 +701,9 @@ bool stream_gray_http(void (*on_frame)())
                             4, cv::Scalar(255, 255, 255), -1);
                     static const char* names[] = {"NORMAL", "CROSS?", "LEFT RING?",
                                                    "RIGHT RING?", "NO TARGET"};
-                    cv::putText(overlay, names[diagnostic.candidate],
+                    const char* scene_name = path.source == PathSource::CrossStraight ? "CROSS STRAIGHT" :
+                        cross.candidate ? (path.valid ? "CROSS AHEAD" : "CROSS WAIT") : names[diagnostic.candidate];
+                    cv::putText(overlay, scene_name,
                         cv::Point(5, 18), cv::FONT_HERSHEY_SIMPLEX, 0.45,
                         cv::Scalar(40, 255, 40), 1);
                     cv::putText(overlay, "F" + std::to_string(diagnostic.frame),
@@ -714,7 +743,11 @@ bool stream_gray_http(void (*on_frame)())
 
                             const char* target_text = "TARGET NOT FOUND";
 
-                            if (path.target_found)
+                            if (path.source == PathSource::CrossStraight)
+                            {
+                                target_text = "TARGET CROSS BRIDGE";
+                            }
+                            else if (path.target_found)
                             {
                                 if (!path.left_visible && !path.right_visible)
                                 {

@@ -17,6 +17,7 @@ int main()
 
     auto result = vision::make_vision_result(trace, start, 65, 320, 42, 123456);
     assert(result.valid && result.frame == 42 && result.timestamp_ms == 123456);
+    assert(result.source == vision::PathSource::ObservedPair);
     assert(result.target_y == 124 && result.center_x2 == 319);
     assert(result.deviation_x2 == -1 && result.road_width == 120);
     assert(result.valid_rows == 66);

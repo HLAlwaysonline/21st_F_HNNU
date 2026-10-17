@@ -49,6 +49,7 @@ VisionResult make_vision_result(
         result.center_x2 = left.x + right.x;
         result.deviation_x2 = result.center_x2 - image_width;
         result.valid = true;
+        result.source = PathSource::ObservedPair;
         return result;
     }
 //========分析轨迹质量=========

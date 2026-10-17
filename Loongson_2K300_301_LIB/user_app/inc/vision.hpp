@@ -212,6 +212,7 @@ namespace vision
             int candidate = 4;
         };
 
+    enum class PathSource : std::uint8_t { None, ObservedPair, CrossStraight };
     // 供后续控制模块读取的单帧路径结果。无效时不使用偏差值。
     struct VisionResult
         {
@@ -219,13 +220,14 @@ namespace vision
             std::uint64_t timestamp_ms = 0; // steady_clock 单调时间
             bool valid = false;
             bool target_found = false;   // 是否扫描到合法的前瞻行数据
-            bool left_visible = false;   // 前瞻行左端点没有碰到画面左端
-            bool right_visible = false;  // 前瞻行右端点没有碰到画面右端
+            bool left_visible = false;   // 实测前瞻左边界未碰边；十字推断边界不标可见
+            bool right_visible = false;  // 实测前瞻右边界未碰边；十字推断边界不标可见
             int target_y = -1;//前瞻行数
             int center_x2 = -1;// 中线 x 的两倍，保留半像素
             int deviation_x2 = 0;// 相对图像中心的偏差两倍；正值向右
             int road_width = 0;// 道路宽度
             int valid_rows = 0; // 有效行数
+            PathSource source = PathSource::None; // 内部来源标记；不改PATH 1线协议
         };
     //========根据轨迹和起始线生成路径结果=========
     VisionResult make_vision_result(
