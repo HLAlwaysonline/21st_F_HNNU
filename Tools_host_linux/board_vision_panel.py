@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
@@ -21,6 +21,8 @@ from mjpeg_stream import MjpegStream
 
 
 class BoardVisionDialog(QDialog):
+    image_received = Signal()
+
     def __init__(self, canvas_class, parent=None,
                  debug_port: int = 8091, image_port: int = 8081,
                  embedded: bool = False) -> None:
@@ -41,6 +43,7 @@ class BoardVisionDialog(QDialog):
         self._connected_at = 0.0
         self._last_image_at = 0.0
         self._initial_state = True
+        self.applied_config: tuple[int, ...] | None = None
         self._pending_apply: tuple[int, ...] | None = None
         self._error_text = ""
         self.image_fps = 0.0
@@ -213,6 +216,7 @@ class BoardVisionDialog(QDialog):
             self.host_edit.setText(parsed.hostname)
 
     def connect_board(self) -> None:
+        self.applied_config = None
         host = self.host_edit.text().strip()
         if not host or any(c in host for c in "/:@ "):
             self.status_label.setText("请只填写板子的 IP 或主机名。")
@@ -258,6 +262,7 @@ class BoardVisionDialog(QDialog):
         self.status_label.setText(self._error_text)
 
     def disconnect_board(self) -> None:
+        self.applied_config = None
         self.apply_button.setEnabled(False)
         self.stream.stop()
         self.socket.abort()
@@ -419,6 +424,7 @@ class BoardVisionDialog(QDialog):
             return
         (version, frame, used, sy, sl, sr, ty, tl, tr, rows,
          left, right, candidate, *config) = values
+        self.applied_config = tuple(config)
         self._last_state_at = time.monotonic()
         self.apply_button.setEnabled(True)
         if frame != self._last_frame:
@@ -463,6 +469,7 @@ class BoardVisionDialog(QDialog):
                 self.canvas.set_frame(frame)
                 self._last_image_at = time.monotonic()
                 self._image_count += 1
+                self.image_received.emit()
         now = time.monotonic()
         elapsed = now - self._image_fps_since
         if elapsed >= 1:

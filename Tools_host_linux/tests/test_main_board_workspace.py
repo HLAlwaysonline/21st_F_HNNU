@@ -114,16 +114,39 @@ class MainBoardWorkspaceTests(unittest.TestCase):
         self.host.workspace_tabs.setCurrentIndex(0)
         self.assertFalse(self.raw_stream.active)
 
-    def test_recording_starts_raw_stream_and_releases_it_when_stopped(self):
+    def test_recording_contains_scan_lines_and_all_data_without_raw_stream(self):
+        overlay = np.full((240, 320, 3), (0, 255, 255), np.uint8)
+        cv2.line(overlay, (10, 100), (310, 100), (0, 0, 255), 4)
+        cv2.line(overlay, (160, 10), (160, 230), (0, 255, 0), 4)
+        self.overlay_stream.data = cv2.imencode(".png", overlay)[1].tobytes()
+        self.board.system_line = b"SYSTEM 1 1000 8050 71680 387072\n"
         self.host.connect_stream()
-        self.wait_for(lambda: self.overlay_stream.active)
+        self.wait_for(lambda: self.host._teleop_video_ready()
+                      and self.host.board_debug_dialog.applied_config is not None)
+        panel = self.host.board_debug_dialog
+        panel.lookahead.setValue(71)
+        from PySide6.QtGui import QTextDocument
+        notes = QTextDocument()
+        with patch("app.QTextDocument", return_value=notes):
+            sample = self.host._recording_frame()
+        self.assertIn("板端已应用参数", notes.toPlainText())
+        self.assertIn("前瞻行数=65", notes.toPlainText())
+        self.assertIn("前瞻行数=71", notes.toPlainText())
+        self.assertIn("CPU：80.5%", notes.toPlainText())
+        self.assertIn("PWM", notes.toPlainText())
+        self.assertEqual(sample.shape[1] % 2, 0)
+        self.assertEqual(sample.shape[0] % 2, 0)
         with tempfile.TemporaryDirectory() as directory:
-            path = str(Path(directory) / "raw.avi")
+            path = str(Path(directory) / "scan.avi")
             with patch("app.QFileDialog.getSaveFileName", return_value=(path, "")):
                 self.host.toggle_recording()
                 self.wait_for(lambda: self.host.recording is not None)
-            self.assertTrue(self.raw_stream.active)
+            self.assertFalse(self.raw_stream.active)
+            self.assertTrue(self.host.recording_board)
             self.wait_for(lambda: self.host.recorded_frames >= 2)
+            self.host.resize(1250, 850)
+            count = self.host.recorded_frames
+            self.wait_for(lambda: self.host.recorded_frames > count)
             self.host.toggle_recording()
             self.assertIsNone(self.host.recording)
             self.assertFalse(self.raw_stream.active)
@@ -131,12 +154,35 @@ class MainBoardWorkspaceTests(unittest.TestCase):
             ok, frame = video.read()
             video.release()
             self.assertTrue(ok)
-            self.assertLess(int(np.max(np.abs(frame[100, 100].astype(int)
-                                             - np.array([20, 30, 40])))), 8)
+            self.assertGreater(frame.shape[0], 240)
+            self.assertGreater(np.count_nonzero((frame[:, :, 2] > 180)
+                                               & (frame[:, :, 1] < 90)), 300)
+            self.assertGreater(np.count_nonzero((frame[:, :, 1] > 180)
+                                               & (frame[:, :, 2] < 90)), 300)
+            # 底部中文参数文字确实写入AVI，而非只显示在预览窗口。
+            self.assertGreater(np.count_nonzero(np.min(frame[-70:], axis=2) < 120), 100)
+
+    def test_local_preview_recording_and_tab_switch_stop(self):
+        self.host.workspace_tabs.setCurrentIndex(1)
+        self.host.url_edit.setText("http://127.0.0.1:8080/stream")
+        self.host.connect_stream()
+        self.wait_for(self.host._teleop_video_ready)
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "preview.avi")
+            with patch("app.QFileDialog.getSaveFileName", return_value=(path, "")):
+                self.host.toggle_recording()
+            self.wait_for(lambda: self.host.recorded_frames >= 2)
+            self.host.workspace_tabs.setCurrentIndex(0)
+            self.assertIsNone(self.host.recording)
+            video = cv2.VideoCapture(path)
+            ok, frame = video.read()
+            video.release()
+            self.assertTrue(ok)
+            self.assertGreater(frame.shape[0], 240)
 
     def test_cancel_raw_operation_or_disconnect_clears_pending_request(self):
         self.host.connect_stream()
-        self.wait_for(lambda: self.overlay_stream.active)
+        self.wait_for(self.host._teleop_video_ready)
         with patch("app.QFileDialog.getSaveFileName", return_value=("", "")):
             self.host.toggle_recording()
             self.wait_for(lambda: self.host._pending_raw_action is None)
