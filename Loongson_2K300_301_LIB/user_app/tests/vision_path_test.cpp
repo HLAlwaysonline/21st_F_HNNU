@@ -58,6 +58,30 @@ int main()
     assert(view.center.size() == 4 && view.left[1].x == 3 && view.left[2].x == 3);
     assert(view.left.back().x == 4 && view.left.back().y == 3);
 
+    // 不按Y反向截断正常回头弯；无效位置为空时行为不变。
+    assert(observed_border_size(returning) == returning.points.size());
+    assert(returning_path.back() == cv::Point2f(4, 3));
+
+    // 侧方越界后即使重回画内，也不能把尾段混入滤波、拐点和中线。
+    auto uncertain = border({{3,6},{2,5},{1,4},{0,3},{0,2},{1,1},{2,2},{3,3}});
+    uncertain.invalid_samples = 2;
+    uncertain.invalid_side_indices = {3, 4};
+    const auto prefix = border({{3,6},{2,5},{1,4}});
+    assert(observed_border_size(uncertain) == 3);
+    assert(process_border(uncertain) == process_border(prefix));
+    view = make_road_trace(uncertain, right, process_border(uncertain), rp,
+                           start, 12, config);
+    assert(view.center.size() == 3);
+    assert(!make_vision_result(view, start, 3, 12, 1, 0).valid);
+    uncertain.points.back() = cv::Point(500, -10000);
+    assert(process_border(uncertain) == process_border(prefix));
+    uncertain.invalid_side_indices = {0};
+    assert(process_border(uncertain).empty());
+    uncertain.invalid_side_indices.clear();
+    assert(process_border(uncertain).empty()); // 有失效计数却无位置时不能猜测可靠前缀。
+    uncertain.invalid_side_indices = {999};
+    assert(observed_border_size(uncertain) == 0);
+
     // 平滑抬起碰边坐标，也不能改变原始边界的丢失判定。
     const auto clipped = border({{1,6},{0,5},{1,4},{1,3},{1,2},{1,1},{1,0}});
     StartLine clipped_start{true, 6, 1, 8};
@@ -94,5 +118,79 @@ int main()
     assert(process_border(left, 5, 0).empty());
     assert(process_border(left, 5, std::numeric_limits<float>::infinity()).empty());
     assert(process_border(border({{3,6},{3,-10000}}), 1, 1).empty());
-    std::cout << "PASS: contour filtering/resampling, row view, clipping and validity guards\n";
+    const auto turn_straight = calculate_border_turns(
+    {{0, 9}, {0, 6}, {0, 3}, {0, 0}}, 1);// 直线
+
+    const auto turn_right = calculate_border_turns(
+        {{0, 6}, {0, 3}, {3, 3}, {6, 3}}, 1);// 右转
+
+    const auto turn_left = calculate_border_turns(
+        {{0, 6}, {0, 3}, {-3, 3}, {-6, 3}}, 1);// 左转
+
+    assert(turn_straight.size() == 1 &&
+        std::abs(turn_straight[0].angle_deg) < 0.01f);
+
+    assert(turn_right.size() == 1 &&
+        std::abs(turn_right[0].angle_deg - 90.0f) < 0.01f);
+
+    assert(turn_left.size() == 1 &&
+        std::abs(turn_left[0].angle_deg + 90.0f) < 0.01f);
+
+    assert(calculate_border_turns({}).empty());
+    const std::vector<BorderTurn> corner_responses = 
+    {
+    {10, -85.0f},
+    {12, -100.0f},
+    {14, -90.0f},
+    {40, -95.0f},
+    {60, 100.0f}
+    };
+
+    const auto corner_left =
+        find_corner_candidates(corner_responses, true);
+
+    const auto corner_right =
+        find_corner_candidates(corner_responses, false);
+
+    assert(corner_left.size() == 2 &&
+        corner_left[0].point_index == 12 &&
+        corner_left[1].point_index == 40);
+
+    assert(corner_right.size() == 1 &&
+        corner_right[0].point_index == 60);
+
+    const auto corner_plateau = find_corner_candidates(
+        {{5, -90.0f}, {6, -90.0f}, {7, -90.0f}}, true);
+
+    assert(corner_plateau.size() == 1 &&
+        corner_plateau[0].point_index == 5);
+
+    assert(find_corner_candidates({}, true).empty());
+    const BorderTurn corner_probe{1, -90.0f};
+
+    const std::vector<cv::Point2f> lower_shape = {
+        {20, 29}, {20, 26}, {17, 26}, {14, 26}
+    };
+
+    const std::vector<cv::Point2f> upper_shape = {
+        {20, 29}, {23, 29}, {23, 26}, {23, 23}
+    };
+
+    assert(classify_corner(lower_shape, corner_probe, 1)
+        == CornerType::Lower);
+
+    assert(classify_corner(upper_shape, corner_probe, 1)
+        == CornerType::Upper);
+
+    assert(classify_corner({}, corner_probe, 1)
+        == CornerType::Invalid);
+        const auto batch_types = classify_corners(
+    lower_shape, {corner_probe, {999, -90.0f}}, 1);
+
+    assert(batch_types.size() == 2);
+    assert(batch_types[0] == CornerType::Lower);
+    assert(batch_types[1] == CornerType::Invalid);
+
+    assert(classify_corners(lower_shape, {}, 1).empty());
+    std::cout << "PASS: path, turns and corner candidates\n";
 }

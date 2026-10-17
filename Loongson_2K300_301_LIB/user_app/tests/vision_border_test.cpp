@@ -1,4 +1,5 @@
 #include "vision.hpp"
+#include <opencv2/imgproc.hpp>
 
 #include <cassert>
 #include <iostream>
@@ -32,6 +33,8 @@ int main()
     assert(left.points.size() == 7 && right.points.size() == 7);
     assert(left.stop_reason == BorderStopReason::ReachedTop);
     assert(right.stop_reason == BorderStopReason::ReachedTop);
+    assert(left.invalid_side_indices.empty() && right.invalid_side_indices.empty());
+    assert(observed_border_size(left) == left.points.size());
     for (const auto& point : left.points) assert(point.x == 3);
     for (const auto& point : right.points) assert(point.x == 8);
 
@@ -60,10 +63,18 @@ int main()
     cv::Mat clipped(20, 30, CV_8UC1, cv::Scalar(255));
     trace_borders(clipped, make_start(18, 0, 29), left, right, 5);
     assert(left.invalid_samples == 13 && right.invalid_samples == 13);
+    assert(left.invalid_side_indices.size() == 13 && right.invalid_side_indices.size() == 13);
+    assert(observed_border_size(left) == 0 && observed_border_size(right) == 0);
+    for (std::size_t i = 0; i < left.invalid_side_indices.size(); ++i)
+    {
+        assert(left.invalid_side_indices[i] == i && right.invalid_side_indices[i] == i);
+        assert(left.points[i].x == 0 && right.points[i].x == 29);
+    }
     assert(left.stop_reason == BorderStopReason::ReachedLimit);
     assert(right.stop_reason == BorderStopReason::ReachedLimit);
 
     trace_borders(sample, make_start(6, 3, 8), left, right, 0, 1);
+    assert(left.invalid_side_indices.empty() && right.invalid_side_indices.empty());
     assert(left.stop_reason == BorderStopReason::StepLimit);
     assert(right.stop_reason == BorderStopReason::StepLimit);
     trace_borders(sample, make_start(6, 3, 8), left, right, 7);
@@ -74,5 +85,19 @@ int main()
     assert(left.points.empty() && right.stop_reason == BorderStopReason::ReachedTop);
     trace_borders(sample, make_start(6, 3, 8), left, left, 0);
     assert(left.points.empty());
+
+    // 完整处于画面内的180度回头弯不能因Y方向反转而被截断。
+    cv::Mat hairpin(60, 80, CV_8UC1, cv::Scalar(0));
+    cv::rectangle(hairpin, cv::Point(15, 10), cv::Point(65, 20), cv::Scalar(255), -1);
+    cv::rectangle(hairpin, cv::Point(15, 10), cv::Point(25, 55), cv::Scalar(255), -1);
+    cv::rectangle(hairpin, cv::Point(55, 10), cv::Point(65, 55), cv::Scalar(255), -1);
+    trace_borders(hairpin, make_start(54, 55, 65), left, right, 0);
+    assert(left.invalid_samples == 0 && right.invalid_samples == 0);
+    assert(observed_border_size(left) == left.points.size());
+    assert(observed_border_size(right) == right.points.size());
+    bool folded_back = false;
+    for (std::size_t i = 1; i < left.points.size(); ++i)
+        folded_back = folded_back || left.points[i].y > left.points[i - 1].y;
+    assert(folded_back);
     std::cout << "PASS: paired borders, ROI, meeting, clipping and input guards\n";
 }

@@ -15,25 +15,40 @@ namespace vision
 {
 namespace
 {
+// 绘制轮廓
 void draw_border(cv::Mat& image, const std::vector<cv::Point2f>& path,
                  const cv::Scalar& color)
-{
-    std::vector<cv::Point> pixels;
-    pixels.reserve(path.size());
-    for (const auto& p : path)
-        pixels.emplace_back(static_cast<int>(std::lround(p.x)),
-                            static_cast<int>(std::lround(p.y)));
-    if (pixels.size() > 1) cv::polylines(image, pixels, false, color, 1);
-}
+    {
+        std::vector<cv::Point> pixels;
+        pixels.reserve(path.size());
+        for (const auto& p : path)
+            pixels.emplace_back(static_cast<int>(std::lround(p.x)),
+                                static_cast<int>(std::lround(p.y)));
+        if (pixels.size() > 1) cv::polylines(image, pixels, false, color, 1);
+    }
 
+// 绘制路径
 void draw_path(cv::Mat& image, const std::vector<cv::Point2f>& left,
                const std::vector<cv::Point2f>& right, const RoadTrace& trace)
-{
-    draw_border(image, left, cv::Scalar(255, 0, 255)); // 紫色：滤波重采样左轮廓
-    draw_border(image, right, cv::Scalar(255, 255, 0)); // 青色：滤波重采样右轮廓
-    if (trace.center.size() > 1)
-        cv::polylines(image, trace.center, false, cv::Scalar(0, 255, 0), 1);
-}
+    {
+        draw_border(image, left, cv::Scalar(255, 0, 255)); // 紫色：滤波重采样左轮廓
+        draw_border(image, right, cv::Scalar(255, 255, 0)); // 青色：滤波重采样右轮廓
+        if (trace.center.size() > 1)
+            cv::polylines(image, trace.center, false, cv::Scalar(0, 255, 0), 1);
+    }
+
+// 灰色是未采用的原始尾段，橙色点是读不到侧方像素时所在的位置。
+void draw_invalid_samples(cv::Mat& image, const BorderTrace& border)
+    {
+        const std::size_t count = observed_border_size(border);
+        if (count == border.points.size()) return;
+        for (std::size_t i = count + 1; i < border.points.size(); ++i)
+            cv::line(image, border.points[i - 1], border.points[i],
+                     cv::Scalar(100, 100, 100), 1);
+        for (const auto index : border.invalid_side_indices)
+            if (index < border.points.size())
+                cv::circle(image, border.points[index], 1, cv::Scalar(0, 165, 255), -1);
+    }
 }
 //========在二值图像中查找起始线=========
 StartLine find_start_line(
@@ -201,6 +216,69 @@ bool stream_gray_http(void (*on_frame)())
 
             std::uint64_t frame_number = 0;
 
+
+            // 对应当前固定安装姿态、320×240、已旋转180度的图像。
+            const std::vector<cv::Point2f> ground_corners = {
+                {134.49f, 125.89f},
+                {177.63f, 124.57f},
+                {184.23f, 148.47f},
+                {129.40f, 151.15f}
+            };
+
+            const cv::Mat ground_H = vision::make_ground_homography(
+                ground_corners, 200.0f, 125.0f);
+            // 用户于2026-10-17实测确认：44.5cm=445mm，不是棋盘宽度。
+            constexpr float kRoadWidthMm = 445.0f;
+
+            if (ground_H.empty())
+            {
+                std::cerr << "[ground] homography initialization failed\n";
+                return false;
+            }
+
+            std::cout << "[ground] diagnostic only: sampled points are mm; "
+                         "normal candidates are not connected to DEV or motors\n";
+            const cv::Mat ground_to_image = ground_H.inv();
+
+            std::uint64_t last_ground_log_ms = 0;
+
+            const auto log_ground_side =
+                [](const char* side, const vision::BorderTrace& raw,
+                   const std::vector<cv::Point2f>& ground,
+                   const std::vector<cv::Point2f>& sampled,
+                   const std::vector<cv::Point2f>& normal)
+            {
+                std::cout << "[ground] " << side
+                          << " raw=" << raw.points.size()
+                          << " observed=" << observed_border_size(raw)
+                          << " kept=" << ground.size()
+                          << " sampled=" << sampled.size()
+                          << " normal=" << normal.size()
+                          << " raw_stop=" << static_cast<int>(raw.stop_reason);
+
+                if (ground.empty())
+                {
+                    std::cout << " EMPTY\n";
+                    return;
+                }
+
+                double max_step_mm = 0;
+
+                for (std::size_t i = 1; i < ground.size(); ++i)
+                {
+                    const double step = std::hypot(
+                        static_cast<double>(ground[i].x) - ground[i - 1].x,
+                        static_cast<double>(ground[i].y) - ground[i - 1].y);
+
+                    if (step > max_step_mm)
+                        max_step_mm = step;
+                }
+
+                std::cout << " first_mm=" << ground.front()
+                          << " last_mm=" << ground.back()
+                          << " max_step_mm=" << max_step_mm << '\n';
+            };
+
             while (ls_system_running.load())
             {
                 cv::Mat gray = camera.get_frame_gray();
@@ -237,8 +315,64 @@ bool stream_gray_http(void (*on_frame)())
                 BorderTrace right_border;
                 trace_borders(binary, start, left_border, right_border, kBorderTopY);
 
-                const auto left_path = process_border(left_border);
-                const auto right_path = process_border(right_border);
+                // 仅地面诊断支路，不将毫米坐标接入像素DEV。
+                std::vector<cv::Point2f> left_ground;
+                std::vector<cv::Point2f> right_ground;
+
+                if (start.valid && start.y >= kBorderTopY)
+                {
+                    const cv::Rect ground_roi(
+                        0,
+                        kBorderTopY,
+                        binary.cols,
+                        start.y - kBorderTopY + 1);
+
+                    left_ground = vision::project_border_to_ground(
+                        left_border, ground_H, ground_roi, binary.size());
+
+                    right_ground = vision::project_border_to_ground(
+                        right_border, ground_H, ground_roi, binary.size());
+                }
+
+                // 毫米处理仍是诊断支路；不将棋盘地面坐标直接混入像素DEV。
+                const auto left_ground_path = process_ground_border(left_ground);
+                const auto right_ground_path = process_ground_border(right_ground);
+                const auto left_normal = make_ground_centerline(
+                    left_ground_path, kRoadWidthMm, true);
+                const auto right_normal = make_ground_centerline(
+                    right_ground_path, kRoadWidthMm, false);
+
+                // 每帧投影，但最多每秒打印一次。
+                if (frame_number == 0 ||
+                    timestamp_ms - last_ground_log_ms >= 1000)
+                {
+                    last_ground_log_ms = timestamp_ms;
+
+                    const char* state = !start.valid ? "NO_START" :
+                        start.y < kBorderTopY ? "START_ABOVE_TOP" : "ROI_OK";
+
+                    std::cout << "[ground] frame=" << frame_number + 1
+                              << " state=" << state
+                              << " start_y=" << start.y << '\n';
+
+                    log_ground_side("L", left_border, left_ground, left_ground_path, left_normal);
+                    log_ground_side("R", right_border, right_ground, right_ground_path, right_normal);
+                }
+
+        
+                const auto left_path = process_border(left_border);// 处理左轮廓
+                const auto right_path = process_border(right_border);// 处理右轮廓
+                const auto left_turns = calculate_border_turns(left_path);// 计算左轮廓转角
+                const auto right_turns = calculate_border_turns(right_path);// 计算右轮廓转角
+                const auto left_corners =find_corner_candidates(left_turns, true);// 筛选左轮廓拐点
+                const auto right_corners =find_corner_candidates(right_turns, false);// 筛选右轮廓拐点
+                // 每帧计算分类，不依赖上位机是否连接。
+                const auto left_corner_types =
+                    classify_corners(left_path, left_corners);
+                // 每帧计算分类，不依赖上位机是否连接。
+                const auto right_corner_types =
+                    classify_corners(right_path, right_corners);
+                // 每帧计算路径，不依赖上位机是否连接。
                 const RoadTrace trace = make_road_trace(
                     left_border, right_border, left_path, right_path,
                     start, binary.cols, config);
@@ -278,7 +412,70 @@ bool stream_gray_http(void (*on_frame)())
                         cv::circle(overlay, cv::Point(start.right_x, start.y),
                                    3, cv::Scalar(255, 255, 0), -1);
                     }
-                    draw_path(overlay, left_path, right_path, trace);
+                    draw_invalid_samples(overlay, left_border);
+                    draw_invalid_samples(overlay, right_border);
+                    const auto left_normal_pixels = ground_path_to_image(
+                        left_normal, ground_to_image, binary.size());
+                    const auto right_normal_pixels = ground_path_to_image(
+                        right_normal, ground_to_image, binary.size());
+                    // 蓝线是单侧法线中线候选；绿色仍是原来的像素输出。
+                    draw_border(overlay, left_normal_pixels, cv::Scalar(255, 100, 0));
+                    draw_border(overlay, right_normal_pixels, cv::Scalar(255, 100, 0));
+                    draw_path(overlay, left_path, right_path, trace);// 绘制路径
+                    // 绘制拐点
+                    const auto draw_corners =
+                        [&](const std::vector<cv::Point2f>& points,
+                            const std::vector<BorderTurn>& corners,
+                            const std::vector<CornerType>& types,
+                            const cv::Scalar& color)
+                        {
+                            // 候选与分类必须一一对应。
+                            if (types.size() != corners.size())
+                                return;
+
+                            for (std::size_t i = 0; i < corners.size(); ++i)
+                            {
+                                const auto& corner = corners[i];
+
+                                if (corner.point_index >= points.size())
+                                    continue;
+
+                                const auto& p = points[corner.point_index];
+
+                                if (!std::isfinite(p.x) || !std::isfinite(p.y))
+                                    continue;
+
+                                // 这里只读取逐帧分类结果，不重新执行分类。
+                                const CornerType type = types[i];
+                                const char* type_text =
+                                    type == CornerType::Lower ? "D" :
+                                    type == CornerType::Upper ? "U" :
+                                    type == CornerType::Invalid ? "X" : "?";
+
+                                const cv::Point pixel(
+                                    static_cast<int>(std::lround(p.x)),
+                                    static_cast<int>(std::lround(p.y)));
+
+                                cv::circle(overlay, pixel, 5, color, 2);
+
+                                cv::putText(
+                                    overlay,
+                                    cv::format("%s %+.0f", type_text, corner.angle_deg),
+                                    pixel + cv::Point(6, -6),
+                                    cv::FONT_HERSHEY_SIMPLEX,
+                                    0.3,
+                                    cv::Scalar(255, 255, 255),
+                                    1);
+                            }
+                        };
+                    // 绘制左轮廓拐点
+                    draw_corners(
+                        left_path, left_corners, left_corner_types,
+                        cv::Scalar(255, 0, 255));
+                    // 绘制右轮廓拐点   
+                    draw_corners(
+                        right_path, right_corners, right_corner_types,
+                        cv::Scalar(255, 255, 0));
 
                     cv::putText(
                     overlay,
@@ -303,7 +500,64 @@ bool stream_gray_http(void (*on_frame)())
                             static_cast<int>(trace.center.size())),
                         cv::Point(5, 84), cv::FONT_HERSHEY_SIMPLEX, 0.35,
                         cv::Scalar(255, 255, 255), 1);
+                    const auto peak_text =
+                        [](const std::vector<BorderTurn>& turns) -> std::string
+                    {
+                        if (turns.empty())
+                            return "NA";
 
+                        float peak = turns.front().angle_deg;
+
+                        for (const auto& turn : turns)
+                        {
+                            if (std::abs(turn.angle_deg) > std::abs(peak))
+                                peak = turn.angle_deg;
+                        }
+
+                        return cv::format("%+.1f", peak);
+                    };
+
+                    const std::string angle_text =
+                        "A L:" + peak_text(left_turns) +
+                        " R:" + peak_text(right_turns);
+
+                     // 显示拐点候选数量
+                    cv::putText(
+                        overlay,
+                        angle_text,
+                        cv::Point(5, 98),
+                        cv::FONT_HERSHEY_SIMPLEX,
+                        0.35,
+                        cv::Scalar(255, 255, 255),
+                        1);
+
+                    // ↓ 在这里新增：显示拐点候选数量
+                    cv::putText(
+                        overlay,
+                        cv::format("K L:%d R:%d",
+                            static_cast<int>(left_corners.size()),
+                            static_cast<int>(right_corners.size())),
+                        cv::Point(5, 112),
+                        cv::FONT_HERSHEY_SIMPLEX,
+                        0.35,
+                        cv::Scalar(255, 255, 255),
+                        1);
+
+                    cv::putText(overlay,
+                        cv::format("OBS L:%d R:%d (I orange)",
+                            static_cast<int>(observed_border_size(left_border)),
+                            static_cast<int>(observed_border_size(right_border))),
+                        cv::Point(5, 126), cv::FONT_HERSHEY_SIMPLEX, 0.3,
+                        cv::Scalar(0, 165, 255), 1);
+                    cv::putText(overlay,
+                        cv::format("N L:%d R:%d W:445mm",
+                            static_cast<int>(left_normal_pixels.size()),
+                            static_cast<int>(right_normal_pixels.size())),
+                        cv::Point(5, 140), cv::FONT_HERSHEY_SIMPLEX, 0.3,
+                        cv::Scalar(255, 100, 0), 1);
+
+                    // 测试用
+                    // 下面继续保留原来的 if (frame_number == 0) 和测试代码
                     if (frame_number == 0)
                     {
                         // 构造一张直道：第3～8列为白色。
@@ -462,6 +716,12 @@ bool stream_gray_http(void (*on_frame)())
                                 cv::Scalar(255, 255, 0), -1);
                         }
                         cv::Mat trace_debug = start_debug.clone();
+                        draw_invalid_samples(trace_debug, left_border);
+                        draw_invalid_samples(trace_debug, right_border);
+                        draw_border(trace_debug, ground_path_to_image(
+                            left_normal, ground_to_image, binary.size()), cv::Scalar(255, 100, 0));
+                        draw_border(trace_debug, ground_path_to_image(
+                            right_normal, ground_to_image, binary.size()), cv::Scalar(255, 100, 0));
                         draw_path(trace_debug, left_path, right_path, trace);
                         if (!cv::imwrite("vision_gray.png", upright) ||
                             !cv::imwrite("vision_binary.png", binary) ||

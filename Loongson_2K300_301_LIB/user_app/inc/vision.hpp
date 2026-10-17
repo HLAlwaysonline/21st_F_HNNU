@@ -3,6 +3,7 @@
 
 #include <vector>
 #include <cstdint>
+#include <cstddef>
 #include <opencv2/core.hpp>
 
 namespace vision
@@ -32,13 +33,19 @@ namespace vision
             MetOther,    // 5：两侧相遇、相邻或碰到对方路径
             ReachedLimit // 6：到达有效区域上边界
         };
-// 独立边界跟踪的结果。
+    // 独立边界跟踪的结果。
     struct BorderTrace
         {
             std::vector<cv::Point> points;
             int invalid_samples = 0; // 移动时，侧方为无效区域的次数
             BorderStopReason stop_reason = BorderStopReason::InvalidSeed;
+            // 发生上述采样的源点下标，按行走顺序递增；不改变原始轮廓。
+            std::vector<std::size_t> invalid_side_indices;
         };
+
+    // 首次无效侧方采样之前的连续点数；后面的回绕段不再视为可靠观测。
+    // 不按转角或Y方向截断，正常回头弯可以保留。
+    std::size_t observed_border_size(const BorderTrace& border);
 
     //========查找起始线=========
     struct StartLine
@@ -64,10 +71,90 @@ namespace vision
         int min_width
         );
 
-    // 沿轮廓点序列均值滤波，再按弧长重采样；单位仍是原图像素。
+    //========只对无效侧方采样之前的连续轮廓滤波、重采样=========
     std::vector<cv::Point2f> process_border(
         const BorderTrace& border, int filter_window = 5, float spacing = 3.0f);
+        // 一个局部转角及其对应的轮廓点位置。
+        struct BorderTurn
+        {
+            std::size_t point_index = 0;
+            float angle_deg = 0.0f;
+        };
 
+        // points 必须是滤波、重采样后的轮廓，按近处到远处排列。
+        std::vector<BorderTurn> calculate_border_turns(
+            const std::vector<cv::Point2f>& points,
+            int gap = 4);
+        // 左边界筛选负转角，右边界筛选正转角。
+        // suppress_radius 的单位是重采样轮廓点，不是图像行。
+        std::vector<BorderTurn> find_corner_candidates(
+            const std::vector<BorderTurn>& turns,
+            bool left_side,
+            float threshold_deg = 80.0f,
+            int suppress_radius = 10);
+
+            enum class CornerType : std::uint8_t
+            {
+                Invalid, // X：窗口或点列异常
+                Unknown, // ?：不能确定上下类型
+                Lower,   // D：下拐点
+                Upper    // U：上拐点
+            };
+
+            // gap 必须与 calculate_border_turns() 一致。
+            // 参考方向0度表示图像向上，正值向右旋转。
+            CornerType classify_corner(
+                const std::vector<cv::Point2f>& points,
+                const BorderTurn& corner,
+                int gap = 4,
+                float forward_heading_deg = 0.0f);
+
+                // 对所有候选分类，返回结果与 corners 一一对应。
+            std::vector<CornerType> classify_corners(
+                const std::vector<cv::Point2f>& points,
+                const std::vector<BorderTurn>& corners,
+                int gap = 4,
+                float forward_heading_deg = 0.0f);
+
+
+
+    // 四点顺序：远左、远右、近右、近左。
+    // 输出为图像像素坐标到地面毫米坐标的映射。
+    cv::Mat make_ground_homography(
+        const std::vector<cv::Point2f>& image_corners,
+        float width_mm,
+        float length_mm,
+        cv::Size image_size = cv::Size(320, 240));
+
+    // 原图边界像素 → 地面毫米坐标，保留输入顺序。
+    // valid_roi使用原图坐标，底行必须位于预期的近地面侧。
+    // 遇首个无效侧方采样或投影无效点就停止，不跳过后拼接。
+    std::vector<cv::Point2f> project_border_to_ground(
+        const BorderTrace& border,
+        const cv::Mat& H,
+        const cv::Rect& valid_roi,
+        cv::Size image_size = cv::Size(320, 240));
+
+    // 地面毫米点列：先等距化再滤波/重采样；与像素process_border分开。
+    // 保留近→远顺序和终点，不以Y方向截断；至多512点，异常输入返回空。
+    std::vector<cv::Point2f> process_ground_border(
+        const std::vector<cv::Point2f>& points_mm,
+        float spacing_mm = 20.0f, int filter_window = 5);
+
+    // 已等距处理的边界沿内法线偏移半个实测路宽，再等距重采样。
+    // 局部退化处停止，少于3点返回空；不沿原切向倒走。
+    // 输出仍在棋盘地面坐标系，不是车体偏差；双侧候选须另行核验/选择。
+    std::vector<cv::Point2f> make_ground_centerline(
+        const std::vector<cv::Point2f>& border_mm,
+        float road_width_mm, bool left_side,
+        float spacing_mm = 20.0f, int tangent_gap = 2);
+
+    // 地面候选→原图，仅供可视化/后续核验；ground_to_image为H的逆矩阵。
+    // 遇到投影异常或出画面即停止，不把画外段接回可见路径。
+    std::vector<cv::Point2f> ground_path_to_image(
+        const std::vector<cv::Point2f>& points_mm,
+        const cv::Mat& ground_to_image,
+        cv::Size image_size = cv::Size(320, 240));
     // 新轮廓的同行输出视图，供当前前瞻/诊断接口使用；不再逐行搜索白段。
     struct RoadTrace
         {
