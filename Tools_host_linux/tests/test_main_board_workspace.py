@@ -134,8 +134,13 @@ class MainBoardWorkspaceTests(unittest.TestCase):
         self.assertIn("前瞻行数=71", notes.toPlainText())
         self.assertIn("CPU：80.5%", notes.toPlainText())
         self.assertIn("PWM", notes.toPlainText())
-        self.assertEqual(sample.shape[1] % 2, 0)
-        self.assertEqual(sample.shape[0] % 2, 0)
+        self.assertIn(panel.result_label.text(), notes.toPlainText())
+        self.assertIn(panel.path_label.text(), notes.toPlainText())
+        # 视频只有完整的4:3摄像头画面，扫线保持原图坐标；没有界面或额外拼图。
+        self.assertEqual(sample.shape, (960, 1280, 3))
+        self.assertEqual(tuple(sample[100, 100]), (0, 255, 255))
+        self.assertEqual(tuple(sample[400, 200]), (0, 0, 255))
+        self.assertEqual(tuple(sample[100, 640]), (0, 255, 0))
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "scan.avi")
             with patch("app.QFileDialog.getSaveFileName", return_value=(path, "")):
@@ -147,6 +152,8 @@ class MainBoardWorkspaceTests(unittest.TestCase):
             self.host.resize(1250, 850)
             count = self.host.recorded_frames
             self.wait_for(lambda: self.host.recorded_frames > count)
+            resized = self.host._recording_frame()
+            np.testing.assert_array_equal(sample[:700], resized[:700])
             self.host.toggle_recording()
             self.assertIsNone(self.host.recording)
             self.assertFalse(self.raw_stream.active)
@@ -154,12 +161,13 @@ class MainBoardWorkspaceTests(unittest.TestCase):
             ok, frame = video.read()
             video.release()
             self.assertTrue(ok)
-            self.assertGreater(frame.shape[0], 240)
+            self.assertEqual(frame.shape, (960, 1280, 3))
+            np.testing.assert_allclose(frame[100, 100], (0, 255, 255), atol=8)
             self.assertGreater(np.count_nonzero((frame[:, :, 2] > 180)
                                                & (frame[:, :, 1] < 90)), 300)
             self.assertGreater(np.count_nonzero((frame[:, :, 1] > 180)
                                                & (frame[:, :, 2] < 90)), 300)
-            # 底部中文参数文字确实写入AVI，而非只显示在预览窗口。
+            # 中文参数叠在视频底部，而非只显示在预览窗口。
             self.assertGreater(np.count_nonzero(np.min(frame[-70:], axis=2) < 120), 100)
 
     def test_local_preview_recording_and_tab_switch_stop(self):
@@ -167,6 +175,11 @@ class MainBoardWorkspaceTests(unittest.TestCase):
         self.host.url_edit.setText("http://127.0.0.1:8080/stream")
         self.host.connect_stream()
         self.wait_for(self.host._teleop_video_ready)
+        # 即使界面只勾选原图，录像仍直接使用原画面上的本机扫线结果。
+        self.host.view_checks["overlay"].setChecked(False)
+        sample = self.host._recording_frame()
+        target_y = self.host.current_result.target_row * 4
+        self.assertEqual(tuple(sample[target_y, 100]), (0, 0, 255))
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "preview.avi")
             with patch("app.QFileDialog.getSaveFileName", return_value=(path, "")):
@@ -178,7 +191,7 @@ class MainBoardWorkspaceTests(unittest.TestCase):
             ok, frame = video.read()
             video.release()
             self.assertTrue(ok)
-            self.assertGreater(frame.shape[0], 240)
+            self.assertEqual(frame.shape, (960, 1280, 3))
 
     def test_cancel_raw_operation_or_disconnect_clears_pending_request(self):
         self.host.connect_stream()

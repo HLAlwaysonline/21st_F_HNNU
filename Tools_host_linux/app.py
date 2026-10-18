@@ -575,7 +575,7 @@ class VisionHost(QMainWindow):
         if self.source_mode != "live":
             return False
         if self.workspace_tabs.currentIndex() == 0:
-            # 以正在观看的扫线图判断；后台原图仅用于截图和录像。
+            # 以正在观看的扫线图判断；后台原图仅用于原始帧截图和电脑预览。
             panel = self.board_debug_dialog
             return (panel.canvas._image is not None
                     and time.monotonic() - panel._last_image_at <= 1.0)
@@ -932,7 +932,8 @@ class VisionHost(QMainWindow):
         if not self._teleop_video_ready():
             QMessageBox.information(self, APP_TITLE, "请先连接图像源并等待实时画面。")
             return
-        default = str(Path.home() / f"vision_{time.strftime('%Y%m%d_%H%M%S')}.avi")
+        default = str(Path("/home/hl/05_AI/01_codex/03_Data")
+                      / f"vision_{time.strftime('%Y%m%d_%H%M%S')}.avi")
         path, _ = QFileDialog.getSaveFileName(self, "录制实时画面", default, "AVI 视频 (*.avi)")
         if not path:
             return
@@ -960,12 +961,16 @@ class VisionHost(QMainWindow):
     def _recording_frame(self) -> np.ndarray:
         board_mode = self.workspace_tabs.currentIndex() == 0
         view = self.board_debug_dialog if board_mode else self.main_splitter
-        snapshot = view.grab()
+        # 板端图像已在摄像头原画面上绘制扫线；本机预览复用同样的叠加结果。
+        snapshot = (self.board_debug_dialog.canvas._image if board_mode
+                    else to_pixmap(self.current_result.overlay))
+        snapshot = snapshot.scaledToWidth(MAX_PREVIEW_WIDTH, Qt.FastTransformation)
         snapshot.setDevicePixelRatio(1.0)
         notes = [f"录制时间：{time.strftime('%Y-%m-%d %H:%M:%S')} · "
                  f"遥控：{self.teleop_panel.status_label.text()} · PWM：{self.teleop_panel.power_spin.value()}"]
         if board_mode:
             panel = self.board_debug_dialog
+            notes.extend((panel.result_label.text(), panel.path_label.text()))
             titles = ("固定阈值", "大津法", "底部跳过", "最小白宽", "最大位移",
                       "前瞻行数", "十字外扩", "环岛外扩", "另一侧外扩")
             for name, values in (("板端已应用参数", panel.applied_config),
@@ -974,7 +979,7 @@ class VisionHost(QMainWindow):
                              in zip(titles, values)) if values is not None else "等待板端回传"))
             notes.append(f"{panel.cpu_bar.text()} · {panel.memory_bar.text()} · "
                          f"{panel.system_status_label.text()} · 图传显示 {panel.image_fps:.1f} 帧/秒")
-            notes.append("图像与诊断独立回传，诊断帧号见画面下方，不保证逐帧同步。")
+            notes.append("图像与诊断独立回传，诊断帧号见以上数据，不保证逐帧同步。")
         else:
             notes.append(f"本机视觉参数：{asdict(self._params())}")
             notes.append(self.info_label.text())
@@ -982,16 +987,16 @@ class VisionHost(QMainWindow):
         document.setDefaultFont(view.font())
         document.setPlainText("\n".join(notes))
         document.setTextWidth(snapshot.width())
-        image = QImage(snapshot.width(), snapshot.height() + math.ceil(document.size().height()),
-                       QImage.Format_RGB888)
-        image.fill(Qt.white)
+        image = snapshot.toImage().convertToFormat(QImage.Format_RGB888)
         painter = QPainter(image)
-        painter.drawPixmap(0, 0, snapshot)
-        painter.translate(0, snapshot.height())
+        text_height = math.ceil(document.size().height())
+        text_top = max(0, image.height() - text_height)
+        painter.setOpacity(0.8)
+        painter.fillRect(0, text_top, image.width(), text_height, Qt.white)
+        painter.setOpacity(1.0)
+        painter.translate(0, text_top)
         document.drawContents(painter)
         painter.end()
-        if image.width() > 1280:
-            image = image.scaledToWidth(1280, Qt.SmoothTransformation)
         pixels = np.ndarray((image.height(), image.width(), 3), np.uint8,
                             buffer=image.bits(), strides=(image.bytesPerLine(), 3, 1))
         frame = cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
