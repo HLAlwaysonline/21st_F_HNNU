@@ -115,7 +115,6 @@ RingStatus RingTracker::update(const RingObservation& o,
 
     RingPhase next = status_.phase;
     RingSide side = status_.side;
-    RingFaultReason next_fault = status_.fault_reason;
     const bool both_empty = o.left.corners == 0 && o.right.corners == 0 &&
         o.left.invalid_samples == 0 && o.right.invalid_samples == 0;
     // ponytail: 当前为图像转角诊断门限，并非参考IPM采样数值的等价移植。
@@ -149,10 +148,13 @@ RingStatus RingTracker::update(const RingObservation& o,
         if (inner.corners > 0 && inner.first_corner == CornerType::Upper &&
             outer.corners == 0 && outer.invalid_samples == 0)
             next = RingPhase::Entering;
-        else if (outer.corners > 0)
+        // 11/12还未入环：双侧角、外侧上角等矛盾证据先等待，不锁成已入环故障。
+        // 参考11->2/12->1；本工程额外要求旧内侧完整平直，连续确认后才改判候选。
+        else if (outer.corners > 0 && outer.first_corner == CornerType::Lower &&
+                 inner.corners == 0 && inner.invalid_samples == 0 && inner.turn_sum_deg < 100)
         {
-            next = RingPhase::Fault; // 不在已识别后静默换左右
-            next_fault = RingFaultReason::CornerConflict;
+            next = RingPhase::Approach;
+            side = status_.side == RingSide::Left ? RingSide::Right : RingSide::Left;
         }
         else if (ordinary(o)) next = RingPhase::Normal; // 支路候选消失且普通道路持续恢复
         break;
@@ -197,7 +199,7 @@ RingStatus RingTracker::update(const RingObservation& o,
     {
         status_.phase = next;
         status_.side = next == RingPhase::Normal ? RingSide::None : side;
-        status_.fault_reason = next == RingPhase::Fault ? next_fault : RingFaultReason::None;
+        status_.fault_reason = RingFaultReason::None; // 成功转移均为非故障阶段；超时FAULT在入口处理
         stage_since_ = now;
         pending_frames_ = 0;
     }

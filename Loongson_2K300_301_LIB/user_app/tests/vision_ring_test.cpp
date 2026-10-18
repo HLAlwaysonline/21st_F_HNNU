@@ -3,7 +3,6 @@
 #include <cassert>
 #include <iostream>
 #include <limits>
-#include <string>
 
 namespace
 {
@@ -136,13 +135,49 @@ int main()
     assert(candidate_gap.step(lower, 3).phase == RingPhase::Approach);
     assert(candidate_gap.step(road(), 1, 501).phase == RingPhase::Normal);
     assert(candidate_gap.status.side == RingSide::None);
-    Run contradictory;
-    assert(contradictory.step(lower, 3).phase == RingPhase::Approach);
-    assert(contradictory.step(road(), 3).phase == RingPhase::EntryGap);
-    assert(contradictory.step(corner(true, CornerType::Lower), 3).phase == RingPhase::Fault);
-    assert(contradictory.status.side == RingSide::Right); // 矛盾证据仍拒绝，不静默换侧
-    assert(contradictory.status.fault_reason == RingFaultReason::CornerConflict);
-    assert(std::string(ring_fault_reason_name(contradictory.status.fault_reason)) == "CORNER_CONFLICT");
+    // 录像中的双侧拐点不是已确认入环；不能仅凭外侧有角便长时间锁FAULT。
+    for (const bool left : {true, false})
+    {
+        Run candidate;
+        const auto old_side = left ? RingSide::Left : RingSide::Right;
+        assert(candidate.step(corner(left, CornerType::Lower, 8), 3).phase == RingPhase::Approach);
+        assert(candidate.step(road(), 3).phase == RingPhase::EntryGap);
+        auto conflict = corner(left, CornerType::Lower, 84);
+        // 明确构造另一侧上角，左右镜像都需等待。
+        auto& outer = left ? conflict.right : conflict.left;
+        outer.corners = 1; outer.first_corner = CornerType::Upper; outer.turn_sum_deg = 135;
+        assert(candidate.step(conflict, 12).phase == RingPhase::EntryGap);
+        assert(candidate.status.side == old_side && candidate.status.fault_reason == RingFaultReason::None);
+        for (const auto type : {CornerType::Upper, CornerType::Unknown})
+            assert(candidate.step(corner(!left, type), 5).phase == RingPhase::EntryGap);
+        auto opposite = corner(!left, CornerType::Lower, 8);
+        auto& inner = left ? opposite.left : opposite.right;
+        inner.invalid_samples = 1;
+        assert(candidate.step(opposite, 5).phase == RingPhase::EntryGap);
+        inner.invalid_samples = 0; inner.turn_sum_deg = 100;
+        assert(candidate.step(opposite, 5).phase == RingPhase::EntryGap);
+        inner.turn_sum_deg = 0;
+        assert(candidate.step(opposite).phase == RingPhase::EntryGap); // 单帧不改判
+        assert(candidate.step(conflict).phase == RingPhase::EntryGap); // 矛盾帧打断确认
+        assert(candidate.step(opposite, 2).phase == RingPhase::EntryGap);
+        for (int i = 0; i < 10; ++i)
+            assert(!candidate.tracker.update(opposite, candidate.frame, candidate.time).observation_valid);
+        assert(candidate.step(opposite, 2).phase == RingPhase::EntryGap); // 重复帧不能补确认
+        assert(candidate.step(opposite).phase == RingPhase::Approach);
+        assert(candidate.status.side == (left ? RingSide::Right : RingSide::Left));
+        assert(candidate.status.fault_reason == RingFaultReason::None);
+        // 改的是未入环候选，不允许跳过上角直接进入21/22。
+        assert(candidate.step(road(), 3).phase == RingPhase::EntryGap);
+        assert(candidate.step(corner(!left, CornerType::Upper), 3).phase == RingPhase::Entering);
+        assert(candidate.step(corner(left, CornerType::Lower, 8), 5).phase == RingPhase::Entering);
+        assert(candidate.status.side == (left ? RingSide::Right : RingSide::Left)); // 真入环不改侧
+
+        Run waiting;
+        assert(waiting.step(corner(left, CornerType::Lower, 8), 3).phase == RingPhase::Approach);
+        assert(waiting.step(road(), 3).phase == RingPhase::EntryGap);
+        assert(waiting.step(conflict, 61, 250).phase == RingPhase::Normal); // 长期无法确认则撤销
+        assert(waiting.status.side == RingSide::None);
+    }
 
     // 录像中的已知内侧缺口与外侧失效不同：有I证据且外侧清楚，进入11/12等待。
     for (const bool left : {true, false})

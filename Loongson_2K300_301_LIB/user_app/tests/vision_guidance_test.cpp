@@ -140,6 +140,23 @@ int main()
     assert(!s.select().result.valid); // 真正FAULT的选线拒绝没有删掉
     s.ring = {RingPhase::Normal, RingSide::None, true};
 
+    // 未入环候选等待/改判不等于路线已确认，不能绕过十字缺角与白路检查。
+    for (const auto phase : {RingPhase::EntryGap, RingPhase::Approach})
+        for (const auto side : {RingSide::Left, RingSide::Right})
+        {
+            s.ring = {phase, side, true};
+            s.cross.candidate = true; s.cross.entry_y = 140;
+            s.cross.reason = CrossReason::NoUpper;
+            p = s.select();
+            assert(!p.result.valid && std::string(p.reason) == "CROSS_WAIT");
+            s.cross = {};
+            normal(s.select(), PathSource::LeftNormal);
+            s.binary.row(150).setTo(0);
+            assert(!s.select().result.valid);
+            s.binary.colRange(80, 181).setTo(255);
+        }
+    s.ring = {RingPhase::Normal, RingSide::None, true};
+
     // 可信段不包含首次I及尾段，原始轮廓和元数据不改。
     Border b{80}; b.raw.invalid_samples = 1; b.raw.invalid_side_indices = {70};
     auto segment = guidance_border_segment(b.view());
