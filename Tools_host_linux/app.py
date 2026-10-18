@@ -13,7 +13,10 @@ from urllib.parse import urlparse
 import cv2
 import numpy as np
 from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QImage, QMouseEvent, QPixmap, QPainter, QTextDocument
+from PySide6.QtGui import (
+    QAbstractTextDocumentLayout, QIcon, QImage, QMouseEvent, QPalette,
+    QPixmap, QPainter, QTextDocument,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -991,11 +994,11 @@ class VisionHost(QMainWindow):
         painter = QPainter(image)
         text_height = math.ceil(document.size().height())
         text_top = max(0, image.height() - text_height)
-        painter.setOpacity(0.8)
-        painter.fillRect(0, text_top, image.width(), text_height, Qt.white)
-        painter.setOpacity(1.0)
+        painter.fillRect(0, text_top, image.width(), text_height, Qt.black)
         painter.translate(0, text_top)
-        document.drawContents(painter)
+        context = QAbstractTextDocumentLayout.PaintContext()
+        context.palette.setColor(QPalette.Text, Qt.white)
+        document.documentLayout().draw(painter, context)
         painter.end()
         pixels = np.ndarray((image.height(), image.width(), 3), np.uint8,
                             buffer=image.bits(), strides=(image.bytesPerLine(), 3, 1))

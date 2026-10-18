@@ -167,8 +167,11 @@ class MainBoardWorkspaceTests(unittest.TestCase):
                                                & (frame[:, :, 1] < 90)), 300)
             self.assertGreater(np.count_nonzero((frame[:, :, 1] > 180)
                                                & (frame[:, :, 2] < 90)), 300)
-            # 中文参数叠在视频底部，而非只显示在预览窗口。
-            self.assertGreater(np.count_nonzero(np.min(frame[-70:], axis=2) < 120), 100)
+            # 编码后的参数区仍是纯黑背景、白色文字，不透出摄像头底图。
+            footer = frame[-100:]
+            self.assertGreater(np.mean(np.max(footer, axis=2) < 40), 0.7)
+            self.assertGreater(np.count_nonzero(np.min(footer, axis=2) > 200), 100)
+            self.assertLess(np.max(footer[:, -10:]), 10)
 
     def test_local_preview_recording_and_tab_switch_stop(self):
         self.host.workspace_tabs.setCurrentIndex(1)
