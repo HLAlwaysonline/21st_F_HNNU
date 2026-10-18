@@ -12,6 +12,10 @@ enum class RingPhase : std::uint8_t
     Inside = 31, Exiting = 41, Recovering = 61, Fault = 255
 };
 enum class RingSide : std::uint8_t { None, Left, Right };
+enum class RingFaultReason : std::uint8_t
+{
+    None, FrameGap, ObservationLost, StageTimeout, CornerConflict
+};
 
 struct RingBoundaryEvidence
 {
@@ -30,14 +34,17 @@ struct RingStatus
 {
     RingPhase phase = RingPhase::Normal;
     RingSide side = RingSide::None;
-    bool observation_valid = false;
+    bool observation_valid = false; // 当前阶段证据足够；入口缺口不表示双边都完整
+    RingFaultReason fault_reason = RingFaultReason::None;
 };
 
 int ring_reference_code(const RingStatus& status);
 const char* ring_phase_name(RingPhase phase);
+const char* ring_fault_reason_name(RingFaultReason reason);
 
 // 状态机本身不修改轮廓/中线/动力；guidance模块读取阶段进行选线。
 // 每个新采集帧调用一次；frame和timestamp_ms都必须严格递增。
+// 1/11阶段超时撤销候选；21以后观测丢失/超时仍进入FAULT。
 class RingTracker
 {
 public:

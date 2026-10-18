@@ -418,6 +418,7 @@ bool stream_gray_http(void (*on_frame)())
                               << " code=" << ring_code
                               << " side=" << static_cast<int>(ring_status.side)
                               << " phase=" << ring_phase_name(ring_status.phase)
+                              << " fault=" << ring_fault_reason_name(ring_status.fault_reason)
                               << " observed=" << ring_status.observation_valid
                               << " turn_sum=" << ring_observation.left.turn_sum_deg
                               << ',' << ring_observation.right.turn_sum_deg << '\n';
@@ -651,11 +652,13 @@ bool stream_gray_http(void (*on_frame)())
                         cv::Scalar(255, 100, 0), 1);
 
                     cv::putText(overlay,
-                        cv::format("RING %s%d %s %s",
+                        cv::format("RING %s%d %s %s %s",
                             ring_status.side == RingSide::Left ? "L" :
                             ring_status.side == RingSide::Right ? "R" : "-", ring_code,
                             ring_phase_name(ring_status.phase),
-                            ring_status.observation_valid ? "OBS" : "WAIT"),
+                            ring_status.observation_valid ? "OBS" : "WAIT",
+                            ring_status.phase == RingPhase::Fault ?
+                                ring_fault_reason_name(ring_status.fault_reason) : ""),
                         cv::Point(5, 154), cv::FONT_HERSHEY_SIMPLEX, 0.3,
                         cv::Scalar(0, 200, 255), 1);
 

@@ -114,6 +114,32 @@ int main()
     s.ring = {RingPhase::Fault, RingSide::Left, true}; assert(!s.select().result.valid);
     s.ring = {RingPhase::Normal, RingSide::None, true};
 
+    // 候选超时撤销后，仍须靠本帧几何检查恢复；不借此取消真正入环后的FAULT。
+    RingTracker tracker;
+    std::uint64_t frame = 0, now = 1000;
+    const auto feed = [&](const RingObservation& observation, int count)
+    {
+        for (int i = 0; i < count; ++i)
+            s.ring = tracker.update(observation, ++frame, now += 50);
+    };
+    RingObservation observation;
+    observation.start_valid = true;
+    observation.left.samples = observation.right.samples = 80;
+    feed(observation, 25);
+    observation.right.corners = 1; observation.right.first_corner = CornerType::Lower;
+    observation.right.invalid_samples = 8; observation.right.turn_sum_deg = 110;
+    feed(observation, 3); assert(s.ring.phase == RingPhase::Approach);
+    observation.right = {}; // 没有I证据，不能作为已知内侧缺口维持候选
+    s.observed = {}; s.right = Border{};
+    feed(observation, 12);
+    assert(s.ring.phase == RingPhase::Normal && !s.ring.observation_valid);
+    normal(s.select(), PathSource::LeftNormal);
+    s.binary.row(150).setTo(0); assert(!s.select().result.valid);
+    s.binary.colRange(80, 181).setTo(255);
+    s.ring = {RingPhase::Fault, RingSide::Right, false};
+    assert(!s.select().result.valid); // 真正FAULT的选线拒绝没有删掉
+    s.ring = {RingPhase::Normal, RingSide::None, true};
+
     // 可信段不包含首次I及尾段，原始轮廓和元数据不改。
     Border b{80}; b.raw.invalid_samples = 1; b.raw.invalid_side_indices = {70};
     auto segment = guidance_border_segment(b.view());

@@ -6,14 +6,18 @@ namespace vision
 {
 namespace
 {
-bool usable(const RingBoundaryEvidence& b)
+bool consistent(const RingBoundaryEvidence& b)
 {
-    return b.samples >= 25 && b.samples <= 2401 &&
+    return b.samples <= 2401 &&
         b.invalid_samples >= 0 && b.invalid_samples <= 1200 &&
         b.corners <= b.samples && std::isfinite(b.turn_sum_deg) &&
         b.turn_sum_deg >= 0 && b.turn_sum_deg <= 180.0f * b.samples &&
         (b.corners == 0 || b.first_corner == CornerType::Lower ||
          b.first_corner == CornerType::Upper || b.first_corner == CornerType::Unknown);
+}
+bool usable(const RingBoundaryEvidence& b)
+{
+    return b.samples >= 25 && consistent(b);
 }
 bool ordinary(const RingObservation& o)
 {
@@ -43,6 +47,18 @@ const char* ring_phase_name(RingPhase phase)
     default: return "FAULT";
     }
 }
+const char* ring_fault_reason_name(RingFaultReason reason)
+{
+    switch (reason)
+    {
+    case RingFaultReason::None: return "NONE";
+    case RingFaultReason::FrameGap: return "FRAME_GAP";
+    case RingFaultReason::ObservationLost: return "OBS_LOST";
+    case RingFaultReason::StageTimeout: return "STAGE_TIMEOUT";
+    case RingFaultReason::CornerConflict: return "CORNER_CONFLICT";
+    }
+    return "UNKNOWN";
+}
 
 RingStatus RingTracker::update(const RingObservation& o,
                               std::uint64_t frame, std::uint64_t now)
@@ -66,11 +82,29 @@ RingStatus RingTracker::update(const RingObservation& o,
                         status_.phase != RingPhase::Fault;
     if (active && (gap || now - last_good_time_ > 500 || now - stage_since_ > 15000))
     {
-        status_.phase = RingPhase::Fault;
+        // 1/11尚未确认入环，候选失效只撤销候选，不能锁成“已入环故障”。
+        // 21以后才拥有环岛路线；此时仍须FAULT，不能用普通单边路径盲穿。
+        const bool unconfirmed = status_.phase == RingPhase::Approach ||
+                                 status_.phase == RingPhase::EntryGap;
+        status_.phase = unconfirmed ? RingPhase::Normal : RingPhase::Fault;
+        if (unconfirmed) status_.side = RingSide::None;
+        status_.fault_reason = unconfirmed ? RingFaultReason::None :
+            gap ? RingFaultReason::FrameGap :
+            now - last_good_time_ > 500 ? RingFaultReason::ObservationLost : RingFaultReason::StageTimeout;
         stage_since_ = now;
         pending_frames_ = 0;
     }
-    if (!o.start_valid || !usable(o.left) || !usable(o.right))
+    const auto& inner = status_.side == RingSide::Right ? o.right : o.left;
+    const auto& outer = status_.side == RingSide::Right ? o.left : o.right;
+    // 仅已确认候选的内侧缺口：原始I证据、短可靠前缀、外侧完整且平直。
+    // 不能把任意少点/无角当作缺口；也不把它当作入环上角或普通双边观测。
+    const bool inner_gap = (status_.phase == RingPhase::Approach ||
+                           status_.phase == RingPhase::EntryGap) &&
+        status_.side != RingSide::None && consistent(inner) &&
+        inner.samples < 25 && inner.corners == 0 && inner.invalid_samples > 5 &&
+        usable(outer) && outer.corners == 0 && outer.invalid_samples == 0 &&
+        outer.turn_sum_deg < 100;
+    if (!o.start_valid || ((!usable(o.left) || !usable(o.right)) && !inner_gap))
     {
         pending_frames_ = 0;
         return status_;
@@ -81,10 +115,9 @@ RingStatus RingTracker::update(const RingObservation& o,
 
     RingPhase next = status_.phase;
     RingSide side = status_.side;
+    RingFaultReason next_fault = status_.fault_reason;
     const bool both_empty = o.left.corners == 0 && o.right.corners == 0 &&
         o.left.invalid_samples == 0 && o.right.invalid_samples == 0;
-    const auto& inner = side == RingSide::Right ? o.right : o.left;
-    const auto& outer = side == RingSide::Right ? o.left : o.right;
     // ponytail: 当前为图像转角诊断门限，并非参考IPM采样数值的等价移植。
     // 动力接入前须用带状态的实车录像校验，不凭该状态宣称路径可用。
     switch (status_.phase)
@@ -109,14 +142,18 @@ RingStatus RingTracker::update(const RingObservation& o,
         }
         break;
     case RingPhase::Approach:
-        if (both_empty) next = RingPhase::EntryGap;
+        if (both_empty || inner_gap) next = RingPhase::EntryGap;
         else if (outer.corners > 0) next = RingPhase::Normal;
         break;
     case RingPhase::EntryGap:
         if (inner.corners > 0 && inner.first_corner == CornerType::Upper &&
             outer.corners == 0 && outer.invalid_samples == 0)
             next = RingPhase::Entering;
-        else if (outer.corners > 0) next = RingPhase::Fault; // 不在已识别后静默换左右
+        else if (outer.corners > 0)
+        {
+            next = RingPhase::Fault; // 不在已识别后静默换左右
+            next_fault = RingFaultReason::CornerConflict;
+        }
         else if (ordinary(o)) next = RingPhase::Normal; // 支路候选消失且普通道路持续恢复
         break;
     case RingPhase::Entering:
@@ -160,6 +197,7 @@ RingStatus RingTracker::update(const RingObservation& o,
     {
         status_.phase = next;
         status_.side = next == RingPhase::Normal ? RingSide::None : side;
+        status_.fault_reason = next == RingPhase::Fault ? next_fault : RingFaultReason::None;
         stage_since_ = now;
         pending_frames_ = 0;
     }

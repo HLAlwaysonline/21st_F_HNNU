@@ -3,6 +3,7 @@
 #include <cassert>
 #include <iostream>
 #include <limits>
+#include <string>
 
 namespace
 {
@@ -92,18 +93,103 @@ int main()
     assert(!run.step(missing).observation_valid);
     assert(run.status.phase == RingPhase::Entering);
     assert(run.step(missing, 12).phase == RingPhase::Fault);
+    assert(run.status.fault_reason == RingFaultReason::ObservationLost);
     // 恢复需连续普通道路500ms；仅有“没有拐点”但观测无效不能恢复。
     assert(run.step(missing, 12).phase == RingPhase::Fault);
     assert(run.step(road(), 6).phase == RingPhase::Fault);
     assert(run.step(road(), 5).phase == RingPhase::Normal);
+    assert(run.status.fault_reason == RingFaultReason::None);
 
     Run paused;
     assert(paused.step(upper, 3).phase == RingPhase::Entering);
     assert(paused.step(road(), 1, 501).phase == RingPhase::Fault);
+    assert(paused.status.fault_reason == RingFaultReason::FrameGap);
+    Run active_timeout;
+    assert(active_timeout.step(upper, 3).phase == RingPhase::Entering);
+    assert(active_timeout.step(upper, 61, 250).phase == RingPhase::Fault);
+    assert(active_timeout.status.fault_reason == RingFaultReason::StageTimeout);
     Run stalled;
     const auto lower = corner(false, CornerType::Lower, 8);
     assert(stalled.step(lower, 3).phase == RingPhase::Approach);
-    assert(stalled.step(lower, 61, 250).phase == RingPhase::Fault);
+    assert(stalled.step(lower, 61, 250).phase == RingPhase::Normal);
+    assert(stalled.status.side == RingSide::None); // 超时不代表已经绕环
+
+    // 候选的外侧也无法观测：500ms之前保留候选，之后撤销并冷却。
+    for (const bool left : {true, false})
+        for (const bool entry_gap : {false, true})
+        {
+            Run candidate;
+            assert(candidate.step(corner(left, CornerType::Lower, 8), 3).phase == RingPhase::Approach);
+            if (entry_gap) assert(candidate.step(road(), 3).phase == RingPhase::EntryGap);
+            auto clipped_side = road();
+            auto& lost = left ? clipped_side.right : clipped_side.left;
+            lost.samples = 0; lost.invalid_samples = 83;
+            const auto expected = entry_gap ? RingPhase::EntryGap : RingPhase::Approach;
+            assert(candidate.step(clipped_side, 10).phase == expected); // 恰好500ms还不超时
+            const auto cancelled = candidate.step(clipped_side);
+            assert(cancelled.phase == RingPhase::Normal && cancelled.side == RingSide::None);
+            assert(!cancelled.observation_valid); // 不把撤销冒充“已看清道路”
+            assert(candidate.step(corner(left, CornerType::Upper), 6).phase == RingPhase::Normal);
+            assert(candidate.step(corner(left, CornerType::Upper), 20).phase == RingPhase::Entering);
+        }
+    Run candidate_gap;
+    assert(candidate_gap.step(lower, 3).phase == RingPhase::Approach);
+    assert(candidate_gap.step(road(), 1, 501).phase == RingPhase::Normal);
+    assert(candidate_gap.status.side == RingSide::None);
+    Run contradictory;
+    assert(contradictory.step(lower, 3).phase == RingPhase::Approach);
+    assert(contradictory.step(road(), 3).phase == RingPhase::EntryGap);
+    assert(contradictory.step(corner(true, CornerType::Lower), 3).phase == RingPhase::Fault);
+    assert(contradictory.status.side == RingSide::Right); // 矛盾证据仍拒绝，不静默换侧
+    assert(contradictory.status.fault_reason == RingFaultReason::CornerConflict);
+    assert(std::string(ring_fault_reason_name(contradictory.status.fault_reason)) == "CORNER_CONFLICT");
+
+    // 录像中的已知内侧缺口与外侧失效不同：有I证据且外侧清楚，进入11/12等待。
+    for (const bool left : {true, false})
+    {
+        Run candidate;
+        auto gap_observation = road();
+        auto& inner = left ? gap_observation.left : gap_observation.right;
+        inner.samples = 0; inner.invalid_samples = 83;
+        assert(!candidate.step(gap_observation, 12).observation_valid);
+        assert(candidate.status.phase == RingPhase::Normal); // 无前置候选不能凭丢线入环
+        assert(candidate.step(corner(left, CornerType::Lower, 8), 3).phase == RingPhase::Approach);
+        assert(candidate.step(gap_observation, 3).phase == RingPhase::EntryGap);
+        assert(candidate.status.observation_valid);
+        assert(candidate.step(gap_observation, 30).phase == RingPhase::EntryGap); // 不误判FAULT或21
+        assert(candidate.step(corner(left, CornerType::Upper), 3).phase == RingPhase::Entering);
+        assert(candidate.status.side == (left ? RingSide::Left : RingSide::Right));
+        assert(candidate.step(gap_observation, 12).phase == RingPhase::Fault); // 真入环仍保守
+    }
+    for (int invalid_kind = 0; invalid_kind < 4; ++invalid_kind)
+    {
+        Run candidate;
+        assert(candidate.step(lower, 3).phase == RingPhase::Approach);
+        auto gap_observation = road();
+        gap_observation.right.samples = 0; gap_observation.right.invalid_samples = 83;
+        if (invalid_kind == 0) gap_observation.right.invalid_samples = 0; // 没有I证据
+        if (invalid_kind == 1) gap_observation.left.corners = 1; // 外侧有分支角
+        if (invalid_kind == 2) gap_observation.left.invalid_samples = 1; // 外侧也碰边
+        if (invalid_kind == 3) gap_observation.right.turn_sum_deg = std::numeric_limits<float>::quiet_NaN();
+        assert(!candidate.step(gap_observation).observation_valid);
+    }
+
+    // 已确认环岛的各个阶段仍严格失效：不能借撤销候选把FAULT去掉。
+    for (const bool left : {true, false})
+        for (const auto phase : {RingPhase::Entering, RingPhase::Inside,
+                                RingPhase::Exiting, RingPhase::Recovering})
+        {
+            Run active;
+            assert(active.step(corner(left, CornerType::Upper), 3).phase == RingPhase::Entering);
+            if (phase != RingPhase::Entering)
+                assert(active.step(road(), 6).phase == RingPhase::Inside);
+            if (phase == RingPhase::Exiting || phase == RingPhase::Recovering)
+                assert(active.step(corner(!left, CornerType::Lower), 3).phase == RingPhase::Exiting);
+            if (phase == RingPhase::Recovering)
+                assert(active.step(corner(left, CornerType::Upper), 3).phase == RingPhase::Recovering);
+            assert(active.step(missing, 12).phase == RingPhase::Fault);
+            assert(active.status.side == (left ? RingSide::Left : RingSide::Right));
+        }
 
     Run side_branch;
     assert(side_branch.step(lower, 3).phase == RingPhase::Approach);
