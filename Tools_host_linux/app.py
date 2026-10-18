@@ -932,7 +932,7 @@ class VisionHost(QMainWindow):
         if not self._teleop_video_ready():
             QMessageBox.information(self, APP_TITLE, "请先连接图像源并等待实时画面。")
             return
-        default = str(Path("/home/hl/05_AI/01_codex/03_Data")
+        default = str(Path("/home/hl/图片/智能车/视频录像")
                       / f"vision_{time.strftime('%Y%m%d_%H%M%S')}.avi")
         path, _ = QFileDialog.getSaveFileName(self, "录制实时画面", default, "AVI 视频 (*.avi)")
         if not path:
