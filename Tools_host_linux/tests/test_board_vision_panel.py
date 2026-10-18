@@ -106,6 +106,12 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.assertIn("观察距离必须小于", self.dialog.status_label.text())
         self.assertFalse(any(line.startswith("SET ") for line in self.board.commands))
 
+    def test_single_border_path_does_not_claim_measured_width(self):
+        self.dialog._handle_line("PATH 1 43 123457 1 124 322 2 0 60")
+        self.assertIn("偏差 +1.0 px", self.dialog.path_label.text())
+        self.assertIn("赛道宽度未测（单边推断）", self.dialog.path_label.text())
+        self.assertNotIn("宽度 0px", self.dialog.path_label.text())
+
     def test_image_refresh_is_independent_of_diagnostic_requests(self):
         self.dialog.connect_board()
         self.wait_for(lambda: self.dialog.apply_button.isEnabled())

@@ -404,10 +404,11 @@ class BoardVisionDialog(QDialog):
             if version != 1:
                 return
             if valid:
+                width_text = f"赛道宽度 {width}px" if width > 0 else "赛道宽度未测（单边推断）"
                 self.path_label.setText(
                     f"板端路径第 {frame} 帧 · 前瞻行 y={target} · "
                     f"中线 x={center2 / 2:.1f} · 偏差 {deviation2 / 2:+.1f} px · "
-                    f"赛道宽度 {width}px · 有效行 {rows} · 单调时间 {timestamp} ms")
+                    f"{width_text} · 有效行 {rows} · 单调时间 {timestamp} ms")
             else:
                 self.path_label.setText(
                     f"板端路径第 {frame} 帧无效：前瞻行 y={target} 未找到完整赛道；"

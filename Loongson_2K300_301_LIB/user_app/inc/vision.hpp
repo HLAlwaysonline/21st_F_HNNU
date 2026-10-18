@@ -216,7 +216,7 @@ namespace vision
             int candidate = 4;
         };
 
-    enum class PathSource : std::uint8_t { None, ObservedPair, CrossStraight };
+    enum class PathSource : std::uint8_t { None, ObservedPair, CrossStraight, LeftNormal, RightNormal };
     // 供后续控制模块读取的单帧路径结果。无效时不使用偏差值。
     struct VisionResult
         {
@@ -229,7 +229,7 @@ namespace vision
             int target_y = -1;//前瞻行数
             int center_x2 = -1;// 中线 x 的两倍，保留半像素
             int deviation_x2 = 0;// 相对图像中心的偏差两倍；正值向右
-            int road_width = 0;// 道路宽度
+            int road_width = 0;// 实测像素路宽；单边法线推断时为0（未测得）
             int valid_rows = 0; // 有效行数
             PathSource source = PathSource::None; // 内部来源标记；不改PATH 1线协议
         };

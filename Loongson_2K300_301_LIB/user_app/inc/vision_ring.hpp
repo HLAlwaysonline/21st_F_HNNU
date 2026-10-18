@@ -36,7 +36,7 @@ struct RingStatus
 int ring_reference_code(const RingStatus& status);
 const char* ring_phase_name(RingPhase phase);
 
-// 诊断状态机：不修改轮廓、中线、VisionResult或动力。
+// 状态机本身不修改轮廓/中线/动力；guidance模块读取阶段进行选线。
 // 每个新采集帧调用一次；frame和timestamp_ms都必须严格递增。
 class RingTracker
 {
