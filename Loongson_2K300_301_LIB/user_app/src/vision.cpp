@@ -430,12 +430,11 @@ bool stream_gray_http(void (*on_frame)())
                 ElementDiagnostic diagnostic = diagnose_elements(trace, start, config);
                 diagnostic.frame = frame_number + 1;
                 diagnostic.threshold_used = static_cast<int>(std::lround(used_threshold));
-                const bool ring_active = ring_status.phase != RingPhase::Normal &&
-                    ring_status.phase != RingPhase::Approach && ring_status.phase != RingPhase::EntryGap;
-                const CrossStraightPath cross = ring_active ? CrossStraightPath{} : recover_cross_straight(
+                const CrossStraightPath cross = recover_cross_straight(
                     binary, start, trace,
                     cross_entry_corner(left_path, left_corners, left_corner_types),
-                    cross_entry_corner(right_path, right_corners, right_corner_types), config, kBorderTopY);
+                    cross_entry_corner(right_path, right_corners, right_corner_types),
+                    config, ring_status.phase, kBorderTopY);
                 const VisionResult path = select_cross_result(
                     cross, trace, start, config, binary.cols,
                     diagnostic.frame, timestamp_ms);
@@ -445,6 +444,7 @@ bool stream_gray_http(void (*on_frame)())
                     last_cross_log_ms = timestamp_ms;
                     std::cout << "[cross] frame=" << diagnostic.frame
                               << " reason=" << cross_reason_name(cross.reason)
+                              << " ring=" << ring_phase_name(ring_status.phase)
                               << " candidate=" << cross.candidate << " entry_y=" << cross.entry_y
                               << " exit_y=" << cross.exit_y
                               << " selected=" << (path.source == PathSource::CrossStraight) << '\n';

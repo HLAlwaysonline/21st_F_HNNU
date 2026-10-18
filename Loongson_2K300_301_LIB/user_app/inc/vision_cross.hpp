@@ -1,13 +1,13 @@
 #ifndef USER_APP_VISION_CROSS_HPP
 #define USER_APP_VISION_CROSS_HPP
 
-#include "vision.hpp"
+#include "vision_ring.hpp"
 
 namespace vision
 {
 enum class CrossReason : std::uint8_t
 {
-    NoCorners, BadInput, NoApproach, NoWidening, NoExit, Blocked, Ready
+    NoCorners, BadInput, NoApproach, NoWidening, NoExit, Blocked, Ready, RingActive
 };
 struct CrossStraightPath
 {
@@ -25,10 +25,11 @@ cv::Point2f cross_entry_corner(
 
 // 不缓存旧帧：入口方向、双侧展开、连续出口及白色通道均须本帧满足。
 // 目前只覆盖两侧入口下拐点仍可观测的十字，不盲补完全无入口的帧。
+// 已进入环岛时跳过十字；诊断FAULT不是环岛路径证据，仍须核验本帧十字。
 CrossStraightPath recover_cross_straight(
     const cv::Mat& binary, const StartLine& start, const RoadTrace& observed,
     cv::Point2f left_corner, cv::Point2f right_corner,
-    const DebugConfig& config, int top_y = 60);
+    const DebugConfig& config, RingPhase ring_phase, int top_y = 60);
 
 // 目标行尚在入口之前沿用普通输出；进入路口而出口未确认时输出无效。
 VisionResult select_cross_result(

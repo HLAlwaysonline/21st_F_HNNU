@@ -102,3 +102,44 @@ chose_line和法线中线实际调用；find_road.cpp::patch_line按上下拐点
 分析与增量补丁、CSV、运行脚本、原图灰度缓存、临时本机OpenCV依赖及图片均在：
 `/home/hl/05_AI/01_codex/03_Data/vision-cross-20261017-jKqEVq/`。
 该目录保存before-user_app快照，供本轮前后回归；没有将构建或录像塞进Git提交。
+
+## 2026-10-18：修复FAULT错误屏蔽十字检测
+
+用户截图同时显示RING DIAG L255 FAULT与CROSS NO_PAIR，两侧下拐点可见。
+源码确认主循环使用“不是Normal/Approach/EntryGap”推断环岛占用，把诊断
+Fault也算入，直接跳过recover_cross_straight。默认结果又将跳过误报为NO_PAIR。
+Fault只在连续普通道路上解除，因此停在双角路口时可能一直挡住十字检测。
+这能证明检测被跳过，不能仅凭截图证明该帧一定满足后续出口条件。
+
+将阶段判断收进唯一恢复入口，要求调用方显式传入RingPhase：
+Entering/Inside/Exiting/Recovering返回RING_ACTIVE，Normal/Approach/EntryGap/
+Fault仍须经过本帧全部入口、展开、出口和白色采样检查；未知枚举返回BAD_INPUT。
+不清除环岛Fault、不改其恢复门限、不强制READY，不修改原始轮廓或动力。
+同一条[cross]日志附带ring阶段，避免把独立刷新记录误配成同一帧。
+
+验证：修改前后各7项C++测试通过ASan/UBSan；新增所有阶段矩阵、未知枚举、
+Fault下无出口/有黑块仍无效。主程序和7项独立程序LoongArch交叉编译通过。
+两段原始录像共1346帧，未经故障注入时最终输出逐帧不变；原始轮廓、停止原因、
+无效采样、滤波、同行路径、地面候选和环岛诊断也不变。另做明确标记的FAULT
+注入回放：旧门控所有帧均跳过，新门控46帧选用已核验十字路径；没有出口等
+条件不足时仍拒绝。这是受控回归，不是新录像/实车上FAULT发生率统计。
+
+新附件vision_20261018_120347.zip包含562帧、1280×630、约44.28秒的带上位机
+界面录屏，不含独立原始灰度流。抽取32个概览帧并查看关键帧：
+
+- F126（9.93秒）、F253（19.93秒）已有白色桥接、READY SELECTED。
+- F325（25.60秒）为NO_EXIT，F361（28.44秒）为NO_APPROACH。
+- F398（31.36秒）近处边界触边、无同行路径，NO_PAIR且DEV INVALID。
+- 上述失败关键帧的环岛提示为NORMAL，说明不只存在FAULT屏蔽，现有入口与
+  出口观测覆盖也有缺口。不同画面/状态通道帧号并非总相同，不能拼成同帧证据。
+
+该录屏只能定位症状，不能重阈值后当原图做算法验证，也不能把蓝色法线候选
+当作已经选用的控制路径。下一步需同段320×240原始灰度帧及[cross]/[ring]日志，
+针对NO_EXIT和入口消失阶段核验当前帧出口重捕获；不缓存旧READY盲穿。
+本次未部署、未推送、未运行板端/实车，整圈和环岛正式选线尚未验收。
+
+按ponytail full/review只修共享入口及误导性提示，无额外冗余清理；不是新增
+完整视觉模块，模块计数仍0/3。重新核对理工start.cpp的find_circle→patch_line→
+chose_line调用，以及find_road.cpp的显式环岛阶段选线；FAULT是本工程诊断扩展，
+不能沿用“非普通状态全部占路”的假设。分析与快照保存于
+`/home/hl/05_AI/01_codex/03_Data/vision-cross-fault-20261018-hXdpzv/`。

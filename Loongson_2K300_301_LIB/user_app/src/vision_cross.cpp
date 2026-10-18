@@ -59,19 +59,37 @@ const char* cross_reason_name(CrossReason reason)
     case CrossReason::NoExit: return "NO_EXIT";
     case CrossReason::Blocked: return "BLOCKED";
     case CrossReason::Ready: return "READY";
+    case CrossReason::RingActive: return "RING_ACTIVE";
     }
     return "BAD_INPUT";
 }
 
 CrossStraightPath recover_cross_straight(const cv::Mat& binary,
     const StartLine& start, const RoadTrace& observed,
-    cv::Point2f lc, cv::Point2f rc, const DebugConfig& config, int top_y)
+    cv::Point2f lc, cv::Point2f rc, const DebugConfig& config, RingPhase ring_phase, int top_y)
 {
     CrossStraightPath result;
     if (binary.type() != CV_8UC1 || binary.size() != cv::Size(320, 240) ||
         !start.valid || start.y < 0 || start.y >= binary.rows || top_y < 0 ||
         top_y >= start.y || !valid_debug_config(config, binary.rows))
     {
+        result.reason = CrossReason::BadInput;
+        return result;
+    }
+    switch (ring_phase)
+    {
+    case RingPhase::Entering:
+    case RingPhase::Inside:
+    case RingPhase::Exiting:
+    case RingPhase::Recovering:
+        result.reason = CrossReason::RingActive;
+        return result;
+    case RingPhase::Normal:
+    case RingPhase::Approach:
+    case RingPhase::EntryGap:
+    case RingPhase::Fault:
+        break; // FAULT保留告警，但不把“未知阶段”当作“正在绕环”。
+    default:
         result.reason = CrossReason::BadInput;
         return result;
     }
