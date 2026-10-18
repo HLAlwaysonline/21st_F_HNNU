@@ -431,7 +431,7 @@ bool stream_gray_http(void (*on_frame)())
                 diagnostic.frame = frame_number + 1;
                 diagnostic.threshold_used = static_cast<int>(std::lround(used_threshold));
                 const CrossStraightPath cross = recover_cross_straight(
-                    binary, start, trace,
+                    binary, start, left_path, right_path,
                     cross_entry_corner(left_path, left_corners, left_corner_types),
                     cross_entry_corner(right_path, right_corners, right_corner_types),
                     config, ring_status.phase, kBorderTopY);
@@ -447,6 +447,7 @@ bool stream_gray_http(void (*on_frame)())
                               << " ring=" << ring_phase_name(ring_status.phase)
                               << " candidate=" << cross.candidate << " entry_y=" << cross.entry_y
                               << " exit_y=" << cross.exit_y
+                              << " upper=" << cross.corners.upper_left << ',' << cross.corners.upper_right
                               << " selected=" << (path.source == PathSource::CrossStraight) << '\n';
                 }
 
@@ -487,7 +488,18 @@ bool stream_gray_http(void (*on_frame)())
                     draw_border(overlay, right_normal_pixels, cv::Scalar(255, 100, 0));
                     draw_path(overlay, left_path, right_path, trace);// 绘制路径
                     if (cross.reason == CrossReason::Ready && cross.trace.center.size() > 1)
+                    {
+                        const auto& c = cross.corners;
+                        cv::line(overlay, c.lower_left, c.upper_left, cv::Scalar(255, 0, 255), 2);
+                        cv::line(overlay, c.lower_right, c.upper_right, cv::Scalar(255, 255, 0), 2);
+                        for (const auto& p : {c.upper_left, c.upper_right})
+                        {
+                            cv::circle(overlay, p, 4, cv::Scalar(255, 255, 255), 1);
+                            cv::putText(overlay, "U4", p + cv::Point2f(3, -3),
+                                cv::FONT_HERSHEY_SIMPLEX, 0.3, cv::Scalar(255, 255, 255), 1);
+                        }
                         cv::polylines(overlay, cross.trace.center, false, cv::Scalar(255, 255, 255), 2);
+                    }
                     // 绘制拐点
                     const auto draw_corners =
                         [&](const std::vector<cv::Point2f>& points,

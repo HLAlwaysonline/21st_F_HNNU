@@ -116,6 +116,10 @@ namespace vision
                 int gap = 4,
                 float forward_heading_deg = 0.0f);
 
+    // 按原轮廓顺序取首次向上经过该行的交点；index由调用者从0开始逐行复用。
+    bool sample_border_row(const std::vector<cv::Point2f>& points,
+                           std::size_t& index, int y, float& x);
+
 
 
     // 四点顺序：远左、远右、近右、近左。

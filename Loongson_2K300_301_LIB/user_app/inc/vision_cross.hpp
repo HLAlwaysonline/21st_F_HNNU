@@ -7,13 +7,19 @@ namespace vision
 {
 enum class CrossReason : std::uint8_t
 {
-    NoCorners, BadInput, NoApproach, NoWidening, NoExit, Blocked, Ready, RingActive
+    NoCorners, BadInput, NoApproach, BadGeometry, NoUpper, Blocked, Ready, RingActive, Ambiguous
+};
+struct CrossCorners
+{
+    cv::Point2f lower_left{-1, -1}, lower_right{-1, -1};
+    cv::Point2f upper_left{-1, -1}, upper_right{-1, -1};
 };
 struct CrossStraightPath
 {
     CrossReason reason = CrossReason::NoCorners;
     bool candidate = false;
     int entry_y = -1, exit_y = -1;
+    CrossCorners corners;
     RoadTrace trace; // 本帧入口到出口；中间包含推断边界，不是原始观测
 };
 
@@ -23,11 +29,17 @@ cv::Point2f cross_entry_corner(
     const std::vector<BorderTurn>& corners,
     const std::vector<CornerType>& types);
 
-// 不缓存旧帧：入口方向、双侧展开、连续出口及白色通道均须本帧满足。
-// 目前只覆盖两侧入口下拐点仍可观测的十字，不盲补完全无入口的帧。
-// 已进入环岛时跳过十字；诊断FAULT不是环岛路径证据，仍须核验本帧十字。
+// 同侧下角连接上角；近处仍采样原边界，不用入口方向外推代替上角。
+CrossStraightPath bridge_cross_corners(
+    const cv::Mat& binary, const StartLine& start,
+    const std::vector<cv::Point2f>& left, const std::vector<cv::Point2f>& right,
+    const CrossCorners& corners, const DebugConfig& config);
+
+// 从远端闭合白段反向跟踪上角；原图和近处轮廓不改、不缓存旧帧。
+// 入环/环内不抢路；出环阶段允许共用此模块，仍须找到本帧四角。
 CrossStraightPath recover_cross_straight(
-    const cv::Mat& binary, const StartLine& start, const RoadTrace& observed,
+    const cv::Mat& binary, const StartLine& start,
+    const std::vector<cv::Point2f>& left, const std::vector<cv::Point2f>& right,
     cv::Point2f left_corner, cv::Point2f right_corner,
     const DebugConfig& config, RingPhase ring_phase, int top_y = 60);
 

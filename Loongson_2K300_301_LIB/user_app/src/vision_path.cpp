@@ -335,6 +335,12 @@ bool sample_row(const std::vector<Point>& points, std::size_t& index, int y, flo
             return false;
         }
 }
+bool sample_border_row(const std::vector<cv::Point2f>& points,
+                       std::size_t& index, int y, float& x)
+{
+    return sample_row(points, index, y, x);
+}
+
 // 供后续控制模块读取的单帧路径结果。无效时不使用偏差值。
 RoadTrace make_road_trace(
     const BorderTrace& raw_left, const BorderTrace& raw_right,
