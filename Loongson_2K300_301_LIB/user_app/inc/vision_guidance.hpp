@@ -20,6 +20,10 @@ struct GuidancePath
     const char* reason = "NO_PATH";
 };
 
+// 只画本帧有效结果实际采用的中线，不绘制未选候选或沿用失效帧路径。
+void draw_guidance_path(cv::Mat& image, const RoadTrace& observed,
+                        const CrossStraightPath& cross, const GuidancePath& guidance);
+
 // 参考patch_line截取可信段；入环/环内允许保留连续弯曲段。
 BorderTrace guidance_border_segment(const GuidanceBorder& border, bool follow_curve = false);
 

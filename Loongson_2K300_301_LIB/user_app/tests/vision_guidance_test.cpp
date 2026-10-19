@@ -1,4 +1,5 @@
 #include "vision_guidance.hpp"
+#include <opencv2/imgproc.hpp>
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -65,6 +66,29 @@ void normal(const GuidancePath& p, PathSource source)
 int main()
 {
     using namespace vision;
+    // 所有来源同时存在时，只显示选中的一条；无效帧不显示历史路径。
+    RoadTrace shown_pair;
+    shown_pair.center = {{10, 30}, {10, 10}};
+    CrossStraightPath shown_cross;
+    shown_cross.trace.center = {{20, 30}, {20, 10}};
+    GuidancePath shown;
+    shown.center = {{30, 30}, {30, 10}};
+    for (auto source : {PathSource::ObservedPair, PathSource::CrossStraight,
+                        PathSource::LeftNormal, PathSource::RightNormal, PathSource::None})
+        for (bool valid : {false, true})
+        {
+            shown.result.source = source;
+            shown.result.valid = valid;
+            cv::Mat image(40, 40, CV_8UC3, cv::Scalar(0)), expected = image.clone();
+            if (valid && source != PathSource::None)
+            {
+                const int x = source == PathSource::ObservedPair ? 10 :
+                    source == PathSource::CrossStraight ? 20 : 30;
+                cv::line(expected, {x, 30}, {x, 10}, cv::Scalar(0, 255, 0), 1);
+            }
+            draw_guidance_path(image, shown_pair, shown_cross, shown);
+            assert(cv::norm(image, expected, cv::NORM_INF) == 0);
+        }
     Scene s;
     // 原来必须双边同行；现在可靠左/右边分别可以生成带来源的中线。
     s.right = Border{}; normal(s.select(), PathSource::LeftNormal);

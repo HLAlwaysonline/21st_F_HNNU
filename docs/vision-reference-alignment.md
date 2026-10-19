@@ -1128,3 +1128,19 @@ find_road.cpp::patch_line/chose_line。参考侧重可信段/角分类后的选�
 双上角离场，不对彩色叠加录屏重新阈值冒充原图。试验与失败证据保存于
 03_Data/cross-094441-20261019-Vi9i3q/STATUS-UNVERIFIED.md及unverified-draft.patch。
 此模块未完成，定期复核计数仍1/3，不清理SDK或改变原有保护。
+
+## 最终路线显示与等价减负：2026-10-19
+
+收到134124原始灰度录像后，重读参考start.cpp的find_edge_line→patch_line→
+chose_line→find_mid_line_from_left/right以及find_road.cpp对应实现。本轮不改变
+边界/角点/选线，而是删除旧蓝候选、左右边界及重复叠加，只显示本帧选中绿色
+中线。普通、四角、单边来源各取自己的中线；失效不画历史线，保留必要日志。
+旧地面诊断只随每秒日志计算，正式445mm可信段法线仍逐帧执行；十字仅短路
+跳过左上角已失败候选的另一侧处理，不减少搜索或放宽条件。
+
+新695+旧1346=2041帧灰度回放，重复三次，22项业务字段修改前后一致；八项
+ASan/UBSan、八项交叉构建及main构建通过。本机核心耗时下降不等于板端CPU已
+验收，未部署或开启动力。新录像仍有NO_UPPER/CROSS_WAIT和NO_PAIR；双上角离开
+完整视野的连续通过判定仍未实现，十字整体及自动跑圈不能宣称通过。
+按ponytail full/review保持必要保护/自检，仅清理本模块和直接调用，计数2/3。
+详细修改、审查和逐项验收见[本轮记录](vision-cleanup-acceptance-20261019.md)。

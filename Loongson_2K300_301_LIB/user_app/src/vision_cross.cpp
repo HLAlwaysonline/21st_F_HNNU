@@ -183,9 +183,12 @@ CrossStraightPath recover_cross_straight(const cv::Mat& binary,
             BorderTrace fl, fr;
             trace_borders(reversed, seed, fl, fr, 239 - start.y);
             // 旋转180度后左右交换；逆向的下角是原图出口上角候选。
-            const CrossCorners corners{lc, rc, far_corner(fr, false), far_corner(fl, true)};
-            if (!inside(corners.upper_left, binary) || !inside(corners.upper_right, binary) ||
-                corners.upper_left.y < y + 8 || corners.upper_right.y < y + 8) continue;
+            // 任一上角不合格都会拒绝该白段；左上角已失败时不再处理右上角。
+            const auto upper_left = far_corner(fr, false);
+            if (!inside(upper_left, binary) || upper_left.y < y + 8) continue;
+            const auto upper_right = far_corner(fl, true);
+            if (!inside(upper_right, binary) || upper_right.y < y + 8) continue;
+            const CrossCorners corners{lc, rc, upper_left, upper_right};
             const auto candidate = bridge_cross_corners(binary, start, left, right, corners, config);
             if (candidate.reason != CrossReason::Ready)
             {

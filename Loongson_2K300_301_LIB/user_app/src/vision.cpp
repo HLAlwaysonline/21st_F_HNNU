@@ -32,40 +32,7 @@ RingBoundaryEvidence ring_evidence(
     return result;
 }
 
-// 绘制轮廓
-void draw_border(cv::Mat& image, const std::vector<cv::Point2f>& path,
-                 const cv::Scalar& color)
-    {
-        std::vector<cv::Point> pixels;
-        pixels.reserve(path.size());
-        for (const auto& p : path)
-            pixels.emplace_back(static_cast<int>(std::lround(p.x)),
-                                static_cast<int>(std::lround(p.y)));
-        if (pixels.size() > 1) cv::polylines(image, pixels, false, color, 1);
-    }
 
-// 绘制路径
-void draw_path(cv::Mat& image, const std::vector<cv::Point2f>& left,
-               const std::vector<cv::Point2f>& right, const RoadTrace& trace)
-    {
-        draw_border(image, left, cv::Scalar(255, 0, 255)); // 紫色：滤波重采样左轮廓
-        draw_border(image, right, cv::Scalar(255, 255, 0)); // 青色：滤波重采样右轮廓
-        if (trace.center.size() > 1)
-            cv::polylines(image, trace.center, false, cv::Scalar(0, 255, 0), 1);
-    }
-
-// 灰色是未采用的原始尾段，橙色点是读不到侧方像素时所在的位置。
-void draw_invalid_samples(cv::Mat& image, const BorderTrace& border)
-    {
-        const std::size_t count = observed_border_size(border);
-        if (count == border.points.size()) return;
-        for (std::size_t i = count + 1; i < border.points.size(); ++i)
-            cv::line(image, border.points[i - 1], border.points[i],
-                     cv::Scalar(100, 100, 100), 1);
-        for (const auto index : border.invalid_side_indices)
-            if (index < border.points.size())
-                cv::circle(image, border.points[index], 1, cv::Scalar(0, 165, 255), -1);
-    }
 }
 //========在二值图像中查找起始线=========
 StartLine find_start_line(
@@ -262,7 +229,6 @@ bool stream_gray_http(void (*on_frame)())
 
             std::cout << "[ground] mm coordinates are not vehicle deviation; "
                          "validated normal paths use image-pixel DEV, no automatic motor output\n";
-            const cv::Mat ground_to_image = ground_H.inv();
 
             std::uint64_t last_ground_log_ms = 0;
 
@@ -346,37 +312,31 @@ bool stream_gray_http(void (*on_frame)())
                 BorderTrace right_border;
                 trace_borders(binary, start, left_border, right_border, kBorderTopY);
 
-                // 仅地面诊断支路，不将毫米坐标接入像素DEV。
-                std::vector<cv::Point2f> left_ground;
-                std::vector<cv::Point2f> right_ground;
-
-                if (start.valid && start.y >= kBorderTopY)
+                // 地面诊断只在日志采样时计算；实际可信段法线仍在guidance中逐帧校验。
+                if (frame_number == 0 || timestamp_ms - last_ground_log_ms >= 1000)
                 {
-                    const cv::Rect ground_roi(
-                        0,
-                        kBorderTopY,
-                        binary.cols,
-                        start.y - kBorderTopY + 1);
-
-                    left_ground = vision::project_border_to_ground(
-                        left_border, ground_H, ground_roi, binary.size());
-
-                    right_ground = vision::project_border_to_ground(
-                        right_border, ground_H, ground_roi, binary.size());
-                }
-
-                // 毫米处理仍是诊断支路；不将棋盘地面坐标直接混入像素DEV。
-                const auto left_ground_path = process_ground_border(left_ground);
-                const auto right_ground_path = process_ground_border(right_ground);
-                const auto left_normal = make_ground_centerline(
-                    left_ground_path, kRoadWidthMm, true);
-                const auto right_normal = make_ground_centerline(
-                    right_ground_path, kRoadWidthMm, false);
-
-                // 每帧投影，但最多每秒打印一次。
-                if (frame_number == 0 ||
-                    timestamp_ms - last_ground_log_ms >= 1000)
-                {
+                    // 仅地面诊断支路，不将毫米坐标接入像素DEV。
+                    std::vector<cv::Point2f> left_ground;
+                    std::vector<cv::Point2f> right_ground;
+                    if (start.valid && start.y >= kBorderTopY)
+                    {
+                        const cv::Rect ground_roi(
+                            0,
+                            kBorderTopY,
+                            binary.cols,
+                            start.y - kBorderTopY + 1);
+                        left_ground = vision::project_border_to_ground(
+                            left_border, ground_H, ground_roi, binary.size());
+                        right_ground = vision::project_border_to_ground(
+                            right_border, ground_H, ground_roi, binary.size());
+                    }
+                    // 毫米处理仍是诊断支路；不将棋盘地面坐标直接混入像素DEV。
+                    const auto left_ground_path = process_ground_border(left_ground);
+                    const auto right_ground_path = process_ground_border(right_ground);
+                    const auto left_normal = make_ground_centerline(
+                        left_ground_path, kRoadWidthMm, true);
+                    const auto right_normal = make_ground_centerline(
+                        right_ground_path, kRoadWidthMm, false);
                     last_ground_log_ms = timestamp_ms;
 
                     const char* state = !start.valid ? "NO_START" :
@@ -390,7 +350,6 @@ bool stream_gray_http(void (*on_frame)())
                     log_ground_side("R", right_border, right_ground, right_ground_path, right_normal);
                 }
 
-        
                 const auto left_path = process_border(left_border);// 处理左轮廓
                 const auto right_path = process_border(right_border);// 处理右轮廓
                 const auto left_turns = calculate_border_turns(left_path);// 计算左轮廓转角
@@ -427,9 +386,6 @@ bool stream_gray_http(void (*on_frame)())
                 const RoadTrace trace = make_road_trace(
                     left_border, right_border, left_path, right_path,
                     start, binary.cols, config);
-                // 20像素是初始诊断警戒值，后面根据实际图像调整。
-                const TraceQuality quality = analyze_trace_quality(
-                    trace, binary.cols, 20);
                 ElementDiagnostic diagnostic = diagnose_elements(trace, start, config);
                 diagnostic.frame = frame_number + 1;
                 diagnostic.threshold_used = static_cast<int>(std::lround(used_threshold));
@@ -474,205 +430,6 @@ bool stream_gray_http(void (*on_frame)())
                 {
                     cv::Mat overlay;
                     cv::cvtColor(upright, overlay, cv::COLOR_GRAY2BGR);
-                    const int target_y = start.y - config.lookahead;
-                    if (start.y >= 0)
-                        cv::line(overlay, cv::Point(0, start.y),
-                                 cv::Point(binary.cols - 1, start.y),
-                                 cv::Scalar(255, 0, 0), 1);
-                    cv::line(overlay, cv::Point(0, kBorderTopY),
-                             cv::Point(binary.cols - 1, kBorderTopY),
-                             cv::Scalar(140, 140, 140), 1);
-                    if (target_y >= 0)
-                        cv::line(overlay, cv::Point(0, target_y),
-                                 cv::Point(binary.cols - 1, target_y),
-                                 cv::Scalar(180, 180, 180), 1);
-                    if (start.valid)
-                    {
-                        cv::circle(overlay, cv::Point(start.left_x, start.y),
-                                   3, cv::Scalar(255, 0, 255), -1);
-                        cv::circle(overlay, cv::Point(start.right_x, start.y),
-                                   3, cv::Scalar(255, 255, 0), -1);
-                    }
-                    draw_invalid_samples(overlay, left_border);
-                    draw_invalid_samples(overlay, right_border);
-                    const auto left_normal_pixels = ground_path_to_image(
-                        left_normal, ground_to_image, binary.size());
-                    const auto right_normal_pixels = ground_path_to_image(
-                        right_normal, ground_to_image, binary.size());
-                    // 蓝线仅为候选；绿色是原双边视图，金色才是选中的单边推断。
-                    draw_border(overlay, left_normal_pixels, cv::Scalar(255, 100, 0));
-                    draw_border(overlay, right_normal_pixels, cv::Scalar(255, 100, 0));
-                    draw_path(overlay, left_path, right_path, trace);// 绘制路径
-                    draw_border(overlay, guidance.center, cv::Scalar(0, 215, 255));
-                    if (cross.reason == CrossReason::Ready && cross.trace.center.size() > 1)
-                    {
-                        const auto& c = cross.corners;
-                        cv::line(overlay, c.lower_left, c.upper_left, cv::Scalar(255, 0, 255), 2);
-                        cv::line(overlay, c.lower_right, c.upper_right, cv::Scalar(255, 255, 0), 2);
-                        for (const auto& p : {c.upper_left, c.upper_right})
-                        {
-                            cv::circle(overlay, p, 4, cv::Scalar(255, 255, 255), 1);
-                            cv::putText(overlay, "U4", p + cv::Point2f(3, -3),
-                                cv::FONT_HERSHEY_SIMPLEX, 0.3, cv::Scalar(255, 255, 255), 1);
-                        }
-                        cv::polylines(overlay, cross.trace.center, false, cv::Scalar(255, 255, 255), 2);
-                    }
-                    // 绘制拐点
-                    const auto draw_corners =
-                        [&](const std::vector<cv::Point2f>& points,
-                            const std::vector<BorderTurn>& corners,
-                            const std::vector<CornerType>& types,
-                            const cv::Scalar& color)
-                        {
-                            // 候选与分类必须一一对应。
-                            if (types.size() != corners.size())
-                                return;
-
-                            for (std::size_t i = 0; i < corners.size(); ++i)
-                            {
-                                const auto& corner = corners[i];
-
-                                if (corner.point_index >= points.size())
-                                    continue;
-
-                                const auto& p = points[corner.point_index];
-
-                                if (!std::isfinite(p.x) || !std::isfinite(p.y))
-                                    continue;
-
-                                // 这里只读取逐帧分类结果，不重新执行分类。
-                                const CornerType type = types[i];
-                                const char* type_text =
-                                    type == CornerType::Lower ? "D" :
-                                    type == CornerType::Upper ? "U" :
-                                    type == CornerType::Invalid ? "X" : "?";
-
-                                const cv::Point pixel(
-                                    static_cast<int>(std::lround(p.x)),
-                                    static_cast<int>(std::lround(p.y)));
-
-                                cv::circle(overlay, pixel, 5, color, 2);
-
-                                cv::putText(
-                                    overlay,
-                                    cv::format("%s %+.0f", type_text, corner.angle_deg),
-                                    pixel + cv::Point(6, -6),
-                                    cv::FONT_HERSHEY_SIMPLEX,
-                                    0.3,
-                                    cv::Scalar(255, 255, 255),
-                                    1);
-                            }
-                        };
-                    // 绘制左轮廓拐点
-                    draw_corners(
-                        left_path, left_corners, left_corner_types,
-                        cv::Scalar(255, 0, 255));
-                    // 绘制右轮廓拐点   
-                    draw_corners(
-                        right_path, right_corners, right_corner_types,
-                        cv::Scalar(255, 255, 0));
-
-                    cv::putText(
-                    overlay,
-                    cv::format(
-                        "B L:%d I:%d S:%d R:%d I:%d S:%d",
-                        static_cast<int>(left_border.points.size()),
-                        left_border.invalid_samples,
-                        static_cast<int>(left_border.stop_reason),
-                        static_cast<int>(right_border.points.size()),
-                        right_border.invalid_samples,
-                        static_cast<int>(right_border.stop_reason)),
-                    cv::Point(5, 72),
-                    cv::FONT_HERSHEY_SIMPLEX,
-                    0.35,
-                    cv::Scalar(255, 255, 255),
-                    1);
-
-                    cv::putText(overlay,
-                        cv::format("P L:%d R:%d ROW:%d",
-                            static_cast<int>(left_path.size()),
-                            static_cast<int>(right_path.size()),
-                            static_cast<int>(trace.center.size())),
-                        cv::Point(5, 84), cv::FONT_HERSHEY_SIMPLEX, 0.35,
-                        cv::Scalar(255, 255, 255), 1);
-                    const auto peak_text =
-                        [](const std::vector<BorderTurn>& turns) -> std::string
-                    {
-                        if (turns.empty())
-                            return "NA";
-
-                        float peak = turns.front().angle_deg;
-
-                        for (const auto& turn : turns)
-                        {
-                            if (std::abs(turn.angle_deg) > std::abs(peak))
-                                peak = turn.angle_deg;
-                        }
-
-                        return cv::format("%+.1f", peak);
-                    };
-
-                    const std::string angle_text =
-                        "A L:" + peak_text(left_turns) +
-                        " R:" + peak_text(right_turns);
-
-                     // 显示拐点候选数量
-                    cv::putText(
-                        overlay,
-                        angle_text,
-                        cv::Point(5, 98),
-                        cv::FONT_HERSHEY_SIMPLEX,
-                        0.35,
-                        cv::Scalar(255, 255, 255),
-                        1);
-
-                    // ↓ 在这里新增：显示拐点候选数量
-                    cv::putText(
-                        overlay,
-                        cv::format("K L:%d R:%d",
-                            static_cast<int>(left_corners.size()),
-                            static_cast<int>(right_corners.size())),
-                        cv::Point(5, 112),
-                        cv::FONT_HERSHEY_SIMPLEX,
-                        0.35,
-                        cv::Scalar(255, 255, 255),
-                        1);
-
-                    cv::putText(overlay,
-                        cv::format("OBS L:%d R:%d (I orange)",
-                            static_cast<int>(observed_border_size(left_border)),
-                            static_cast<int>(observed_border_size(right_border))),
-                        cv::Point(5, 126), cv::FONT_HERSHEY_SIMPLEX, 0.3,
-                        cv::Scalar(0, 165, 255), 1);
-                    cv::putText(overlay,
-                        cv::format("N L:%d R:%d W:445mm",
-                            static_cast<int>(left_normal_pixels.size()),
-                            static_cast<int>(right_normal_pixels.size())),
-                        cv::Point(5, 140), cv::FONT_HERSHEY_SIMPLEX, 0.3,
-                        cv::Scalar(255, 100, 0), 1);
-
-                    cv::putText(overlay,
-                        cv::format("RING %s%d %s %s %s",
-                            ring_status.side == RingSide::Left ? "L" :
-                            ring_status.side == RingSide::Right ? "R" : "-", ring_code,
-                            ring_phase_name(ring_status.phase),
-                            ring_status.observation_valid ? "OBS" : "WAIT",
-                            ring_status.phase == RingPhase::Fault ?
-                                ring_fault_reason_name(ring_status.fault_reason) : ""),
-                        cv::Point(5, 154), cv::FONT_HERSHEY_SIMPLEX, 0.3,
-                        cv::Scalar(0, 200, 255), 1);
-
-                    cv::putText(overlay,
-                        std::string("CROSS ") + cross_reason_name(cross.reason) +
-                            (path.source == PathSource::CrossStraight ? " SELECTED" : ""),
-                        cv::Point(5, 168), cv::FONT_HERSHEY_SIMPLEX, 0.3,
-                        cv::Scalar(255, 255, 255), 1);
-                    cv::putText(overlay, std::string("GUIDE ") + guidance.reason,
-                        cv::Point(5, 182), cv::FONT_HERSHEY_SIMPLEX, 0.3,
-                        cv::Scalar(0, 215, 255), 1);
-
-                    // 测试用
-                    // 下面继续保留原来的 if (frame_number == 0) 和测试代码
                     if (frame_number == 0)
                     {
                         // 构造一张直道：第3～8列为白色。
@@ -720,105 +477,18 @@ bool stream_gray_http(void (*on_frame)())
                             << " R_stop=" << static_cast<int>(right_border.stop_reason)
                             << '\n';
                     }
-                    if (diagnostic.target_left >= 0)
-                    {
-                        cv::circle(overlay,
-                            cv::Point(diagnostic.target_left, diagnostic.target_y),
-                            4, cv::Scalar(255, 0, 255), -1);
-                        cv::circle(overlay,
-                            cv::Point(diagnostic.target_right, diagnostic.target_y),
-                            4, cv::Scalar(255, 255, 0), -1);
-                    }
-                    if (path.valid)
-                        cv::circle(overlay,
-                            cv::Point(path.center_x2 / 2, path.target_y),
-                            4, cv::Scalar(255, 255, 255), -1);
-                    static const char* names[] = {"NORMAL", "CROSS?", "LEFT RING?",
-                                                   "RIGHT RING?", "NO TARGET"};
-                    const char* scene_name = path.source == PathSource::CrossStraight ? "CROSS STRAIGHT" :
-                        cross.candidate ? (path.valid ? "CROSS AHEAD" : "CROSS WAIT") :
-                        path.source == PathSource::LeftNormal || path.source == PathSource::RightNormal ?
-                        "SINGLE BORDER" : names[diagnostic.candidate];
-                    cv::putText(overlay, scene_name,
-                        cv::Point(5, 18), cv::FONT_HERSHEY_SIMPLEX, 0.45,
-                        cv::Scalar(40, 255, 40), 1);
-                    cv::putText(overlay, "F" + std::to_string(diagnostic.frame),
-                        cv::Point(240, 18), cv::FONT_HERSHEY_SIMPLEX, 0.42,
-                        cv::Scalar(40, 255, 40), 1);
+                    draw_guidance_path(overlay, trace, cross, guidance);
+                    cv::putText(overlay, std::string("GUIDE ") + guidance.reason,
+                        cv::Point(5, 14), cv::FONT_HERSHEY_SIMPLEX, 0.35,
+                        path.valid ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 1);
+                    cv::putText(overlay, std::string("CROSS ") + cross_reason_name(cross.reason),
+                        cv::Point(5, 28), cv::FONT_HERSHEY_SIMPLEX, 0.35,
+                        cv::Scalar(255, 255, 255), 1);
                     const std::string deviation_text = path.valid
-                        ? cv::format("DEV %+.1f", path.deviation_x2 / 2.0)
-                        : "DEV INVALID";
-                    cv::putText(overlay, deviation_text, cv::Point(5, 235),
-                        cv::FONT_HERSHEY_SIMPLEX, 0.42,
-                        cv::Scalar(255, 0, 255), 1);
-                        // 诊断画面上显示轨迹质量信息
-                        const bool quality_warning =
-                            !quality.input_ok ||
-                            quality.left_clipped_rows > 0 ||
-                            quality.right_clipped_rows > 0 ||
-                            quality.width_jump_rows > 0;
-
-                        const std::string quality_text = quality.input_ok
-                            ? cv::format("Q L:%d R:%d W:%d MAX:%d",
-                                        quality.left_clipped_rows,
-                                        quality.right_clipped_rows,
-                                        quality.width_jump_rows,
-                                        quality.max_width_step)
-                            : "Q NO TRACE";
-
-                        cv::putText(
-                            overlay,
-                            quality_text,
-                            cv::Point(5, 36),
-                            cv::FONT_HERSHEY_SIMPLEX,
-                            0.4,
-                            quality_warning
-                                ? cv::Scalar(0, 165, 255)
-                                : cv::Scalar(0, 255, 0),
-                            1);// 0,165,255 是橙色，0,255,0 是绿色
-
-                            const char* target_text = "TARGET NOT FOUND";
-
-                            if (path.source == PathSource::CrossStraight)
-                            {
-                                target_text = "TARGET CROSS BRIDGE";
-                            }
-                            else if (path.source == PathSource::LeftNormal ||
-                                     path.source == PathSource::RightNormal)
-                            {
-                                target_text = path.source == PathSource::LeftNormal ?
-                                    "TARGET LEFT NORMAL" : "TARGET RIGHT NORMAL";
-                            }
-                            else if (path.target_found)
-                            {
-                                if (!path.left_visible && !path.right_visible)
-                                {
-                                    target_text = "TARGET BOTH CLIPPED";
-                                }
-                                else if (!path.left_visible)
-                                {
-                                    target_text = "TARGET LEFT CLIPPED";
-                                }
-                                else if (!path.right_visible)
-                                {
-                                    target_text = "TARGET RIGHT CLIPPED";
-                                }
-                                else
-                                {
-                                    target_text = "TARGET BOTH VISIBLE";
-                                }
-                            }
-
-                            cv::putText(
-                                overlay,
-                                target_text,
-                                cv::Point(5, 54),
-                                cv::FONT_HERSHEY_SIMPLEX,
-                                0.4,
-                                path.valid
-                                    ? cv::Scalar(0, 255, 0)
-                                    : cv::Scalar(0, 165, 255),
-                                1);
+                        ? cv::format("DEV %+.1f", path.deviation_x2 / 2.0) : "DEV INVALID";
+                    cv::putText(overlay, deviation_text + " F" + std::to_string(diagnostic.frame),
+                        cv::Point(5, 235), cv::FONT_HERSHEY_SIMPLEX, 0.4,
+                        cv::Scalar(255, 255, 255), 1);
                     if (!debug_stream.push_frame(overlay, 75))
                     {
                         std::cerr << "[vision] debug image push failed\n";
@@ -844,14 +514,9 @@ bool stream_gray_http(void (*on_frame)())
                                 cv::Point(start.right_x, start.y), 4,
                                 cv::Scalar(255, 255, 0), -1);
                         }
-                        cv::Mat trace_debug = start_debug.clone();
-                        draw_invalid_samples(trace_debug, left_border);
-                        draw_invalid_samples(trace_debug, right_border);
-                        draw_border(trace_debug, ground_path_to_image(
-                            left_normal, ground_to_image, binary.size()), cv::Scalar(255, 100, 0));
-                        draw_border(trace_debug, ground_path_to_image(
-                            right_normal, ground_to_image, binary.size()), cv::Scalar(255, 100, 0));
-                        draw_path(trace_debug, left_path, right_path, trace);
+                        cv::Mat trace_debug;
+                        cv::cvtColor(binary, trace_debug, cv::COLOR_GRAY2BGR);
+                        draw_guidance_path(trace_debug, trace, cross, guidance);
                         if (!cv::imwrite("vision_gray.png", upright) ||
                             !cv::imwrite("vision_binary.png", binary) ||
                             !cv::imwrite("vision_start.png", start_debug) ||
