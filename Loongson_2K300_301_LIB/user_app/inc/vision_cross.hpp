@@ -7,7 +7,8 @@ namespace vision
 {
 enum class CrossReason : std::uint8_t
 {
-    NoCorners, BadInput, NoApproach, BadGeometry, NoUpper, Blocked, Ready, RingActive, Ambiguous
+    NoCorners, BadInput, NoApproach, BadGeometry, NoUpper, Blocked, Ready, RingActive, Ambiguous,
+    UpperExtension
 };
 struct CrossCorners
 {
@@ -51,5 +52,18 @@ VisionResult select_cross_result(
     const StartLine& start, const DebugConfig& config,
     int image_width, std::uint64_t frame, std::uint64_t timestamp_ms);
 const char* cross_reason_name(CrossReason reason);
+
+// 连续帧十字入口；先四角确认，再用本帧出口边线衔接，绝不缓存旧路线。
+class CrossTracker
+{
+public:
+    CrossStraightPath update(const cv::Mat& binary, const StartLine& start,
+        const std::vector<cv::Point2f>& left, const std::vector<cv::Point2f>& right,
+        cv::Point2f lower_left, cv::Point2f lower_right, const DebugConfig& config,
+        RingPhase phase, std::uint64_t frame, std::uint64_t timestamp_ms, int top_y = 60);
+private:
+    cv::Point2f upper_left_{-1, -1}, upper_right_{-1, -1};
+    std::uint64_t frame_ = 0, timestamp_ = 0, observed_ms_ = 0;
+};
 }
 #endif

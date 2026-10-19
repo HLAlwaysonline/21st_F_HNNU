@@ -1,4 +1,4 @@
-#include "vision_cross.hpp"
+#include "vision_guidance.hpp"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cassert>
@@ -33,18 +33,33 @@ struct Pipeline
     CrossStraightPath cross;
     std::vector<cv::Point2f> left, right;
     cv::Point2f lower_left, lower_right;
-    Pipeline(const cv::Mat& image, int offset = 0, RingPhase phase = RingPhase::Normal)
+    GuidancePath guidance;
+    Pipeline(const cv::Mat& image, int offset = 0, RingPhase phase = RingPhase::Normal,
+             CrossTracker* tracker = nullptr, std::uint64_t frame = 1)
     {
         start = {true, 189, edge(189, true, offset), edge(189, false, offset)};
+        if (tracker)
+        {
+            start.left_x = 0; start.right_x = 319;
+            while (start.left_x < 319 && image.at<unsigned char>(189, start.left_x) != 255) ++start.left_x;
+            while (start.right_x > 0 && image.at<unsigned char>(189, start.right_x) != 255) --start.right_x;
+        }
         BorderTrace l, r;
         trace_borders(image, start, l, r, 60);
         left = process_border(l); right = process_border(r);
         const auto lc = find_corner_candidates(calculate_border_turns(left), true);
         const auto rc = find_corner_candidates(calculate_border_turns(right), false);
-        lower_left = cross_entry_corner(left, lc, classify_corners(left, lc));
-        lower_right = cross_entry_corner(right, rc, classify_corners(right, rc));
+        const auto ltypes = classify_corners(left, lc), rtypes = classify_corners(right, rc);
+        lower_left = cross_entry_corner(left, lc, ltypes);
+        lower_right = cross_entry_corner(right, rc, rtypes);
         observed = make_road_trace(l, r, left, right, start, 320, config);
-        cross = recover_cross_straight(image, start, left, right, lower_left, lower_right, config, phase);
+        cross = tracker ? tracker->update(image, start, left, right, lower_left, lower_right,
+            config, phase, frame, 1000 + 30 * frame) :
+            recover_cross_straight(image, start, left, right, lower_left, lower_right, config, phase);
+        RingStatus ring; ring.phase = phase; ring.observation_valid = true;
+        guidance = select_guidance_path(image, start, observed, cross,
+            {l, left, lc, ltypes}, {r, right, rc, rtypes}, ring, {}, 445, config,
+            frame, 1000 + 30 * frame);
     }
     VisionResult result() const
     { return select_cross_result(cross, observed, start, config, 320, 42, 123456); }
@@ -207,6 +222,18 @@ int main()
             assert(fixed.corners.lower_left.x < fixed.corners.lower_right.x);
             // 必须是外侧真实下角，不是车头140/180附近的角。
             assert(fixed.corners.lower_left.x < 110 && fixed.corners.lower_right.x > 209);
+            if (lower_y == 204 && !mirrored)
+            {
+                CrossTracker near_tracker;
+                Pipeline primed(image, 0, RingPhase::Normal, &near_tracker, 1);
+                auto right_missing = image.clone();
+                right_missing(cv::Rect(238, 217, 82, 23)).setTo(255);
+                Pipeline kept_near(right_missing, 0, RingPhase::Normal, &near_tracker, 2);
+                assert(kept_near.guidance.result.valid);
+                assert(kept_near.cross.corners.lower_left.y > 189);
+                const auto& target = kept_near.cross.trace.left[189 - 124];
+                assert(target.x >= 105 && target.x <= 116);
+            }
             auto missing = image.clone();
             missing.rowRange(60, 110).setTo(0);
             assert(recover(missing).reason != CrossReason::Ready);
@@ -228,5 +255,73 @@ int main()
     assert(!centered.result().valid);
     no_upper.config.lookahead = 65;
     assert(!no_upper.result().valid);
+    // 已经四角确认后，两下角离场，上角仍在：最终输出须从本帧出口边线续接。
+    CrossTracker tracker;
+    Pipeline confirmed(binary, 0, RingPhase::Normal, &tracker, 1);
+    assert(confirmed.guidance.result.valid);
+    auto entered = binary.clone(); entered.rowRange(141, 240).setTo(255);
+    Pipeline continuation(entered, 0, RingPhase::Normal, &tracker, 2);
+    assert(continuation.guidance.result.valid &&
+           continuation.guidance.result.source == PathSource::CrossStraight);
+    assert(std::abs(continuation.guidance.result.deviation_x2) <= 2);
+    for (bool lost_left : {false, true})
+    {
+        CrossTracker partial_tracker;
+        Pipeline primed(binary, 0, RingPhase::Normal, &partial_tracker, 1);
+        auto partial = binary.clone();
+        partial(cv::Rect(lost_left ? 0 : 160, 141, 160, 99)).setTo(255);
+        Pipeline one_missing(partial, 0, RingPhase::Normal, &partial_tracker, 2);
+        assert(one_missing.guidance.result.valid &&
+               one_missing.guidance.result.source == PathSource::CrossStraight);
+        // 没丢下角的一侧仍与原四角补线相同，不被出口拟合替换。
+        const auto& retained = lost_left ? one_missing.cross.trace.right : one_missing.cross.trace.left;
+        const auto& original = lost_left ? primed.cross.trace.right : primed.cross.trace.left;
+        assert(std::equal(original.begin(), original.end(), retained.begin()));
+    }
+    CrossTracker unconfirmed;
+    Pipeline no_history(entered, 0, RingPhase::Normal, &unconfirmed, 1);
+    assert(no_history.guidance.result.source != PathSource::CrossStraight);
+    // 上角进入190~239行仍是可观测上角；不把旧起点189误当成离场。
+    std::uint64_t moving_frame = 2;
+    for (int upper_y : {135, 165, 195, 225})
+    {
+        auto advancing = scene(0, 0, false);
+        advancing.rowRange(upper_y, 240).setTo(255);
+        Pipeline moved(advancing, 0, RingPhase::Normal, &tracker, ++moving_frame);
+        assert(moved.guidance.result.valid && moved.cross.reason == CrossReason::UpperExtension);
+        assert(!moved.cross.trace.center.empty() && std::abs(moved.guidance.result.deviation_x2) <= 2);
+    }
+    Pipeline after_exit(scene(0, 0, false), 0, RingPhase::Normal, &tracker, ++moving_frame);
+    assert(after_exit.guidance.result.valid && after_exit.guidance.result.source == PathSource::ObservedPair);
+    // 当前帧重新估计方向：斜入的出口不能用历史DEV或图像中轴代替。
+    CrossTracker angled_tracker;
+    const auto angled_image = scene(20, 0.3f);
+    Pipeline angled_confirmed(angled_image, 20, RingPhase::Normal, &angled_tracker, 1);
+    auto angled_entered = angled_image.clone(); angled_entered.rowRange(141, 240).setTo(255);
+    Pipeline angled_exit(angled_entered, 20, RingPhase::Normal, &angled_tracker, 2);
+    assert(angled_exit.guidance.result.valid &&
+        std::abs(angled_exit.guidance.result.deviation_x2 / 2.0 - 39.5) < 3);
+    // 一角缺失/遮挡、通道变黑、断帧或入环都不能输出上一帧延伸线。
+    for (int fault : {0, 1, 2, 3})
+    {
+        CrossTracker guarded;
+        Pipeline primed(binary, 0, RingPhase::Normal, &guarded, 1);
+        auto damaged = entered.clone();
+        if (fault == 0) damaged(cv::Rect(0, 60, 160, 45)).setTo(255);
+        if (fault == 1) damaged(cv::Rect(150, 120, 20, 5)).setTo(0);
+        Pipeline rejected(damaged, 0, fault == 3 ? RingPhase::Inside : RingPhase::Normal,
+                          &guarded, fault == 2 ? 30 : 2);
+        assert(rejected.guidance.result.source != PathSource::CrossStraight);
+    }
+    CrossTracker fork_tracker;
+    Pipeline fork_confirmed(binary, 0, RingPhase::Normal, &fork_tracker, 1);
+    auto fork_exit = entered.clone();
+    fork_exit.rowRange(60, 105).setTo(0);
+    fork_exit(cv::Rect(100, 60, 49, 45)).setTo(255);
+    fork_exit(cv::Rect(168, 60, 49, 45)).setTo(255);
+    Pipeline ambiguous_exit(fork_exit, 0, RingPhase::Normal, &fork_tracker, 2);
+    // 无足够连通支撑或存在多出口歧义都应拒绝；只验最终行为，不绑定内部拒绝名称。
+    assert(!ambiguous_exit.guidance.result.valid &&
+           ambiguous_exit.guidance.result.source != PathSource::CrossStraight);
     std::cout << "PASS: same-side four-corner bridge, reverse search, geometry and missing-corner guards\n";
 }

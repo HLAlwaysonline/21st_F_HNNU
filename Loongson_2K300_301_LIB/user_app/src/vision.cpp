@@ -200,6 +200,7 @@ bool stream_gray_http(void (*on_frame)())
 
             std::uint64_t frame_number = 0;
             RingTracker ring_tracker;
+            CrossTracker cross_tracker;
             DebugConfig ring_config = debug_control.config();
             int last_ring_code = -1;
             std::uint64_t last_ring_log_ms = 0;
@@ -298,7 +299,10 @@ bool stream_gray_http(void (*on_frame)())
                     config.auto_threshold != ring_config.auto_threshold ||
                     config.bottom_skip != ring_config.bottom_skip ||
                     config.min_width != ring_config.min_width)
+                {
                     ring_tracker = RingTracker{};
+                    cross_tracker = CrossTracker{};
+                }
                 ring_config = config;
                 cv::Mat binary;
                 const double used_threshold = cv::threshold(    
@@ -389,11 +393,11 @@ bool stream_gray_http(void (*on_frame)())
                 ElementDiagnostic diagnostic = diagnose_elements(trace, start, config);
                 diagnostic.frame = frame_number + 1;
                 diagnostic.threshold_used = static_cast<int>(std::lround(used_threshold));
-                const CrossStraightPath cross = recover_cross_straight(
+                const CrossStraightPath cross = cross_tracker.update(
                     binary, start, left_path, right_path,
                     cross_entry_corner(left_path, left_corners, left_corner_types),
                     cross_entry_corner(right_path, right_corners, right_corner_types),
-                    config, ring_status.phase, kBorderTopY);
+                    config, ring_status.phase, diagnostic.frame, timestamp_ms, kBorderTopY);
                 const GuidancePath guidance = select_guidance_path(
                     binary, start, trace, cross,
                     {left_border, left_path, left_corners, left_corner_types},

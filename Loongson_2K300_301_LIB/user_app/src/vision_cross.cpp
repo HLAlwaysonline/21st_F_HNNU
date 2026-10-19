@@ -24,7 +24,8 @@ float line_x(cv::Point2f lower, cv::Point2f upper, int y)
 {
     return lower.x + (lower.y - y) / (lower.y - upper.y) * (upper.x - lower.x);
 }
-cv::Point2f far_corner(const BorderTrace& border, bool left_side)
+cv::Point2f far_corner(const BorderTrace& border, bool left_side,
+                       std::vector<cv::Point2f>* ahead = nullptr)
 {
     const auto points = process_border(border);
     // 远处弧形上角的局部转角较小；只作候选，随后必须通过四角几何和白色通道核验。
@@ -36,7 +37,88 @@ cv::Point2f far_corner(const BorderTrace& border, bool left_side)
     const auto p = points[corner.point_index];
     const auto before = points[corner.point_index - 6];
     if (before.y - p.y < 3) return {-1, -1};
+    if (ahead)
+        for (std::size_t i = corner.point_index + 1; i > 0; --i)
+            ahead->emplace_back(319 - points[i - 1].x, 239 - points[i - 1].y);
     return {319 - p.x, 239 - p.y};
+}
+
+CrossReason append_row(const cv::Mat& binary, RoadTrace& trace, int y,
+                       float lx, float rx, const DebugConfig& config)
+{
+    if (!std::isfinite(lx) || !std::isfinite(rx) || lx <= 0 || rx >= binary.cols - 1 ||
+        rx - lx + 1 < config.min_width) return CrossReason::BadGeometry;
+    const int l = static_cast<int>(std::lround(lx)), r = static_cast<int>(std::lround(rx));
+    const int center = (l + r) / 2;
+    if (!trace.center.empty() && std::abs(center - trace.center.back().x) > config.max_shift)
+        return CrossReason::BadGeometry;
+    for (int i = 1; i <= 5; ++i)
+        if (binary.at<unsigned char>(y, l + (r - l) * i / 6) != kRoadWhite)
+            return CrossReason::Blocked;
+    trace.left.emplace_back(l, y); trace.right.emplace_back(r, y);
+    trace.center.emplace_back(center, y);
+    return CrossReason::Ready;
+}
+
+bool exit_slope(const std::vector<cv::Point2f>& path, cv::Point2f upper, float& slope)
+{
+    std::vector<cv::Point2f> support;
+    // 只拟合上角前方的本帧出口边，不含拐角后的横向支路。
+    for (const auto& p : path)
+        if (p.y <= upper.y - 6 && p.y >= upper.y - 36) support.push_back(p);
+    if (support.size() < 5 || support.front().y - support.back().y < 12) return false;
+    cv::Vec4f line;
+    cv::fitLine(support, line, cv::DIST_L2, 0, 0.01, 0.01);
+    if (!std::isfinite(line[0]) || !std::isfinite(line[1]) || std::abs(line[1]) < 0.1f)
+        return false;
+    slope = line[0] / line[1];
+    if (std::abs(line[2] + slope * (upper.y - line[3]) - upper.x) > 5) return false;
+    for (const auto& p : support)
+        if (std::abs(line[2] + slope * (p.y - line[3]) - p.x) > 2.5f) return false;
+    return true;
+}
+
+CrossStraightPath extend_exit(const cv::Mat& binary, const StartLine& start,
+    const std::vector<cv::Point2f>& left, const std::vector<cv::Point2f>& right,
+    cv::Point2f lc, cv::Point2f rc, cv::Point2f ul, cv::Point2f ur,
+    const std::vector<cv::Point2f>& far_left, const std::vector<cv::Point2f>& far_right,
+    const DebugConfig& config, int seed_y)
+{
+    CrossStraightPath output;
+    output.reason = CrossReason::BadGeometry;
+    output.corners = {lc, rc, ul, ur};
+    output.entry_y = start.y; output.exit_y = seed_y;
+    if (seed_y > start.y) return output;
+    float slopes[2]{};
+    if (ul.x >= ur.x || (!inside(lc, binary) && !exit_slope(far_left, ul, slopes[0])) ||
+        (!inside(rc, binary) && !exit_slope(far_right, ur, slopes[1]))) return output;
+    std::size_t near_indices[2]{}, far_indices[2]{};
+    RoadTrace trace;
+    for (int y = start.y; y >= seed_y; --y)
+    {
+        float x[2]{};
+        for (int side = 0; side < 2; ++side)
+        {
+            const auto upper = side ? ur : ul, lower = side ? rc : lc;
+            if (y < upper.y)
+            {
+                if (!sample_border_row(side ? far_right : far_left, far_indices[side], y, x[side]))
+                    return output;
+            }
+            else if (!inside(lower, binary))
+                x[side] = upper.x + slopes[side] * (y - upper.y);
+            else if (lower.y - upper.y < 8) return output;
+            else if (y < lower.y) x[side] = line_x(lower, upper, y);
+            else if (!sample_border_row(side ? right : left, near_indices[side], y, x[side]))
+                return output;
+        }
+        const auto row_reason = append_row(binary, trace, y, x[0], x[1], config);
+        if (row_reason != CrossReason::Ready) { output.reason = row_reason; return output; }
+    }
+    output.reason = CrossReason::UpperExtension;
+    output.candidate = true;
+    output.trace = std::move(trace);
+    return output;
 }
 }
 
@@ -62,6 +144,7 @@ const char* cross_reason_name(CrossReason reason)
     case CrossReason::Ready: return "READY_4PT";
     case CrossReason::RingActive: return "RING_ACTIVE";
     case CrossReason::Ambiguous: return "AMBIGUOUS";
+    case CrossReason::UpperExtension: return "UPPER_EXTEND";
     }
     return "BAD_INPUT";
 }
@@ -109,27 +192,8 @@ CrossStraightPath bridge_cross_corners(const cv::Mat& binary, const StartLine& s
             if (!sample_border_row(right, ri, y, rx)) return result;
         }
         else rx = line_x(c.lower_right, c.upper_right, y);
-        if (!std::isfinite(lx) || !std::isfinite(rx) || lx <= 0 || rx >= binary.cols - 1 ||
-            rx - lx + 1 < config.min_width)
-        {
-            result.reason = CrossReason::BadGeometry;
-            return result;
-        }
-        const int l = static_cast<int>(std::lround(lx)), r = static_cast<int>(std::lround(rx));
-        const int center = (l + r) / 2;
-        if (!bridge.center.empty() && std::abs(center - bridge.center.back().x) > config.max_shift)
-        {
-            result.reason = CrossReason::BadGeometry;
-            return result;
-        }
-        for (int i = 1; i <= 5; ++i)
-            if (binary.at<unsigned char>(y, l + (r - l) * i / 6) != kRoadWhite)
-            {
-                result.reason = CrossReason::Blocked;
-                return result;
-            }
-        bridge.left.emplace_back(l, y); bridge.right.emplace_back(r, y);
-        bridge.center.emplace_back(center, y);
+        const auto row_reason = append_row(binary, bridge, y, lx, rx, config);
+        if (row_reason != CrossReason::Ready) { result.reason = row_reason; return result; }
     }
     result.reason = CrossReason::Ready;
     result.trace = std::move(bridge);
@@ -190,9 +254,10 @@ CrossStraightPath recover_cross_straight(const cv::Mat& binary,
             if (take_right) { rc = entry(near_right, false); tried_right = true; }
         }
     }
+    // 即使只补回一侧，也保留本帧下角，续行不能将该侧误当作丢失。
+    result.corners.lower_left = lc; result.corners.lower_right = rc;
     if (!inside(lc, binary) || !inside(rc, binary) || lc.x >= rc.x) return result;
     result.candidate = true;
-    result.corners.lower_left = lc; result.corners.lower_right = rc;
     result.entry_y = static_cast<int>(std::ceil(std::max(lc.y, rc.y)));
     result.reason = CrossReason::NoUpper;
     cv::Mat reversed;
@@ -244,6 +309,77 @@ CrossStraightPath recover_cross_straight(const cv::Mat& binary,
     return result;
 }
 
+CrossStraightPath CrossTracker::update(const cv::Mat& binary, const StartLine& start,
+    const std::vector<cv::Point2f>& left, const std::vector<cv::Point2f>& right,
+    cv::Point2f lc, cv::Point2f rc, const DebugConfig& config, RingPhase phase,
+    std::uint64_t frame, std::uint64_t timestamp, int top_y)
+{
+    auto result = recover_cross_straight(binary, start, left, right, lc, rc, config, phase, top_y);
+    const bool discontinuity = frame_ &&
+        (frame <= frame_ || timestamp <= timestamp_ || timestamp - timestamp_ > 500);
+    if (discontinuity || !frame || !timestamp || result.reason == CrossReason::BadInput ||
+        result.reason == CrossReason::RingActive) observed_ms_ = 0;
+    frame_ = frame; timestamp_ = timestamp;
+    if (discontinuity || !frame || !timestamp) return result;
+    if (result.reason == CrossReason::Ready)
+    {
+        upper_left_ = result.corners.upper_left; upper_right_ = result.corners.upper_right;
+        observed_ms_ = timestamp;
+        return result;
+    }
+    // ponytail: 最多保留500ms出口身份供重捕获；从不保存/输出上一帧补线。
+    if (!observed_ms_ || timestamp - observed_ms_ > 500 || result.reason != CrossReason::NoCorners ||
+        (inside(lc, binary) && inside(rc, binary))) return result;
+    lc = result.corners.lower_left; rc = result.corners.lower_right;
+    cv::Mat reversed;
+    cv::flip(binary, reversed, -1);
+    unsigned attempts = 0;
+    for (int y = top_y; y <= start.y && y < binary.rows - 16; y += 4)
+    {
+        CrossStraightPath found;
+        for (int x = 1; x < binary.cols - 1; )
+        {
+            if (binary.at<unsigned char>(y, x) != kRoadWhite) { ++x; continue; }
+            const int l = x;
+            while (x < binary.cols && binary.at<unsigned char>(y, x) == kRoadWhite) ++x;
+            const int r = x - 1;
+            if (l <= 1 || r >= binary.cols - 1 || r - l + 1 < config.min_width ||
+                binary.at<unsigned char>(y, l - 1) != kRoadBlack ||
+                binary.at<unsigned char>(y, r + 1) != kRoadBlack) continue;
+            // 只重捕获已确认出口附近的白段；不为两旁杂白消耗轮廓跟踪预算。
+            if (r < upper_left_.x - 64 || l > upper_right_.x + 64) continue;
+            // ponytail: 续行最多24个闭合出口种子；12个会截断实拍F219的合法出口。
+            if (++attempts > 24) return result;
+            BorderTrace fl, fr;
+            trace_borders(reversed, {true, 239 - y, 319 - r, 319 - l}, fl, fr, 0);
+            std::vector<cv::Point2f> far_left, far_right;
+            const auto ul = far_corner(fr, false, &far_left);
+            if (!inside(ul, binary) || ul.y < y + 8 || cv::norm(ul - upper_left_) > 64) continue;
+            const auto ur = far_corner(fl, true, &far_right);
+            if (!inside(ur, binary) || ur.y < y + 8 || cv::norm(ur - upper_right_) > 64) continue;
+            const auto candidate = extend_exit(binary, start, left, right, lc, rc,
+                ul, ur, far_left, far_right, config, y);
+            if (candidate.reason != CrossReason::UpperExtension) continue;
+            if (found.reason == CrossReason::UpperExtension &&
+                (cv::norm(found.corners.upper_left - ul) > 12 ||
+                 cv::norm(found.corners.upper_right - ur) > 12))
+            {
+                result.reason = CrossReason::Ambiguous;
+                result.candidate = true; result.entry_y = start.y;
+                return result;
+            }
+            found = candidate;
+        }
+        if (found.reason == CrossReason::UpperExtension)
+        {
+            upper_left_ = found.corners.upper_left; upper_right_ = found.corners.upper_right;
+            observed_ms_ = timestamp;
+            return found;
+        }
+    }
+    return result; // 未确认不锁住普通当前帧路线，也不宣称通过十字。
+}
+
 VisionResult select_cross_result(const CrossStraightPath& cross, const RoadTrace& observed,
     const StartLine& start, const DebugConfig& config, int width,
     std::uint64_t frame, std::uint64_t timestamp_ms)
@@ -259,7 +395,7 @@ VisionResult select_cross_result(const CrossStraightPath& cross, const RoadTrace
         return make_vision_result(observed, start, config.lookahead, width, frame, timestamp_ms);
     const RoadTrace empty;
     auto result = make_vision_result(
-        cross.reason == CrossReason::Ready ? cross.trace : empty,
+        cross.reason == CrossReason::Ready || cross.reason == CrossReason::UpperExtension ? cross.trace : empty,
         start, config.lookahead, width, frame, timestamp_ms);
     if (result.valid)
     {

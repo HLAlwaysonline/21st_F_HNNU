@@ -177,7 +177,8 @@ GuidancePath select_guidance_path(
     const VisionResult invalid = output.result;
     output.result = select_cross_result(cross, observed, start, config, binary.cols, frame, timestamp);
     if (output.result.source == PathSource::CrossStraight)
-    { output.reason = "CROSS_4PT"; return output; }
+    { output.reason = cross.reason == CrossReason::UpperExtension ? "CROSS_EXIT" : "CROSS_4PT";
+      return output; }
     if (cross.reason == CrossReason::BadInput || cross.reason == CrossReason::BadGeometry ||
         (cross.candidate && output.result.target_y <= cross.entry_y))
     { output.reason = "CROSS_WAIT"; return output; }
