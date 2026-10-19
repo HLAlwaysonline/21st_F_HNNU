@@ -132,61 +132,75 @@ class MainBoardWorkspaceTests(unittest.TestCase):
         self.assertFalse(self.raw_stream.active)
         self.assertFalse(self.overlay_stream.active)
 
-    def test_board_recording_uses_gray_raw_frames_without_overlays(self):
-        raw = np.full((240, 320, 3), (20, 30, 40), np.uint8)
-        raw[40:160, 60:240] = (80, 160, 240)
-        self.raw_stream.data = cv2.imencode(".png", raw)[1].tobytes()
-        expected = cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY)
+    def test_board_recording_preserves_scan_lines_without_receiving_raw_stream(self):
+        overlay = np.full((240, 320, 3), 100, np.uint8)
+        cv2.line(overlay, (10, 100), (310, 100), (0, 0, 255), 3)
+        cv2.line(overlay, (160, 10), (160, 230), (0, 255, 0), 3)
+        self.overlay_stream.data = cv2.imencode(".png", overlay)[1].tobytes()
         self.host.connect_stream()
         self.wait_for(self.host._teleop_video_ready)
         self.assertFalse(self.raw_stream.active)
         with tempfile.TemporaryDirectory() as directory:
-            path = str(Path(directory) / "gray.avi")
+            path = str(Path(directory) / "scan.avi")
             with patch("app.QFileDialog.getSaveFileName", return_value=(path, "")) as dialog:
                 self.host.toggle_recording()
-                self.wait_for(lambda: self.host.recording is not None)
             self.assertEqual(Path(dialog.call_args.args[2]).parent,
                              Path("/home/hl/图片/智能车/视频录像"))
-            self.assertTrue(self.raw_stream.active)
-            self.assertEqual(self.raw_stream.address, "http://127.0.0.1:8080/stream")
-            np.testing.assert_array_equal(self.host._recording_frame(), expected)
+            self.assertIsNotNone(self.host.recording)
+            self.assertFalse(self.raw_stream.active)
+            sample = self.host._recording_frame()
+            expected = cv2.resize(overlay, (1280, 960), interpolation=cv2.INTER_NEAREST)
+            np.testing.assert_array_equal(sample[:700], expected[:700])
             self.wait_for(lambda: self.host.recorded_frames >= 2)
-            # 界面仍显示独立的彩色扫线图，录像尺寸不随窗口变化。
-            pixel = self.host.board_debug_dialog.canvas._image.toImage().pixelColor(100, 100)
-            self.assertEqual((pixel.red(), pixel.green(), pixel.blue()), (255, 255, 0))
             self.host.resize(1250, 850)
-            np.testing.assert_array_equal(self.host._recording_frame(), expected)
-            # 录像期间保存原始帧复用接收器，不重启或停止图传。
+            sample = self.host._recording_frame()
+            expected = cv2.resize(overlay, (1280, 960), interpolation=cv2.INTER_NEAREST)
+            np.testing.assert_array_equal(sample[:700], expected[:700])
+            # 录像期间原图截图临时接收8080，不向扫线视频写入原始帧。
             image_path = str(Path(directory) / "raw.png")
-            with patch("app.QFileDialog.getSaveFileName", return_value=(image_path, "")), \
-                    patch.object(self.raw_stream, "start") as restart:
+            with patch("app.QFileDialog.getSaveFileName", return_value=(image_path, "")):
                 self.host.save_raw_frame()
-                restart.assert_not_called()
-            self.assertTrue(Path(image_path).exists())
-            self.assertTrue(self.raw_stream.active)
+                self.wait_for(lambda: Path(image_path).exists())
+            self.assertFalse(self.raw_stream.active)
             count = self.host.recorded_frames
             self.wait_for(lambda: self.host.recorded_frames > count)
             count = self.host.recorded_frames
             self.host.toggle_recording()
             self.assertIsNone(self.host.recording)
-            self.assertFalse(self.raw_stream.active)
             self.assertTrue(self.overlay_stream.active)
             video = cv2.VideoCapture(path)
             self.assertEqual(int(video.get(cv2.CAP_PROP_FRAME_COUNT)), count)
-            ok, frame = video.read()
+            decoded = 0
+            while True:
+                ok, frame = video.read()
+                if not ok:
+                    break
+                decoded += 1
+                self.assertEqual(frame.shape, (960, 1280, 3))
+                footer = frame[-100:]
+                self.assertGreater(np.mean(np.max(footer, axis=2) < 40), 0.7)
+                self.assertGreater(np.count_nonzero(np.min(footer, axis=2) > 200), 100)
+                self.assertGreater(np.count_nonzero((frame[:, :, 2] > 180)
+                                                   & (frame[:, :, 1] < 90)), 300)
+                self.assertGreater(np.count_nonzero((frame[:, :, 1] > 180)
+                                                   & (frame[:, :, 2] < 90)), 300)
             video.release()
-            self.assertTrue(ok)
-            self.assertEqual(frame.shape, (240, 320, 3))
-            np.testing.assert_array_equal(frame[:, :, 0], frame[:, :, 1])
-            np.testing.assert_array_equal(frame[:, :, 1], frame[:, :, 2])
-            # 比较整幅图，确保没有灰色扫线、文字或黑色参数栏残留。
-            self.assertLess(np.mean(np.abs(frame[:, :, 0].astype(float) - expected)), 2)
+            self.assertEqual(decoded, count)
+            with patch("app.QFileDialog.getSaveFileName",
+                       return_value=(str(Path(directory) / "switch.avi"), "")):
+                self.host.toggle_recording()
+            self.assertIsNotNone(self.host.recording)
+            self.host.workspace_tabs.setCurrentIndex(1)
+            self.assertIsNone(self.host.recording)
+            self.assertFalse(self.overlay_stream.active)
+            self.assertTrue(self.raw_stream.active)
 
     def test_local_preview_records_gray_original_and_tab_switch_stops(self):
-        self.host.workspace_tabs.setCurrentIndex(1)
-        self.host.url_edit.setText("http://127.0.0.1:8080/stream")
         self.host.connect_stream()
         self.wait_for(self.host._teleop_video_ready)
+        self.host.workspace_tabs.setCurrentIndex(1)
+        self.wait_for(self.host._teleop_video_ready)
+        self.assertFalse(self.overlay_stream.active)
         expected = cv2.cvtColor(self.host.current_frame, cv2.COLOR_BGR2GRAY)
         np.testing.assert_array_equal(self.host._recording_frame(), expected)
         self.assertFalse(np.array_equal(self.host.current_result.overlay,
@@ -206,21 +220,17 @@ class MainBoardWorkspaceTests(unittest.TestCase):
             for channel in range(3):
                 np.testing.assert_allclose(frame[:, :, channel], expected, atol=2)
 
-    def test_missing_raw_stream_never_records_overlay_and_wait_can_be_cancelled(self):
+    def test_board_recording_requires_fresh_board_image(self):
         self.host.connect_stream()
         self.wait_for(self.host._teleop_video_ready)
-        with patch.object(self.raw_stream, "latest",
-                          side_effect=lambda seq: (seq, None, "正在等待原图")), \
+        self.host.board_debug_dialog._last_image_at = time.monotonic() - 2
+        with patch("app.QMessageBox.information") as notice, \
                 patch("app.QFileDialog.getSaveFileName") as dialog:
             self.host.toggle_recording()
-            QTest.qWait(80)
-            self.assertIsNone(self.host.recording)
-            self.assertIsNotNone(self.host._pending_raw_action)
+            notice.assert_called_once()
             dialog.assert_not_called()
-            self.host.toggle_recording()
-        self.assertIsNone(self.host._pending_raw_action)
+        self.assertIsNone(self.host.recording)
         self.assertFalse(self.raw_stream.active)
-        self.assertTrue(self.overlay_stream.active)
 
     def test_cancel_raw_operation_or_disconnect_clears_pending_request(self):
         self.host.connect_stream()
