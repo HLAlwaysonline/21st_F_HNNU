@@ -13,10 +13,7 @@ from urllib.parse import urlparse
 import cv2
 import numpy as np
 from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import (
-    QAbstractTextDocumentLayout, QIcon, QImage, QMouseEvent, QPalette,
-    QPixmap, QPainter, QTextDocument,
-)
+from PySide6.QtGui import QIcon, QImage, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -180,7 +177,6 @@ class VisionHost(QMainWindow):
         self.recording: cv2.VideoWriter | None = None
         self.recorded_frames = 0
         self.recording_size: tuple[int, int] | None = None
-        self.recording_board = False
         self.corners: list[tuple[int, int]] = []
         self.selecting_corners = False
         self.corner_frame_size: tuple[int, int] | None = None
@@ -381,7 +377,6 @@ class VisionHost(QMainWindow):
         side_layout.addWidget(controls)
 
         self.board_debug_dialog = BoardVisionDialog(FrameCanvas, self, embedded=True)
-        self.board_debug_dialog.image_received.connect(self._record_board_frame)
         self.teleop_dock = TeleopDock(root, self._teleop_video_ready)
         self.teleop_panel = self.teleop_dock.panel
 
@@ -578,7 +573,7 @@ class VisionHost(QMainWindow):
         if self.source_mode != "live":
             return False
         if self.workspace_tabs.currentIndex() == 0:
-            # 以正在观看的扫线图判断；后台原图仅用于原始帧截图和电脑预览。
+            # 以正在观看的扫线图判断；后台原图用于灰度录像、原始帧截图和电脑预览。
             panel = self.board_debug_dialog
             return (panel.canvas._image is not None
                     and time.monotonic() - panel._last_image_at <= 1.0)
@@ -645,7 +640,7 @@ class VisionHost(QMainWindow):
             self.statusBar().showMessage("图像尺寸改变，已取消俯视图标定。", 5000)
         self.current_frame = frame.copy()
         self.refresh_analysis()
-        if self.source_mode == "live" and not self.recording_board:
+        if self.source_mode == "live":
             self._write_recording_frame()
 
     def refresh_analysis(self) -> None:
@@ -857,11 +852,10 @@ class VisionHost(QMainWindow):
         if self.source_mode != "live":
             return
         if (self.workspace_tabs.currentIndex() == 0 and self._board_raw_url
-                and (self.recording is None or self.recording_board)
+                and self.recording is None
                 and self._pending_raw_action is None):
-            recording_status = f" · 录制中：{self.recorded_frames} 帧" if self.recording is not None else ""
             self.statusBar().showMessage(
-                f"板端扫线显示：{self.board_debug_dialog.image_fps:.1f} 帧/秒 · 原图按需接收{recording_status}")
+                f"板端扫线显示：{self.board_debug_dialog.image_fps:.1f} 帧/秒 · 原图按需接收")
             return
         sequence, data, status = self.stream.latest(self.stream_sequence)
         if data is not None:
@@ -878,8 +872,7 @@ class VisionHost(QMainWindow):
                 if self._pending_raw_action is not None:
                     action, self._pending_raw_action = self._pending_raw_action, None
                     action()
-                    if self.workspace_tabs.currentIndex() == 0 and (
-                            self.recording is None or self.recording_board):
+                    if self.workspace_tabs.currentIndex() == 0 and self.recording is None:
                         self.stream.stop()
         now = time.monotonic()
         if now - self.live_fps_start >= 1:
@@ -911,13 +904,13 @@ class VisionHost(QMainWindow):
             self._stop_recording()
             self.statusBar().showMessage("已取消等待原始画面。", 4000)
             return
-        self._start_recording()
+        self._with_raw_frame(self._start_recording)
 
     def _with_raw_frame(self, action) -> None:
-        # 复用现有接收器：保存原始帧时才临时启动原图。
+        # 复用原图接收器：截图临时启动，录制期间持续接收。
         if (self.source_mode == "live" and self._board_raw_url
                 and self.workspace_tabs.currentIndex() == 0
-                and (self.recording is None or self.recording_board)):
+                and self.recording is None):
             if self._pending_raw_action is None:
                 self._pending_raw_action = action
                 self.current_frame = None
@@ -931,8 +924,7 @@ class VisionHost(QMainWindow):
         action()
 
     def _start_recording(self) -> None:
-        board_mode = self.workspace_tabs.currentIndex() == 0
-        if not self._teleop_video_ready():
+        if not self._teleop_video_ready() or self.current_frame is None:
             QMessageBox.information(self, APP_TITLE, "请先连接图像源并等待实时画面。")
             return
         default = str(Path("/home/hl/图片/智能车/视频录像")
@@ -947,68 +939,25 @@ class VisionHost(QMainWindow):
             path += ".avi"
         frame = self._recording_frame()
         height, width = frame.shape[:2]
-        fps = min(60.0, max(5.0, (self.board_debug_dialog.image_fps if board_mode
-                                  else self.live_fps) or 15.0))
-        writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), fps, (width, height))
+        fps = min(60.0, max(5.0, self.live_fps or 15.0))
+        writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), fps,
+                                 (width, height), isColor=False)
         if not writer.isOpened():
             QMessageBox.warning(self, APP_TITLE, "无法创建 AVI 文件，请检查保存路径。")
             return
         self.recording = writer
-        self.recording_board = board_mode
         self.recording_size = (width, height)
         self.recorded_frames = 0
         self.record_button.setText("停止录制")
         self._write_recording_frame(frame)
-        self.statusBar().showMessage(f"正在录制扫线画面与调试数据：{path}", 6000)
+        self.statusBar().showMessage(f"正在录制摄像头灰度原图：{path}", 6000)
 
     def _recording_frame(self) -> np.ndarray:
-        board_mode = self.workspace_tabs.currentIndex() == 0
-        view = self.board_debug_dialog if board_mode else self.main_splitter
-        # 板端图像已在摄像头原画面上绘制扫线；本机预览复用同样的叠加结果。
-        snapshot = (self.board_debug_dialog.canvas._image if board_mode
-                    else to_pixmap(self.current_result.overlay))
-        snapshot = snapshot.scaledToWidth(MAX_PREVIEW_WIDTH, Qt.FastTransformation)
-        snapshot.setDevicePixelRatio(1.0)
-        notes = [f"录制时间：{time.strftime('%Y-%m-%d %H:%M:%S')} · "
-                 f"遥控：{self.teleop_panel.status_label.text()} · PWM：{self.teleop_panel.power_spin.value()}"]
-        if board_mode:
-            panel = self.board_debug_dialog
-            notes.extend((panel.result_label.text(), panel.path_label.text()))
-            titles = ("固定阈值", "大津法", "底部跳过", "最小白宽", "最大位移",
-                      "前瞻行数", "十字外扩", "环岛外扩", "另一侧外扩")
-            for name, values in (("板端已应用参数", panel.applied_config),
-                                 ("界面参数表单（修改后需应用）", panel._values())):
-                notes.append(name + "：" + (" · ".join(f"{key}={value}" for key, value
-                             in zip(titles, values)) if values is not None else "等待板端回传"))
-            notes.append(f"{panel.cpu_bar.text()} · {panel.memory_bar.text()} · "
-                         f"{panel.system_status_label.text()} · 图传显示 {panel.image_fps:.1f} 帧/秒")
-            notes.append("图像与诊断独立回传，诊断帧号见以上数据，不保证逐帧同步。")
-        else:
-            notes.append(f"本机视觉参数：{asdict(self._params())}")
-            notes.append(self.info_label.text())
-        document = QTextDocument()
-        document.setDefaultFont(view.font())
-        document.setPlainText("\n".join(notes))
-        document.setTextWidth(snapshot.width())
-        image = snapshot.toImage().convertToFormat(QImage.Format_RGB888)
-        painter = QPainter(image)
-        text_height = math.ceil(document.size().height())
-        text_top = max(0, image.height() - text_height)
-        painter.fillRect(0, text_top, image.width(), text_height, Qt.black)
-        painter.translate(0, text_top)
-        context = QAbstractTextDocumentLayout.PaintContext()
-        context.palette.setColor(QPalette.Text, Qt.white)
-        document.documentLayout().draw(painter, context)
-        painter.end()
-        pixels = np.ndarray((image.height(), image.width(), 3), np.uint8,
-                            buffer=image.bits(), strides=(image.bytesPerLine(), 3, 1))
-        frame = cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
-        return cv2.copyMakeBorder(frame, 0, frame.shape[0] % 2,
-                                 0, frame.shape[1] % 2, cv2.BORDER_CONSTANT, value=(255, 255, 255))
-
-    def _record_board_frame(self) -> None:
-        if self.recording_board:
-            self._write_recording_frame()
+        frame = self.current_frame
+        gray = frame.copy() if frame.ndim == 2 else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        # MJPEG要求偶数尺寸；仅在奇数宽高时复制最外侧一行/列，不画任何叠加内容。
+        return cv2.copyMakeBorder(gray, 0, gray.shape[0] % 2,
+                                 0, gray.shape[1] % 2, cv2.BORDER_REPLICATE)
 
     def _write_recording_frame(self, frame: np.ndarray | None = None) -> None:
         if self.recording is None:
@@ -1024,7 +973,7 @@ class VisionHost(QMainWindow):
                                    interpolation=cv2.INTER_AREA)
                 frame = cv2.copyMakeBorder(frame, 0, height - frame.shape[0],
                                           0, width - frame.shape[1], cv2.BORDER_CONSTANT,
-                                          value=(255, 255, 255))
+                                          value=255)
             self.recording.write(frame)
             self.recorded_frames += 1
         except cv2.error:
@@ -1036,7 +985,6 @@ class VisionHost(QMainWindow):
             self.recording.release()
             self.recording = None
         self.recording_size = None
-        self.recording_board = False
         self.record_button.setText("录制实时画面")
         if self._board_raw_url and self.workspace_tabs.currentIndex() == 0:
             self.stream.stop()

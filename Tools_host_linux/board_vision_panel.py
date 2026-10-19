@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
@@ -21,8 +21,6 @@ from mjpeg_stream import MjpegStream
 
 
 class BoardVisionDialog(QDialog):
-    image_received = Signal()
-
     def __init__(self, canvas_class, parent=None,
                  debug_port: int = 8091, image_port: int = 8081,
                  embedded: bool = False) -> None:
@@ -470,7 +468,6 @@ class BoardVisionDialog(QDialog):
                 self.canvas.set_frame(frame)
                 self._last_image_at = time.monotonic()
                 self._image_count += 1
-                self.image_received.emit()
         now = time.monotonic()
         elapsed = now - self._image_fps_since
         if elapsed >= 1:
