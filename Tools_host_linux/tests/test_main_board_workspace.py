@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cv2
 import numpy as np
+from PySide6.QtNetwork import QAbstractSocket
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -109,10 +110,27 @@ class MainBoardWorkspaceTests(unittest.TestCase):
             self.assertEqual(tuple(saved[100, 100]), (20, 30, 40))
         self.assertFalse(self.raw_stream.active)
         self.assertIsNone(self.host._pending_raw_action)
+        for _ in range(2):
+            self.host.workspace_tabs.setCurrentIndex(1)
+            self.assertTrue(self.raw_stream.active)
+            self.assertFalse(self.overlay_stream.active)
+            self.assertIsNone(self.host.board_debug_dialog.canvas._image)
+            self.assertEqual(self.host.board_debug_dialog.socket.state(),
+                             QAbstractSocket.UnconnectedState)
+            self.wait_for(lambda: self.board.client.state() == QAbstractSocket.UnconnectedState)
+            count = len(self.board.commands)
+            QTest.qWait(150)
+            self.assertEqual(len(self.board.commands), count)
+            self.assertIsNotNone(self.host.current_frame)
+            self.host.workspace_tabs.setCurrentIndex(0)
+            self.assertFalse(self.raw_stream.active)
+            self.assertFalse(self.host._teleop_video_ready())
+            self.wait_for(lambda: self.overlay_stream.active and self.host._teleop_video_ready())
         self.host.workspace_tabs.setCurrentIndex(1)
-        self.assertTrue(self.raw_stream.active)
+        self.host.disconnect_stream()
         self.host.workspace_tabs.setCurrentIndex(0)
         self.assertFalse(self.raw_stream.active)
+        self.assertFalse(self.overlay_stream.active)
 
     def test_board_recording_uses_gray_raw_frames_without_overlays(self):
         raw = np.full((240, 320, 3), (20, 30, 40), np.uint8)

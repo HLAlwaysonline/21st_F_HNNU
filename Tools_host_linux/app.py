@@ -553,11 +553,14 @@ class VisionHost(QMainWindow):
         self.teleop_dock.hide_controls()
         if self.source_mode == "live" and self._board_raw_url:
             self._pending_raw_action = None
-            if self.recording is None:
-                self.stream.stop()
-                if index != 0:
-                    self.stream_sequence = 0
-                    self.stream.start(self._board_raw_url)
+            self.stream.stop()
+            if index == 0:
+                self.board_debug_dialog.connect_board()
+            else:
+                self.board_debug_dialog.disconnect_board()
+                self._clear_display()
+                self.stream_sequence = 0
+                self.stream.start(self._board_raw_url)
         board_mode = index == 0
         self.view_toolbar.setVisible(not board_mode)
         self.local_view_controls.setVisible(not board_mode)
