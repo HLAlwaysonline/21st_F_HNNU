@@ -95,6 +95,31 @@ class TeleopPanel(QGroupBox):
         connection_row.addStretch(1)
         layout.addLayout(connection_row)
 
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(8)
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItems(["手动遥控", "自动巡航"])
+        self.mode_combo.setFixedWidth(135)
+        mode_row.addWidget(QLabel("控制模式"))
+        mode_row.addWidget(self.mode_combo)
+        self.cruise_controls = QWidget()
+        cruise_row = QHBoxLayout(self.cruise_controls)
+        cruise_row.setContentsMargins(0, 0, 0, 0)
+        cruise_row.setSpacing(8)
+        self.gear_combo = QComboBox()
+        self.gear_combo.addItems([f"{gear} 档（待标定）" for gear in range(1, 6)])
+        self.gear_combo.setFixedWidth(160)
+        self.cruise_start_button = QPushButton("启动巡航（暂不可用）")
+        self.cruise_start_button.setEnabled(False)
+        self.cruise_note = QLabel("巡航控制流程尚未接入；各档速度待标定。")
+        self.cruise_note.setWordWrap(True)
+        for widget in (QLabel("速度档位"), self.gear_combo,
+                       self.cruise_start_button, self.cruise_note):
+            cruise_row.addWidget(widget)
+        mode_row.addWidget(self.cruise_controls)
+        mode_row.addStretch(1)
+        layout.addLayout(mode_row)
+
         drive_row = QHBoxLayout()
         drive_row.setSpacing(8)
         self.direction_buttons: dict[str, QPushButton] = {}
@@ -124,7 +149,12 @@ class TeleopPanel(QGroupBox):
         self.timer.timeout.connect(self._tick)
         self.timer.start()
         QApplication.instance().installEventFilter(self)
+        self.mode_combo.currentIndexChanged.connect(self._mode_changed)
         self._refresh_controls()
+
+    def _mode_changed(self, index: int) -> None:
+        self.disarm("已切回手动遥控，请重新启用 WASD" if index == 0
+                    else "自动巡航尚未接入，暂不可启动")
 
     def suggest_host(self, source: str) -> None:
         if self.socket.state() != QAbstractSocket.UnconnectedState:
@@ -138,15 +168,18 @@ class TeleopPanel(QGroupBox):
             self.host_edit.setText(host)
 
     def _refresh_controls(self) -> None:
+        manual = self.mode_combo.currentIndex() == 0
+        self.setTitle("小车遥控（按住行驶，松开停车）" if manual else "自动巡航（尚未接入）")
+        self.cruise_controls.setVisible(not manual)
         connected = self.socket.state() != QAbstractSocket.UnconnectedState
         self.connect_button.setText("断开遥控" if connected else "连接遥控")
         self.host_edit.setEnabled(not connected)
         self.port_spin.setEnabled(not connected)
-        self.power_spin.setEnabled(not (self._armed or self._arming))
-        self.arm_button.setEnabled(self._ready and not self._disarming)
+        self.power_spin.setEnabled(manual and not (self._armed or self._arming))
+        self.arm_button.setEnabled(manual and self._ready and not self._disarming)
         self.arm_button.setText("停用 WASD" if self._armed or self._arming else "启用 WASD")
         for button in self.direction_buttons.values():
-            button.setEnabled(self._armed)
+            button.setEnabled(manual and self._armed)
 
     def _clear_inputs(self) -> None:
         self._keys.clear()
@@ -227,7 +260,8 @@ class TeleopPanel(QGroupBox):
     def _context_ok(self) -> bool:
         app = QApplication.instance()
         return (
-            app.activeWindow() is self._main_window
+            self.mode_combo.currentIndex() == 0
+            and app.activeWindow() is self._main_window
             and self.isVisible()
             and self._main_window.isVisible()
             and not self._main_window.isMinimized()
@@ -238,6 +272,8 @@ class TeleopPanel(QGroupBox):
         )
 
     def _toggle_arm(self) -> None:
+        if self.mode_combo.currentIndex() != 0:
+            return
         if self._armed or self._arming:
             self.disarm("遥控已停用")
             return
@@ -274,7 +310,8 @@ class TeleopPanel(QGroupBox):
     def _send_drive(self) -> None:
         if not self._armed:
             return
-        left, right = wheel_pwm(self._keys | self._mouse_keys, self.power_spin.value())
+        left, right = (wheel_pwm(self._keys | self._mouse_keys, self.power_spin.value())
+                       if self.mode_combo.currentIndex() == 0 else (0, 0))
         self._seq += 1
         self._last_drive = time.monotonic()
         if self._write(f"DRIVE {self._seq} {left} {right}\n"):
@@ -329,7 +366,9 @@ class TeleopPanel(QGroupBox):
             self.power_spin.setMaximum(int(match[1]))
             self._ready = True
             self._deadline = 0.0
-            self.status_label.setText("遥控已连接 · 未启用，点击“启用 WASD”后按住 WASD 行驶")
+            self.status_label.setText("遥控已连接 · 未启用，点击“启用 WASD”后按住 WASD 行驶"
+                                      if self.mode_combo.currentIndex() == 0 else
+                                      "遥控已连接 · 自动巡航尚未接入，暂不可启动")
             self._refresh_controls()
             return
         if line == "ARMED":
