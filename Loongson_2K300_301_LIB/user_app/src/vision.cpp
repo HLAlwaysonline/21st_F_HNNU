@@ -477,7 +477,7 @@ bool stream_gray_http(void (*on_frame)())
                             << " R_stop=" << static_cast<int>(right_border.stop_reason)
                             << '\n';
                     }
-                    draw_guidance_path(overlay, trace, cross, guidance);
+                    draw_guidance_path(overlay, left_path, right_path, trace, cross, guidance);
                     cv::putText(overlay, std::string("GUIDE ") + guidance.reason,
                         cv::Point(5, 14), cv::FONT_HERSHEY_SIMPLEX, 0.35,
                         path.valid ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 1);
@@ -516,7 +516,7 @@ bool stream_gray_http(void (*on_frame)())
                         }
                         cv::Mat trace_debug;
                         cv::cvtColor(binary, trace_debug, cv::COLOR_GRAY2BGR);
-                        draw_guidance_path(trace_debug, trace, cross, guidance);
+                        draw_guidance_path(trace_debug, left_path, right_path, trace, cross, guidance);
                         if (!cv::imwrite("vision_gray.png", upright) ||
                             !cv::imwrite("vision_binary.png", binary) ||
                             !cv::imwrite("vision_start.png", start_debug) ||

@@ -66,10 +66,14 @@ void normal(const GuidancePath& p, PathSource source)
 int main()
 {
     using namespace vision;
-    // 所有来源同时存在时，只显示选中的一条；无效帧不显示历史路径。
+    // 左右边界/补线与选中中线均为1像素；无效帧保留本帧边界，不画中线。
+    const std::vector<cv::Point2f> shown_left{{2, 30}, {2, 10}};
+    const std::vector<cv::Point2f> shown_right{{38, 30}, {38, 10}};
     RoadTrace shown_pair;
     shown_pair.center = {{10, 30}, {10, 10}};
     CrossStraightPath shown_cross;
+    shown_cross.trace.left = {{15, 30}, {15, 10}};
+    shown_cross.trace.right = {{25, 30}, {25, 10}};
     shown_cross.trace.center = {{20, 30}, {20, 10}};
     GuidancePath shown;
     shown.center = {{30, 30}, {30, 10}};
@@ -80,13 +84,17 @@ int main()
             shown.result.source = source;
             shown.result.valid = valid;
             cv::Mat image(40, 40, CV_8UC3, cv::Scalar(0)), expected = image.clone();
+            const bool bridge = valid && source == PathSource::CrossStraight;
+            const int lx = bridge ? 15 : 2, rx = bridge ? 25 : 38;
+            cv::line(expected, {lx, 30}, {lx, 10}, cv::Scalar(255, 0, 255), 1);
+            cv::line(expected, {rx, 30}, {rx, 10}, cv::Scalar(255, 255, 0), 1);
             if (valid && source != PathSource::None)
             {
                 const int x = source == PathSource::ObservedPair ? 10 :
                     source == PathSource::CrossStraight ? 20 : 30;
                 cv::line(expected, {x, 30}, {x, 10}, cv::Scalar(0, 255, 0), 1);
             }
-            draw_guidance_path(image, shown_pair, shown_cross, shown);
+            draw_guidance_path(image, shown_left, shown_right, shown_pair, shown_cross, shown);
             assert(cv::norm(image, expected, cv::NORM_INF) == 0);
         }
     Scene s;

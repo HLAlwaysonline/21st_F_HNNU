@@ -20,8 +20,11 @@ struct GuidancePath
     const char* reason = "NO_PATH";
 };
 
-// 只画本帧有效结果实际采用的中线，不绘制未选候选或沿用失效帧路径。
-void draw_guidance_path(cv::Mat& image, const RoadTrace& observed,
+// 1像素左右边界和有效选中中线；选中十字时画对应补线，不画旧法线候选。
+// 失效帧仍显示本帧观测边界，但不绘制中线或沿用历史路径。
+void draw_guidance_path(cv::Mat& image,
+                        const std::vector<cv::Point2f>& left,
+                        const std::vector<cv::Point2f>& right, const RoadTrace& observed,
                         const CrossStraightPath& cross, const GuidancePath& guidance);
 
 // 参考patch_line截取可信段；入环/环内允许保留连续弯曲段。

@@ -6,30 +6,44 @@
 
 namespace vision
 {
-void draw_guidance_path(cv::Mat& image, const RoadTrace& observed,
+void draw_guidance_path(cv::Mat& image,
+                        const std::vector<cv::Point2f>& left,
+                        const std::vector<cv::Point2f>& right, const RoadTrace& observed,
                         const CrossStraightPath& cross, const GuidancePath& guidance)
 {
-    if (image.empty() || image.type() != CV_8UC3 || !guidance.result.valid) return;
-    std::vector<cv::Point> normal;
-    const std::vector<cv::Point>* center = nullptr;
-    switch (guidance.result.source)
+    if (image.empty() || image.type() != CV_8UC3) return;
+    const auto draw = [&](const auto& points, const cv::Scalar& color)
     {
-    case PathSource::ObservedPair: center = &observed.center; break;
-    case PathSource::CrossStraight: center = &cross.trace.center; break;
-    case PathSource::LeftNormal: case PathSource::RightNormal:
-        normal.reserve(guidance.center.size());
-        for (const auto& p : guidance.center)
+        std::vector<cv::Point> pixels;
+        pixels.reserve(points.size());
+        for (const auto& p : points)
         {
             if (!std::isfinite(p.x) || !std::isfinite(p.y) ||
                 p.x < 0 || p.x >= image.cols || p.y < 0 || p.y >= image.rows) return;
-            normal.emplace_back(static_cast<int>(std::lround(p.x)),
+            pixels.emplace_back(static_cast<int>(std::lround(p.x)),
                                 static_cast<int>(std::lround(p.y)));
         }
-        center = &normal;
-        break;
+        if (pixels.size() > 1) cv::polylines(image, pixels, false, color, 1, cv::LINE_8);
+    };
+    if (guidance.result.valid && guidance.result.source == PathSource::CrossStraight)
+    {
+        draw(cross.trace.left, cv::Scalar(255, 0, 255));
+        draw(cross.trace.right, cv::Scalar(255, 255, 0));
+    }
+    else
+    {
+        draw(left, cv::Scalar(255, 0, 255));
+        draw(right, cv::Scalar(255, 255, 0));
+    }
+    if (!guidance.result.valid) return;
+    const cv::Scalar green(0, 255, 0);
+    switch (guidance.result.source)
+    {
+    case PathSource::ObservedPair: draw(observed.center, green); break;
+    case PathSource::CrossStraight: draw(cross.trace.center, green); break;
+    case PathSource::LeftNormal: case PathSource::RightNormal: draw(guidance.center, green); break;
     default: return;
     }
-    if (center->size() > 1) cv::polylines(image, *center, false, cv::Scalar(0, 255, 0), 1);
 }
 
 BorderTrace guidance_border_segment(const GuidanceBorder& border, bool follow_curve)
