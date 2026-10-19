@@ -154,6 +154,11 @@ int main()
     c = centered.cross.corners; c.upper_left.x = -1;
     assert(bridge_cross_corners(binary, centered.start, centered.left, centered.right,
                                 c, centered.config).reason == CrossReason::BadGeometry);
+    c = centered.cross.corners;
+    c.lower_left.y = c.lower_right.y = 230;
+    c.upper_left.y = c.upper_right.y = 200;
+    assert(bridge_cross_corners(binary, centered.start, {}, {}, c,
+                                centered.config).reason == CrossReason::BadGeometry);
     auto malformed = centered.left; malformed.clear();
     assert(bridge_cross_corners(binary, centered.start, malformed, centered.right,
         centered.cross.corners, centered.config).reason == CrossReason::NoApproach);
@@ -164,6 +169,60 @@ int main()
         centered.cross.corners, bad_config).reason == CrossReason::BadInput);
     assert(cross_entry_corner({{100, 130}}, {{99, -100}}, {CornerType::Lower}) == cv::Point2f(-1, -1));
     assert(cross_entry_corner({{100, 130}}, {{0, -100}}, {CornerType::Unknown}) == cv::Point2f(-1, -1));
+    // 接近十字后，下角仍在完整视野内，但已贴近/越过189行；车头不得作为内侧路边。
+    for (int lower_y : {184, 204})
+    {
+        cv::Mat close(240, 320, CV_8UC1, cv::Scalar(0));
+        for (int y = 60; y < 240; ++y)
+        {
+            const int l = y < 103 ? static_cast<int>(123 + 0.35f * (y - 103)) :
+                y < lower_y ? 0 : static_cast<int>(std::lround(62 - 0.6f * (y - lower_y)));
+            const int r = y < 92 ? static_cast<int>(193 + 0.35f * (y - 92)) :
+                y < 217 ? 319 : 238;
+            close.row(y).colRange(l, r + 1).setTo(255);
+        }
+        close(cv::Rect(140, 194, 40, 46)).setTo(0); // 仅189行以下的车头遮挡
+        for (bool mirrored : {false, true})
+        {
+            cv::Mat image = close.clone();
+            if (mirrored) cv::flip(close, image, 1);
+            const int l = lower_y == 184 ? 59 : 0;
+            const StartLine start{true, 189, mirrored ? 0 : l, mirrored ? 319 - l : 319};
+            const auto recover = [&](const cv::Mat& input)
+            {
+                BorderTrace left_raw, right_raw;
+                trace_borders(input, start, left_raw, right_raw, 60);
+                const auto left = process_border(left_raw), right = process_border(right_raw);
+                const auto lc = find_corner_candidates(calculate_border_turns(left), true);
+                const auto rc = find_corner_candidates(calculate_border_turns(right), false);
+                return recover_cross_straight(input, start, left, right,
+                    cross_entry_corner(left, lc, classify_corners(left, lc)),
+                    cross_entry_corner(right, rc, classify_corners(right, rc)),
+                    centered.config, RingPhase::Normal);
+            };
+            const auto fixed = recover(image);
+            assert(fixed.reason == CrossReason::Ready);
+            const auto selected = select_cross_result(fixed, {}, start, centered.config, 320, 42, 123456);
+            assert(selected.valid && selected.source == PathSource::CrossStraight);
+            assert(fixed.corners.lower_left.x < fixed.corners.lower_right.x);
+            // 必须是外侧真实下角，不是车头140/180附近的角。
+            assert(fixed.corners.lower_left.x < 110 && fixed.corners.lower_right.x > 209);
+            auto missing = image.clone();
+            missing.rowRange(60, 110).setTo(0);
+            assert(recover(missing).reason != CrossReason::Ready);
+            auto blocked = image.clone();
+            blocked(cv::Rect(140, 120, 40, 10)).setTo(0);
+            const auto rejected = recover(blocked);
+            assert(!select_cross_result(rejected, {}, start, centered.config, 320, 42, 123456).valid);
+            auto unseen = image.clone();
+            unseen.rowRange(190, 240).setTo(kRoadInvalid);
+            assert(recover(unseen).reason != CrossReason::Ready);
+            assert(recover(cv::Mat(240, 320, CV_8UC1, cv::Scalar(255))).reason != CrossReason::Ready);
+            for (auto phase : {RingPhase::Entering, RingPhase::Inside})
+                assert(recover_cross_straight(image, start, {}, {}, {-1, -1}, {-1, -1},
+                    centered.config, phase).reason == CrossReason::RingActive);
+        }
+    }
     // 不把有限补线延伸到上角之外，也不借上一帧READY填缺角。
     centered.config.lookahead = 180;
     assert(!centered.result().valid);

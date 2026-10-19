@@ -81,17 +81,19 @@ CrossStraightPath bridge_cross_corners(const cv::Mat& binary, const StartLine& s
     result.reason = CrossReason::BadGeometry;
     if (!inside(c.lower_left, binary) || !inside(c.lower_right, binary) ||
         !inside(c.upper_left, binary) || !inside(c.upper_right, binary) ||
-        c.lower_left.y > start.y || c.lower_right.y > start.y ||
         c.lower_left.y - c.upper_left.y < 8 || c.lower_right.y - c.upper_right.y < 8 ||
         c.lower_left.x >= c.lower_right.x || c.upper_left.x >= c.upper_right.x)
         return result;
     result.entry_y = static_cast<int>(std::ceil(std::max(c.lower_left.y, c.lower_right.y)));
     // 只覆盖两条有限补线共同可见的行，不越过上角继续外推。
     result.exit_y = static_cast<int>(std::ceil(std::max(c.upper_left.y, c.upper_right.y)));
-    if (result.exit_y >= std::min(c.lower_left.y, c.lower_right.y)) return result;
+    if (result.exit_y > start.y ||
+        result.exit_y >= std::min(c.lower_left.y, c.lower_right.y)) return result;
     result.reason = CrossReason::NoApproach;
-    if (left.empty() || right.empty() || left.front() != cv::Point2f(start.left_x, start.y) ||
-        right.front() != cv::Point2f(start.right_x, start.y)) return result;
+    if ((c.lower_left.y <= start.y &&
+         (left.empty() || left.front() != cv::Point2f(start.left_x, start.y))) ||
+        (c.lower_right.y <= start.y &&
+         (right.empty() || right.front() != cv::Point2f(start.right_x, start.y)))) return result;
     std::size_t li = 0, ri = 0;
     RoadTrace bridge;
     for (int y = start.y; y >= result.exit_y; --y)
@@ -158,8 +160,37 @@ CrossStraightPath recover_cross_straight(const cv::Mat& binary,
         result.reason = CrossReason::BadInput;
         return result;
     }
-    if (!inside(lc, binary) || !inside(rc, binary) || lc.x >= rc.x ||
-        lc.y > start.y || rc.y > start.y) return result;
+    // 仅在入口碰边且缺下角时，从近处外侧白/黑边界补取本帧下角。
+    // 中间车头可遮挡白路，不能用“最大连续白段”的内侧边缘当作路边。
+    if ((!inside(lc, binary) || !inside(rc, binary)) &&
+        (start.left_x == 0 || start.right_x == binary.cols - 1))
+    {
+        bool tried_left = inside(lc, binary), tried_right = inside(rc, binary);
+        for (int y = binary.rows - 1; y > start.y && (!tried_left || !tried_right); y -= 4)
+        {
+            int l = 0, r = binary.cols - 1;
+            while (l < binary.cols && binary.at<unsigned char>(y, l) != kRoadWhite) ++l;
+            while (r >= 0 && binary.at<unsigned char>(y, r) != kRoadWhite) --r;
+            if (r - l + 1 < config.min_width) continue;
+            const bool take_left = !tried_left && l > 0 &&
+                road_pixel_at(binary, l - 1, y) == kRoadBlack;
+            const bool take_right = !tried_right && r < binary.cols - 1 &&
+                road_pixel_at(binary, r + 1, y) == kRoadBlack;
+            if (!take_left && !take_right) continue;
+            BorderTrace near_left, near_right;
+            trace_borders(binary, {true, y, l, r}, near_left, near_right, top_y);
+            const auto entry = [](const BorderTrace& border, bool side)
+            {
+                const auto path = process_border(border);
+                const auto corners = find_corner_candidates(calculate_border_turns(path), side);
+                return cross_entry_corner(path, corners, classify_corners(path, corners));
+            };
+            // ponytail: 每侧仅尝试最近闭合种子一次；更多重试须先核验收益与耗时。
+            if (take_left) { lc = entry(near_left, true); tried_left = true; }
+            if (take_right) { rc = entry(near_right, false); tried_right = true; }
+        }
+    }
+    if (!inside(lc, binary) || !inside(rc, binary) || lc.x >= rc.x) return result;
     result.candidate = true;
     result.corners.lower_left = lc; result.corners.lower_right = rc;
     result.entry_y = static_cast<int>(std::ceil(std::max(lc.y, rc.y)));
