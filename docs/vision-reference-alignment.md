@@ -1157,3 +1157,15 @@ start.cpp的patch_line/chose_line调用及find_road.cpp的patch_line，本次仅
 按ponytail full/review复用同一细线绘图，未发现额外简化项。本次属显示修订，
 不另计视觉模块，仍2/3；未部署、未开启动力，不重复宣称板端性能或十字通过。
 回放证据在03_Data/vision-thin-lines-20261019-ot3xih/。
+
+### 同模块显示追加：只画到前瞻行（2026-10-19）
+
+按用户要求，左右边界/十字补线及选中中线在首次到达本帧target_y时停止显示，
+包含该行、不显示更远处；跨行斜线使用OpenCV clipLine裁到交点，之后绕回近处
+的尾段也不接画。统一保持1像素。目标行非法时不绘制路线。仅修改共享绘图入口，
+识别仍用完整远端轮廓，未截断十字/环岛判断输入，实时图和首次保存图同步生效。
+重读参考start.cpp的patch_line/chose_line调用及find_road.cpp::patch_line，未变更
+算法对照结论。八项ASan/UBSan与main交叉构建通过；695帧三次回放的22项业务字段
+不变，前瞻行以上无扫线。逐像素测试覆盖各路径来源、斜线跨行/回绕和非法目标行。
+ponytail full/review复用现有绘图与OpenCV裁线，无额外简化项；同一显示模块仍2/3。
+未部署或运行电机。证据在03_Data/vision-lookahead-display-20261019-AeeP71/。

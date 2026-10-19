@@ -11,7 +11,8 @@ void draw_guidance_path(cv::Mat& image,
                         const std::vector<cv::Point2f>& right, const RoadTrace& observed,
                         const CrossStraightPath& cross, const GuidancePath& guidance)
 {
-    if (image.empty() || image.type() != CV_8UC3) return;
+    const int target_y = guidance.result.target_y;
+    if (image.empty() || image.type() != CV_8UC3 || target_y < 0 || target_y >= image.rows) return;
     const auto draw = [&](const auto& points, const cv::Scalar& color)
     {
         std::vector<cv::Point> pixels;
@@ -20,8 +21,20 @@ void draw_guidance_path(cv::Mat& image,
         {
             if (!std::isfinite(p.x) || !std::isfinite(p.y) ||
                 p.x < 0 || p.x >= image.cols || p.y < 0 || p.y >= image.rows) return;
-            pixels.emplace_back(static_cast<int>(std::lround(p.x)),
-                                static_cast<int>(std::lround(p.y)));
+            cv::Point pixel(static_cast<int>(std::lround(p.x)),
+                            static_cast<int>(std::lround(p.y)));
+            if (pixel.y < target_y)
+            {
+                if (!pixels.empty())
+                {
+                    auto previous = pixels.back();
+                    if (cv::clipLine(cv::Rect(0, target_y, image.cols, image.rows - target_y),
+                                     previous, pixel)) pixels.push_back(pixel);
+                }
+                break;
+            }
+            pixels.push_back(pixel);
+            if (pixel.y == target_y) break;
         }
         if (pixels.size() > 1) cv::polylines(image, pixels, false, color, 1, cv::LINE_8);
     };
