@@ -174,6 +174,13 @@ bool stream_gray_http(void (*on_frame)())
             std::uint64_t frame_number = 0, last_log_ms = 0;
             constexpr int kBorderTopY = 60;
 
+            // 固定安装姿态的已有点标定；只初始化一次，不逐帧逆透视整幅图。
+            const cv::Mat ground_H = make_ground_homography({
+                {134.49f, 125.89f}, {177.63f, 124.57f},
+                {184.23f, 148.47f}, {129.40f, 151.15f}}, 200.0f, 125.0f);
+            cv::Mat ground_inverse;
+            if (!ground_H.empty()) cv::invert(ground_H, ground_inverse);
+
             while (ls_system_running.load())
             {
                 cv::Mat gray = camera.get_frame_gray();
@@ -220,7 +227,10 @@ bool stream_gray_http(void (*on_frame)())
                     cross_entry_corner(right_path, right_corners, right_types),
                     config, RingPhase::Normal, frame_number + 1, timestamp_ms, kBorderTopY);
                 const auto guidance = select_guidance_path(
-                    binary, start, trace, cross, config, frame_number + 1, timestamp_ms, kBorderTopY);
+                    binary, start, trace, cross,
+                    {left_border, left_path, left_corners, left_types},
+                    {right_border, right_path, right_corners, right_types},
+                    ground_H, ground_inverse, config, frame_number + 1, timestamp_ms, kBorderTopY);
                 const auto& path = guidance.result;
 
                 auto diagnostic = diagnose_elements(trace, start, config);

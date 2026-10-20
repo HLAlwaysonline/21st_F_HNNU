@@ -111,11 +111,66 @@ int main()
     cross.reason = CrossReason::NoUpper; config.lookahead = 10;
     assert(select().result.source == PathSource::ObservedPair);
     config.lookahead = 65; cross = {}; observed = {};
-    // 删除旧法线推算后，单边不足的当前帧保持无效；不能偷偷恢复旧推断。
+    // 不提供地面几何和当前单侧边界时，不启用法线推断。
     p = select();
     assert(!p.result.valid && p.result.source == PathSource::None);
     assert(p.result.target_y == 124 && std::string(p.reason) == "NO_PAIR");
     config.lookahead = std::numeric_limits<int>::max();
     assert(!select().result.valid && std::string(select().reason) == "BAD_INPUT");
-    std::cout << "PASS: scan/cross-only selection, missing-path guards and thin lookahead display\n";
+    config.lookahead = 65;
+    BorderTrace only_left, missing;
+    only_left.stop_reason = BorderStopReason::ReachedLimit;
+    for (int y = 189; y >= 60; --y) only_left.points.emplace_back(80, y);
+    const auto filtered = process_border(only_left);
+    const std::vector<cv::Point2f> empty_path;
+    const std::vector<BorderTurn> empty_turns;
+    const std::vector<CornerType> empty_types;
+    const cv::Mat H = (cv::Mat_<double>(3, 3) << 4.45, 0, -500, 0, 4.45, 800, 0, 0, 1);
+    cv::Mat inverse; cv::invert(H, inverse);
+    const auto single = select_guidance_path(binary, start, observed, cross,
+        {only_left, filtered, empty_turns, empty_types},
+        {missing, empty_path, empty_turns, empty_types}, H, inverse, config, 42, 123456);
+    assert(single.result.valid && single.result.source == PathSource::LeftNormal);
+    assert(std::abs(single.result.center_x2 - 260) <= 1 && single.result.target_y == 124);
+    assert(!single.center.empty() && !single.result.left_visible && !single.result.right_visible);
+    BorderTrace only_right = only_left;
+    for (auto& point : only_right.points) point.x = 180;
+    const auto right_filtered = process_border(only_right);
+    const GuidanceBorder left_view{only_left, filtered, empty_turns, empty_types};
+    const GuidanceBorder right_view{only_right, right_filtered, empty_turns, empty_types};
+    const GuidanceBorder absent{missing, empty_path, empty_turns, empty_types};
+    const auto fallback = [&](const GuidanceBorder& l, const GuidanceBorder& r) {
+        return select_guidance_path(binary, start, observed, cross, l, r, H, inverse,
+            config, 42, 123456);
+    };
+    const auto mirrored = fallback(absent, right_view);
+    assert(mirrored.result.valid && mirrored.result.source == PathSource::RightNormal);
+    assert(std::abs(mirrored.result.center_x2 - 260) <= 1);
+    assert(!fallback(left_view, right_view).result.valid); // 两侧都完整却配对失败，不凭一侧猜测。
+    binary.row(150).setTo(0);
+    assert(!fallback(left_view, absent).result.valid); // 不穿过黑色岛心。
+    binary.colRange(80, 181).setTo(255);
+    const std::vector<BorderTurn> lower{{15, -90}};
+    const std::vector<CornerType> lower_type{CornerType::Lower};
+    assert(!fallback({only_left, filtered, lower, lower_type}, absent).result.valid);
+    BorderTrace invalid_tail = only_left;
+    invalid_tail.invalid_samples = 1; invalid_tail.invalid_side_indices = {50};
+    assert(!fallback({invalid_tail, filtered, empty_turns, empty_types}, absent).result.valid);
+    cross.candidate = true; cross.entry_y = 140; cross.reason = CrossReason::NoUpper;
+    assert(!fallback(left_view, absent).result.valid); // 不绕过十字等待。
+    cross.reason = CrossReason::Ready;
+    for (int y = 189; y >= 60; --y)
+    {
+        cross.trace.left.emplace_back(80, y); cross.trace.right.emplace_back(180, y);
+        cross.trace.center.emplace_back(130, y);
+    }
+    assert(fallback(left_view, absent).result.source == PathSource::CrossStraight);
+    cross = {};
+    assert(!select_guidance_path(binary, start, observed, cross, left_view, absent,
+        {}, {}, config, 42, 123456).result.valid);
+    cv::Mat single_overlay(240, 320, CV_8UC3, cv::Scalar(0));
+    draw_guidance_path(single_overlay, filtered, {}, observed, cross, single);
+    assert(single_overlay.at<cv::Vec3b>(124, 130) == cv::Vec3b(0, 255, 0));
+    assert(cv::norm(single_overlay.rowRange(0, 124), cv::NORM_INF) == 0);
+    std::cout << "PASS: scan/cross selection, on-demand single boundary and thin display\n";
 }

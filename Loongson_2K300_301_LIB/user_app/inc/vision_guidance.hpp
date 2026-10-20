@@ -5,9 +5,18 @@
 
 namespace vision
 {
+// 借用本帧已有边界和角点，单边推算不重新扫图。
+struct GuidanceBorder
+{
+    const BorderTrace& raw;
+    const std::vector<cv::Point2f>& path;
+    const std::vector<BorderTurn>& corners;
+    const std::vector<CornerType>& types;
+};
 struct GuidancePath
 {
     VisionResult result;
+    std::vector<cv::Point2f> center; // 仅选中的单边推算中线，用于统一细线显示。
     const char* reason = "NO_PATH";
 };
 
@@ -29,6 +38,14 @@ GuidancePath select_guidance_path(
     const cv::Mat& binary, const StartLine& start, const RoadTrace& observed,
     const CrossStraightPath& cross, const DebugConfig& config,
     std::uint64_t frame, std::uint64_t timestamp_ms,
+    int top_y = 60);
+
+// 有标定几何的正式入口：双边/十字无效时，才尝试唯一可信的一侧；H及逆矩阵由启动时传入。
+GuidancePath select_guidance_path(
+    const cv::Mat& binary, const StartLine& start, const RoadTrace& observed,
+    const CrossStraightPath& cross, const GuidanceBorder& left, const GuidanceBorder& right,
+    const cv::Mat& image_to_ground, const cv::Mat& ground_to_image,
+    const DebugConfig& config, std::uint64_t frame, std::uint64_t timestamp_ms,
     int top_y = 60);
 }
 #endif

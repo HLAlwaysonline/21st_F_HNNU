@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <cstring>
+#include <limits>
 
 namespace vision
 {
@@ -80,8 +82,109 @@ void draw_guidance_path(cv::Mat& image,
     {
     case PathSource::ObservedPair: draw(observed.center, green); break;
     case PathSource::CrossStraight: draw(cross.trace.center, green); break;
+    case PathSource::LeftNormal: case PathSource::RightNormal: draw(guidance.center, green); break;
     default: return;
     }
+}
+
+namespace
+{
+BorderTrace trusted_segment(const GuidanceBorder& border)
+{
+    BorderTrace segment;
+    const auto count = observed_border_size(border.raw);
+    if (count < 3 || border.path.empty() || border.corners.size() != border.types.size())
+        return segment;
+    std::size_t begin = 0, end = count;
+    std::size_t previous = 0;
+    for (std::size_t i = 0; i < border.corners.size(); ++i)
+    {
+        const auto index = border.corners[i].point_index;
+        if (index >= border.path.size() || (i && index <= previous) ||
+            border.types[i] == CornerType::Invalid ||
+            static_cast<unsigned>(border.types[i]) > static_cast<unsigned>(CornerType::Upper))
+            return {};
+        previous = index;
+        const auto& corner = border.path[index];
+        if (!std::isfinite(corner.x) || !std::isfinite(corner.y)) return {};
+        // 滤波点下标不等于原始点下标；在可靠前缀内就近对应，不能直接混用。
+        std::size_t nearest = begin;
+        double distance = std::numeric_limits<double>::infinity();
+        for (std::size_t j = begin; j < count; ++j)
+        {
+            const auto delta = cv::Point2f(border.raw.points[j]) - corner;
+            const double d = delta.dot(delta);
+            if (d < distance) { distance = d; nearest = j; }
+        }
+        if (distance > 25) return {}; // 滤波角应在原轮廓5像素以内，否则不推断
+        if (i == 0 && border.types[i] == CornerType::Upper)
+            begin = nearest;
+        else
+        {
+            end = nearest + 1; // 下角/未知角之后可能是横向支路，不能继续偏移
+            break;
+        }
+    }
+    if (end <= begin + 2) return segment;
+    segment.points.assign(border.raw.points.begin() + begin, border.raw.points.begin() + end);
+    // 新点列已截在首次I之前；不把原尾段的I计数/下标伪装成新点列下标。
+    segment.stop_reason = border.raw.stop_reason;
+    return segment;
+}
+
+GuidancePath normal_path(const cv::Mat& binary, const StartLine& start,
+                         const BorderTrace& segment, bool left_side,
+                         const cv::Mat& H, const cv::Mat& inverse,
+                         const DebugConfig& config, std::uint64_t frame,
+                         std::uint64_t timestamp, int top_y)
+{
+    GuidancePath output;
+    const auto ground = project_border_to_ground(segment, H,
+        cv::Rect(0, top_y, binary.cols, start.y - top_y + 1), binary.size());
+    const auto center = ground_path_to_image(make_ground_centerline(
+        process_ground_border(ground), 445.0f, left_side), inverse, binary.size());
+    if (center.size() < 3) return output;
+    const int target_y = start.y - config.lookahead;
+    // 允许法线近端落在起始行下方；只使用它与有效ROI相交的连续部分。
+    const int near_y = std::min(start.y, static_cast<int>(std::floor(center.front().y)));
+    // 不能只靠前瞻附近的一小截白线恢复路径：至少覆盖近端至前瞻跨度的3/4。
+    // 允许法线偏移造成少量近端缩短，不外推补齐；保守拒绝远处上角孤段。
+    if (near_y < start.y - config.lookahead / 4) return output;
+    std::size_t index = 0;
+    float target_x = -1;
+    for (int y = near_y; y >= target_y; --y)
+    {
+        float x = -1;
+        if (!sample_border_row(center, index, y, x) || x < 1 || x > binary.cols - 2)
+            return {};
+        const cv::Point pixel(static_cast<int>(std::lround(x)), y);
+        if (road_pixel_at(binary, pixel.x - 1, y) != kRoadWhite ||
+            road_pixel_at(binary, pixel.x, y) != kRoadWhite ||
+            road_pixel_at(binary, pixel.x + 1, y) != kRoadWhite) return {};
+        if (!output.center.empty())
+        {
+            const cv::Point previous(static_cast<int>(std::lround(output.center.back().x)), y + 1);
+            if (std::abs(x - output.center.back().x) > config.max_shift) return {};
+            // 连线穿过黑块/无效区也拒绝，不跳过坏行再接后面的白段。
+            cv::LineIterator pixels(binary, previous, pixel, 8);
+            for (int j = 0; j < pixels.count; ++j, ++pixels)
+                if (**pixels != kRoadWhite) return {};
+        }
+        output.center.emplace_back(x, static_cast<float>(y));
+        target_x = x;
+    }
+    auto& result = output.result;
+    result.frame = frame; result.timestamp_ms = timestamp;
+    result.valid = result.target_found = true;
+    result.target_y = target_y;
+    result.center_x2 = static_cast<int>(std::lround(2 * target_x));
+    result.deviation_x2 = result.center_x2 - binary.cols;
+    result.valid_rows = static_cast<int>(output.center.size());
+    // 只知道一侧及其法线中线，不伪造另一侧的实测可见性或实测像素路宽。
+    result.source = left_side ? PathSource::LeftNormal : PathSource::RightNormal;
+    output.reason = left_side ? "LEFT_NORMAL" : "RIGHT_NORMAL";
+    return output;
+}
 }
 
 GuidancePath select_guidance_path(
@@ -104,5 +207,31 @@ GuidancePath select_guidance_path(
     else
         output.reason = output.result.valid ? "OBSERVED_PAIR" : "NO_PAIR";
     return output;
+}
+
+GuidancePath select_guidance_path(
+    const cv::Mat& binary, const StartLine& start, const RoadTrace& observed,
+    const CrossStraightPath& cross, const GuidanceBorder& left, const GuidanceBorder& right,
+    const cv::Mat& H, const cv::Mat& inverse, const DebugConfig& config,
+    std::uint64_t frame, std::uint64_t timestamp, int top_y)
+{
+    auto output = select_guidance_path(binary, start, observed, cross, config, frame, timestamp, top_y);
+    if (output.result.valid || std::strcmp(output.reason, "NO_PAIR") != 0) return output;
+    if (H.type() != CV_64FC1 || H.size() != cv::Size(3, 3) || !cv::checkRange(H) ||
+        inverse.type() != CV_64FC1 || inverse.size() != cv::Size(3, 3) || !cv::checkRange(inverse))
+        return output;
+    const auto l = trusted_segment(left), r = trusted_segment(right);
+    const auto reaches_target = [&](const BorderTrace& segment) {
+        if (segment.points.size() < 3 ||
+            segment.points.front().y < start.y - config.lookahead / 4) return false;
+        return std::any_of(segment.points.begin(), segment.points.end(),
+            [&](cv::Point p) { return p.y <= start.y - config.lookahead; });
+    };
+    const bool use_left = reaches_target(l), use_right = reaches_target(r);
+    // ponytail: 只处理唯一可信侧；两侧都能覆盖却配对失败时，不用单边绕过原保护。
+    if (use_left == use_right) return output;
+    auto single = normal_path(binary, start, use_left ? l : r, use_left,
+        H, inverse, config, frame, timestamp, top_y);
+    return single.result.valid ? single : output;
 }
 }
