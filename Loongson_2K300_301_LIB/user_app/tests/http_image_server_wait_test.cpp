@@ -100,6 +100,20 @@ int main()
     lq_http_image_server server(18980);
     assert(server.is_running());
     assert(!server.has_clients());
+    // TCP may split the request target or headers at any byte.
+    const int fragmented = connect_local();
+    const char first[] = "GET /str";
+    assert(send(fragmented, first, sizeof(first) - 1, 0) == sizeof(first) - 1);
+    pollfd pending{fragmented, POLLIN, 0};
+    assert(poll(&pending, 1, 50) == 0); // Never answer an incomplete request.
+    const char rest[] = "eam HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    assert(send(fragmented, rest, sizeof(rest) - 1, 0) == sizeof(rest) - 1);
+    char header[1024];
+    const auto header_size = recv(fragmented, header, sizeof(header), 0);
+    assert(header_size > 0);
+    assert(std::string(header, header_size).find("multipart/x-mixed-replace") != std::string::npos);
+    shutdown(fragmented, SHUT_RDWR);
+    close(fragmented);
     const double before = cpu_ms();
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     const double idle_cpu = cpu_ms() - before;

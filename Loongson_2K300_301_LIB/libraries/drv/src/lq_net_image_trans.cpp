@@ -12,6 +12,29 @@
 
 namespace
 {
+// TCP is a byte stream: collect bounded headers within one total deadline.
+bool read_request(int fd, std::string& request, const std::atomic<bool>& running)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (request.find("\r\n\r\n") == std::string::npos)
+    {
+        if (!running.load() || !ls_system_running.load() || request.size() >= 8192) return false;
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0) return false;
+        pollfd event{fd, POLLIN, 0};
+        const int ready = poll(&event, 1, static_cast<int>(remaining));
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0 || !(event.revents & POLLIN)) return false;
+        char bytes[1024];
+        const auto count = recv(fd, bytes, std::min(sizeof(bytes), 8192 - request.size()), MSG_DONTWAIT);
+        if (count < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (count <= 0) return false;
+        request.append(bytes, static_cast<std::size_t>(count));
+    }
+    return true;
+}
+
 // 阻塞等待交给内核；SO_SNDTIMEO限制无进展的等待，shutdown负责退出唤醒。
 bool send_all(int fd, const void* data, std::size_t size,
               const std::atomic<bool>& running)
@@ -248,30 +271,36 @@ void lq_http_image_server::handle_client(int client_fd)
         lq_log_info("HTTP 客户端 %d 已断开：%s", client_fd, reason);
         this->clients_done_.notify_all();
     };
-    timeval request_timeout{2, 0};
-    setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &request_timeout, sizeof(request_timeout));
     // 接受的客户端为阻塞socket；避免旧帧大量堆积及小段发送等待确认。
     timeval send_timeout{3, 0};
     int buffer_size = 16 * 1024, no_delay = 1;
     setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
     setsockopt(client_fd, SOL_SOCKET, SO_SNDBUF, &buffer_size, sizeof(buffer_size));
     setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
-    char buffer[1024] = {0};
-    if (read(client_fd, buffer, sizeof(buffer) - 1) <= 0) {
+    std::string request;
+    if (!read_request(client_fd, request, this->running_)) {
         clean_client("读取请求失败");
         return;
     }
     // ====================== 过滤浏览器自动请求 ======================
-    if (strstr(buffer, "GET /favicon.ico") != nullptr) {
+    std::istringstream request_line(request.substr(0, request.find("\r\n")));
+    std::string method, target, version;
+    if (!(request_line >> method >> target >> version) ||
+        (version != "HTTP/1.0" && version != "HTTP/1.1")) {
+        clean_client("HTTP请求格式错误");
+        return;
+    }
+    target = target.substr(0, target.find('?'));
+    if (target == "/favicon.ico") {
         clean_client("favicon请求");
         return;
     }
-    if (strstr(buffer, "HEAD /") != nullptr) {
-        clean_client("HEAD请求");
+    if (method != "GET") {
+        clean_client("不支持的HTTP方法");
         return;
     }
     // 判断是否为MJPEG流请求以及超时时间
-    bool is_stream_request = strstr(buffer, "/stream") != nullptr;
+    bool is_stream_request = target == "/stream";
     const int CONNECTION_TIMEOUT = 45;
     if (is_stream_request) {
         // MJPEG 标准响应头
