@@ -125,6 +125,23 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.assertIn("观察距离必须小于", self.dialog.status_label.text())
         self.assertFalse(any(line.startswith("SET ") for line in self.board.commands))
 
+    def test_stalled_diagnostics_reconnect_without_reapplying_parameters(self):
+        self.board.send_state = False
+        self.dialog.connect_board()
+        self.wait_for(lambda: "GET" in self.board.commands)
+        self.dialog.threshold.setValue(137)
+        self.dialog._request_sent_at = time.monotonic() - 4
+        self.dialog._poll()
+        self.assertTrue(self.dialog.retry_timer.isActive())
+        self.board.send_state = True
+        self.dialog._retry_connection()
+        self.wait_for(lambda: self.dialog.applied_config is not None)
+        self.assertEqual(self.dialog.threshold.value(), 137)
+        self.assertFalse(any(line.startswith("SET ") for line in self.board.commands))
+        self.dialog.disconnect_board()
+        self.assertFalse(self.dialog.retry_timer.isActive())
+        self.assertFalse(self.dialog._want_connection)
+
     def test_single_border_path_does_not_claim_measured_width(self):
         self.dialog._handle_line("PATH 1 43 123457 1 124 322 2 0 60")
         self.assertIn("偏差 +1.0 px", self.dialog.path_label.text())

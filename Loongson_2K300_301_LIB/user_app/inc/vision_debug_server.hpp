@@ -24,8 +24,8 @@ class DebugServer
 
     private:
         void serve();
-        void command(int client, const std::string& line);
-        void send_state(int client);
+        bool command(int client, const std::string& line);
+        bool send_state(int client);
         std::atomic<bool>& app_running_;
         std::atomic<bool> stop_{false};
         int listener_ = -1;

@@ -16,14 +16,27 @@ namespace vision
 namespace
 {
 constexpr int kPort = 8091;
-// 发送文本行，末尾不包含换行符。
+// A response has one total deadline; never leave a partial line on a live session.
 bool send_line(int fd, const std::string& value)
     {
         std::size_t offset = 0;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
         while (offset < value.size())
         {
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count();
+            if (remaining <= 0) return false;
             const ssize_t count = send(fd, value.data() + offset,
-                                    value.size() - offset, MSG_NOSIGNAL);
+                                    value.size() - offset, MSG_NOSIGNAL | MSG_DONTWAIT);
+            if (count < 0 && errno == EINTR) continue;
+            if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            {
+                pollfd event{fd, POLLOUT, 0};
+                const int ready = poll(&event, 1, static_cast<int>(remaining));
+                if (ready < 0 && errno == EINTR) continue;
+                if (ready <= 0 || !(event.revents & POLLOUT)) return false;
+                continue;
+            }
             if (count <= 0) return false;
             offset += static_cast<std::size_t>(count);
         }
@@ -79,7 +92,7 @@ void DebugServer::publish(const ElementDiagnostic& result,
     applied_config_ = applied;
     }
 //========发送当前状态给客户端=========
-void DebugServer::send_state(int client)
+bool DebugServer::send_state(int client)
     {
     DebugConfig c;
     ElementDiagnostic d;
@@ -99,23 +112,21 @@ void DebugServer::send_state(int client)
             << c.bottom_skip << ' ' << c.min_width << ' ' << c.max_shift << ' '
             << c.lookahead << ' ' << c.cross_expand << ' ' << c.ring_expand << ' '
             << c.stable_limit << '\n';
-    send_line(client, out.str());
     std::ostringstream path_out;
     path_out << "PATH 1 " << path.frame << ' ' << path.timestamp_ms << ' '
              << int(path.valid) << ' ' << path.target_y << ' '
              << path.center_x2 << ' ' << path.deviation_x2 << ' '
              << path.road_width << ' ' << path.valid_rows << '\n';
-    send_line(client, path_out.str());
         const auto& usage = system_monitor_.latest();
         std::ostringstream system_out;
         system_out << "SYSTEM 1 " << usage.timestamp_ms << ' ' << usage.cpu_x100 << ' '
                    << usage.memory_used_kib << ' ' << usage.memory_total_kib << '\n';
-        send_line(client, system_out.str());
+        return send_line(client, out.str() + path_out.str() + system_out.str());
     }
 //========处理客户端命令=========
-void DebugServer::command(int client, const std::string& line)
+bool DebugServer::command(int client, const std::string& line)
     {
-        if (line == "GET") { send_state(client); return; }
+        if (line == "GET") return send_state(client);
         std::istringstream input(line);
         std::string verb, extra;
         DebugConfig c;
@@ -126,20 +137,18 @@ void DebugServer::command(int client, const std::string& line)
                     >> c.ring_expand >> c.stable_limit) ||
             (input >> extra) || (automatic != 0 && automatic != 1))
         {
-            send_line(client, "ERR syntax\n");
-            return;
+            return send_line(client, "ERR syntax\n");
         }
         c.auto_threshold = automatic == 1;
         if (!valid_debug_config(c))
         {
-            send_line(client, "ERR range\n");
-            return;
+            return send_line(client, "ERR range\n");
         }
         {
             std::lock_guard<std::mutex> lock(mutex_);
             config_ = c;
         }
-        send_state(client);
+        return send_state(client);
     }
 //========服务线程主循环=========
 void DebugServer::serve()
@@ -172,9 +181,11 @@ void DebugServer::serve()
                     if (client >= 0) close(client);
                     client = next;
                     incoming.clear();
-                    timeval timeout{0, 200000};
-                    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-                    send_line(client, "BOARDVISION 1\n");
+                    if (!send_line(client, "BOARDVISION 1\n"))
+                    {
+                        close(client);
+                        client = -1;
+                    }
                     // poll 中的第二个描述符仍是旧连接，下一轮再读新连接。
                     continue;
                 }
@@ -212,7 +223,13 @@ void DebugServer::serve()
                     std::string line = incoming.substr(0, pos);
                     incoming.erase(0, pos + 1);
                     if (!line.empty() && line.back() == '\r') line.pop_back();
-                    command(client, line);
+                    if (!command(client, line))
+                    {
+                        close(client);
+                        client = -1;
+                        incoming.clear();
+                        break;
+                    }
                 }
             }
         }

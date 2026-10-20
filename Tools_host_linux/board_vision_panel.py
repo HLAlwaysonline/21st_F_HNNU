@@ -38,6 +38,11 @@ class BoardVisionDialog(QDialog):
         self.socket.errorOccurred.connect(self._socket_error)
         self._input = bytearray()
         self._get_pending = False
+        self._request_sent_at = 0.0
+        self._want_connection = False
+        self.retry_timer = QTimer(self)
+        self.retry_timer.setSingleShot(True)
+        self.retry_timer.timeout.connect(self._retry_connection)
         self._last_state_at = 0.0
         self._last_frame = -1
         self._last_frame_at = 0.0
@@ -231,6 +236,8 @@ class BoardVisionDialog(QDialog):
         self._last_state_at = 0.0
         self._last_frame_at = 0.0
         self._last_image_at = 0.0
+        self._want_connection = True
+        self._request_sent_at = time.monotonic()
         self.socket.connectToHost(host, self.debug_port)
         self.status_label.setText("正在连接板端诊断服务…")
 
@@ -248,10 +255,12 @@ class BoardVisionDialog(QDialog):
         self.stream_sequence = 0
         self.stream.start(f"http://{host}:{self.image_port}/stream")
         self._get_pending = True
+        self._request_sent_at = time.monotonic()
         self.socket.write(b"GET\n")
         self.status_label.setText("已连接板端，等待 C++ 扫线结果…")
 
     def _disconnected(self) -> None:
+        self._request_sent_at = 0.0
         self.image_fps = 0.0
         self._clear_system_display("板端连接已断开")
         self.apply_button.setEnabled(False)
@@ -260,12 +269,37 @@ class BoardVisionDialog(QDialog):
         self.result_label.setText("板端结果：—")
         self.path_label.setText("板端前瞻偏差：—")
         self.status_label.setText(self._error_text or "板端诊断连接已断开。")
+        if self._want_connection and not self.retry_timer.isActive():
+            self.retry_timer.start(1500)
 
     def _socket_error(self, _error) -> None:
         self._error_text = "板端诊断连接失败：" + self.socket.errorString()
         self.status_label.setText(self._error_text)
+        self._recover_connection(self._error_text)
+
+    def _recover_connection(self, message: str) -> None:
+        if not self._want_connection:
+            return
+        self._error_text = message + "；正在重连，遥控需手动重新启用。"
+        self._request_sent_at = 0.0
+        self.socket.abort()
+        self.stream.stop()
+        self.apply_button.setEnabled(False)
+        self.canvas.set_frame(None)
+        self.status_label.setText(self._error_text)
+        if not self.retry_timer.isActive():
+            self.retry_timer.start(1500)
+
+    def _retry_connection(self) -> None:
+        if self._want_connection:
+            self.connect_board()
+            # Reconnect reads actual parameters but preserves unsent form edits.
+            self._initial_state = False
 
     def disconnect_board(self) -> None:
+        self._want_connection = False
+        self.retry_timer.stop()
+        self._request_sent_at = 0.0
         self._get_pending = False
         self.applied_config = None
         self.apply_button.setEnabled(False)
@@ -431,6 +465,7 @@ class BoardVisionDialog(QDialog):
         (version, frame, used, sy, sl, sr, ty, tl, tr, rows,
          left, right, candidate, *config) = values
         self._get_pending = False
+        self._request_sent_at = 0.0
         self.applied_config = tuple(config)
         self._last_state_at = time.monotonic()
         self.apply_button.setEnabled(True)
@@ -485,10 +520,15 @@ class BoardVisionDialog(QDialog):
             self._image_fps_since = now
 
     def _poll(self) -> None:
+        now = time.monotonic()
+        if self._want_connection and self._request_sent_at and now - self._request_sent_at > 3:
+            self._recover_connection("板端诊断请求超过 3 秒无有效应答")
+            return
         if self.socket.state() != QAbstractSocket.ConnectedState:
             return
         if not self._get_pending:
             self._get_pending = True
+            self._request_sent_at = now
             self.socket.write(b"GET\n")
         now = time.monotonic()
         if self._last_system_at and now - self._last_system_at > 3:
