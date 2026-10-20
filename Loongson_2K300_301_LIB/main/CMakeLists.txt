@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.16)    # 限制最低CMake版本
 
+# 单配置构建默认启用常规编译优化；显式选择Debug时仍保留用户设置。
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
 # 开关定义：1 启用 Aprilag，0 禁用 AprilTag
 set(ENABLE_APRILTAG 0 CACHE BOOL "是否启用 AprilTag 功能")
 
