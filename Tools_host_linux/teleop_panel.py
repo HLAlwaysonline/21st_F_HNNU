@@ -356,6 +356,9 @@ class TeleopPanel(QGroupBox):
     def _handle_line(self, line: str) -> None:
         now = time.monotonic()
         if not self._ready:
+            if line == "ERROR busy":
+                self._drop_connection("板端遥控服务已被另一条连接占用；请先断开旧遥控端，失效连接回收后重连")
+                return
             if line.startswith("VH1 READY "):
                 self._drop_connection("板端仍是配对码版本，请更新板端 main 后再连接")
                 return

@@ -38,6 +38,18 @@ constexpr int kMaxPwm = 4000;
 constexpr int kCommandTimeoutMs = 300;
 constexpr int kCameraTimeoutMs = 1000;
 constexpr std::size_t kMaxBuffer = 1024;
+// Reclaim dead TCP owners without allowing a second controller to take over.
+// These transport timeouts do not change the 300 ms motor watchdog.
+bool configure_control_socket(int fd)
+    {
+        const int yes = 1, idle = 3, interval = 1, probes = 3, unacked_ms = 5000;
+        return setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes)) == 0 &&
+               setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &yes, sizeof(yes)) == 0 &&
+               setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle)) == 0 &&
+               setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval)) == 0 &&
+               setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &probes, sizeof(probes)) == 0 &&
+               setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &unacked_ms, sizeof(unacked_ms)) == 0;
+    }
 //========获取当前时间的毫秒数=========
 std::int64_t now_ms()
     {
@@ -187,8 +199,11 @@ class ControlServer
                 close(fd);
                 return;
             }
-            int yes = 1;
-            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
+            if (!configure_control_socket(fd))
+            {
+                close(fd);
+                return;
+            }
             client_ = fd;
             incoming_.clear();
             outgoing_ = "VH2 READY " + std::to_string(kMaxPwm) + " 300\n";

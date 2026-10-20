@@ -381,6 +381,15 @@ class TeleopPanelTests(unittest.TestCase):
         self.wait_for(lambda: self.panel.socket.state() == QAbstractSocket.UnconnectedState)
         self.assertFalse(self.panel._armed)
 
+    def test_busy_service_is_reported_as_occupied(self):
+        self.board.banner = b"ERROR busy\n"
+        self.panel.connect_button.click()
+        self.wait_for(lambda: self.panel.socket.state() == QAbstractSocket.UnconnectedState)
+        self.assertIn("占用", self.panel.status_label.text())
+        self.assertNotIn("不兼容", self.panel.status_label.text())
+        self.assertFalse(self.panel._armed)
+        self.assertFalse(self.board.lines)
+
     def test_mouse_hold_release(self):
         self.arm()
         button = self.panel.direction_buttons["S"]

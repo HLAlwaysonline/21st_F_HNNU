@@ -5,6 +5,8 @@
 #include "../src/teleop.cpp"
 #include <cassert>
 #include <csignal>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -65,6 +67,21 @@ void await_output(std::atomic<int>& left, std::atomic<int>& right, int l, int r)
 
 int main(int argc, char** argv)
 {
+    const int probe = socket(AF_INET, SOCK_STREAM, 0);
+    assert(probe >= 0 && teleop::configure_control_socket(probe));
+    for (const auto& option : std::vector<std::pair<int, int>>{
+            {TCP_NODELAY, 1}, {TCP_KEEPIDLE, 3}, {TCP_KEEPINTVL, 1},
+            {TCP_KEEPCNT, 3}, {TCP_USER_TIMEOUT, 5000}})
+    {
+        int value = 0;
+        socklen_t size = sizeof(value);
+        assert(getsockopt(probe, IPPROTO_TCP, option.first, &value, &size) == 0);
+        assert(value == option.second);
+    }
+    int enabled = 0;
+    socklen_t size = sizeof(enabled);
+    assert(getsockopt(probe, SOL_SOCKET, SO_KEEPALIVE, &enabled, &size) == 0 && enabled == 1);
+    close(probe);
     const bool serve = argc == 3 && std::string(argv[1]) == "--serve";
     const int requested_port = serve ? std::stoi(argv[2]) : 0;
     assert(requested_port >= 0 && requested_port <= 65535);
