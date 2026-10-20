@@ -128,10 +128,9 @@ class MjpegStream:
                                 self._sequence += 1
                                 self._status = "正在接收图像"
             except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException) as exc:
-                if not stop.is_set():
-                    with self._lock:
-                        if not stop.is_set():
-                            self._status = f"图像流中断：{exc}；正在重连"
+                with self._lock:
+                    if not stop.is_set():
+                        self._status = f"图像流中断：{exc}；正在重连"
             finally:
                 with self._lock:
                     if self._stop is stop:

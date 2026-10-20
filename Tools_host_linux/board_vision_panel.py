@@ -530,7 +530,6 @@ class BoardVisionDialog(QDialog):
             self._get_pending = True
             self._request_sent_at = now
             self.socket.write(b"GET\n")
-        now = time.monotonic()
         if self._last_system_at and now - self._last_system_at > 3:
             self._clear_system_display("资源数据超过 3 秒未更新")
         elif not self._last_system_at and self._connected_at and now - self._connected_at > 3:
