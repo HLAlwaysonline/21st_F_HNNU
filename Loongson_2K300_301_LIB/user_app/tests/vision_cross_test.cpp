@@ -56,10 +56,8 @@ struct Pipeline
         cross = tracker ? tracker->update(image, start, left, right, lower_left, lower_right,
             config, phase, frame, 1000 + 30 * frame) :
             recover_cross_straight(image, start, left, right, lower_left, lower_right, config, phase);
-        RingStatus ring; ring.phase = phase; ring.observation_valid = true;
         guidance = select_guidance_path(image, start, observed, cross,
-            {l, left, lc, ltypes}, {r, right, rc, rtypes}, ring, {}, 445, config,
-            frame, 1000 + 30 * frame);
+            config, frame, 1000 + 30 * frame);
     }
     VisionResult result() const
     { return select_cross_result(cross, observed, start, config, 320, 42, 123456); }
