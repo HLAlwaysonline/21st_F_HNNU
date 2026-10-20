@@ -31,6 +31,7 @@ class FakeVisionBoard:
         self.commands = []
         self.config = (120, 1, 50, 12, 35, 65, 30, 25, 8)
         self.system_line = None
+        self.send_state = True
 
     def accept(self):
         self.client = self.server.nextPendingConnection()
@@ -46,6 +47,8 @@ class FakeVisionBoard:
             self.commands.append(command)
             if command.startswith("SET "):
                 self.config = tuple(map(int, command.split()[1:]))
+            if not self.send_state:
+                continue
             self.client.write(("STATE 1 42 119 189 100 220 124 70 250 "
                                "66 30 30 1 " +
                                " ".join(map(str, self.config)) + "\n").encode("ascii"))
@@ -96,6 +99,22 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.wait_for(lambda: self.board.config[2] == 55 and
                       self.dialog._pending_apply is None)
         self.assertIn("本次板端运行", self.dialog.status_label.text())
+
+    def test_unanswered_diagnostics_do_not_accumulate_get_requests(self):
+        self.board.send_state = False
+        self.dialog.connect_board()
+        self.wait_for(lambda: "GET" in self.board.commands)
+        self.dialog.timer.stop()
+        for _ in range(20):
+            self.dialog._poll()
+        QTest.qWait(20)
+        self.assertEqual(self.board.commands, ["GET"])
+        # 真实套接字收到迟到的合法状态后，下一轮才允许再请求。
+        self.board.client.write(("STATE 1 42 119 189 100 220 124 70 250 66 30 30 1 "
+                                + " ".join(map(str, self.board.config)) + "\n").encode())
+        self.wait_for(lambda: self.dialog.applied_config is not None)
+        self.dialog._poll()
+        self.wait_for(lambda: len(self.board.commands) == 2)
 
     def test_invalid_combination_is_not_sent(self):
         self.dialog.connect_board()

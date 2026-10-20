@@ -37,6 +37,7 @@ class BoardVisionDialog(QDialog):
         self.socket.readyRead.connect(self._read_lines)
         self.socket.errorOccurred.connect(self._socket_error)
         self._input = bytearray()
+        self._get_pending = False
         self._last_state_at = 0.0
         self._last_frame = -1
         self._last_frame_at = 0.0
@@ -244,6 +245,7 @@ class BoardVisionDialog(QDialog):
         self.apply_button.setEnabled(False)
         self.stream_sequence = 0
         self.stream.start(f"http://{host}:{self.image_port}/stream")
+        self._get_pending = True
         self.socket.write(b"GET\n")
         self.status_label.setText("已连接板端，等待 C++ 扫线结果…")
 
@@ -262,6 +264,7 @@ class BoardVisionDialog(QDialog):
         self.status_label.setText(self._error_text)
 
     def disconnect_board(self) -> None:
+        self._get_pending = False
         self.applied_config = None
         self.apply_button.setEnabled(False)
         self.stream.stop()
@@ -425,6 +428,7 @@ class BoardVisionDialog(QDialog):
             return
         (version, frame, used, sy, sl, sr, ty, tl, tr, rows,
          left, right, candidate, *config) = values
+        self._get_pending = False
         self.applied_config = tuple(config)
         self._last_state_at = time.monotonic()
         self.apply_button.setEnabled(True)
@@ -481,7 +485,9 @@ class BoardVisionDialog(QDialog):
     def _poll(self) -> None:
         if self.socket.state() != QAbstractSocket.ConnectedState:
             return
-        self.socket.write(b"GET\n")
+        if not self._get_pending:
+            self._get_pending = True
+            self.socket.write(b"GET\n")
         now = time.monotonic()
         if self._last_system_at and now - self._last_system_at > 3:
             self._clear_system_display("资源数据超过 3 秒未更新")
