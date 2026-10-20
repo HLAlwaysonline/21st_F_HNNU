@@ -3,7 +3,8 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
+import socket
 
 import cv2
 import numpy as np
@@ -14,6 +15,47 @@ from mjpeg_stream import MjpegStream
 
 
 class MjpegStreamTests(unittest.TestCase):
+    def test_stop_closes_stalled_body_and_header_connections(self):
+        for send_headers in (False, True):
+            with self.subTest(send_headers=send_headers):
+                entered, released, disconnected = Event(), Event(), Event()
+
+                class Handler(BaseHTTPRequestHandler):
+                    def log_message(self, *_args):
+                        pass
+
+                    def do_GET(self):
+                        if send_headers:
+                            self.send_response(200)
+                            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                            self.end_headers()
+                            self.wfile.flush()
+                        entered.set()
+                        self.connection.settimeout(1)
+                        try:
+                            if self.connection.recv(1) == b"":
+                                disconnected.set()
+                        except socket.timeout:
+                            pass
+                        released.wait(1)
+
+                server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+                Thread(target=server.serve_forever, daemon=True).start()
+                stream = MjpegStream()
+                try:
+                    stream.start(f"http://127.0.0.1:{server.server_port}/stream")
+                    self.assertTrue(entered.wait(1))
+                    worker = stream._thread
+                    stream.stop()
+                    self.assertTrue(disconnected.wait(0.5))
+                    self.assertFalse(worker.is_alive())
+                    self.assertEqual(stream.latest(0)[2], "未连接")
+                finally:
+                    stream.stop()
+                    released.set()
+                    server.shutdown()
+                    server.server_close()
+
     def test_receives_board_style_mjpeg(self):
         image = np.full((20, 30, 3), 180, dtype=np.uint8)
         ok, encoded = cv2.imencode(".jpg", image)
