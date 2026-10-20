@@ -70,6 +70,12 @@ link_directories(
 # 由源文件生成一个可执行程序
 add_executable(${PROJECT_NAME} ${SRC})
 
+# 独立板端检查：只链接MPU6050驱动，不启动摄像头、遥控或电机。
+add_executable(mpu6050_check
+    ${PROJECT_SOURCE_DIR}/../user_app/tests/mpu6050_check.cpp
+    ${PROJECT_SOURCE_DIR}/../user_app/src/mpu6050.cpp)
+target_link_libraries(mpu6050_check PRIVATE pthread)
+
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${PROJECT_SOURCE_DIR}/../libraries/drv/inc  # ncnn 头文件路径
     ${OPENCV_INCLUDE_DIRS}                      # OpenCV 头文件路径
