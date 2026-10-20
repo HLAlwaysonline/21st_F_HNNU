@@ -8,6 +8,27 @@
 int main()
 {
     using namespace vision;
+    // 绘图消费真实候选索引和分类，不改点列；远于前瞻行的拐点也可见。
+    const std::vector<cv::Point2f> corner_points{{80, 90}, {240, 80}, {160, 150}};
+    const std::vector<BorderTurn> corners{{0, -90}, {1, 90}, {2, -85}};
+    const std::vector<CornerType> types{CornerType::Lower, CornerType::Upper, CornerType::Unknown};
+    for (bool left_side : {false, true})
+    {
+        cv::Mat marked(240, 320, CV_8UC3, cv::Scalar(0));
+        draw_detected_corners(marked, corner_points, corners, types, left_side);
+        const cv::Vec3b color(255, left_side ? 0 : 255, left_side ? 255 : 0);
+        for (const auto& point : corner_points)
+            assert(marked.at<cv::Vec3b>(static_cast<int>(point.y), static_cast<int>(point.x) + 4) == color);
+    }
+    cv::Mat unmarked(240, 320, CV_8UC3, cv::Scalar(0));
+    draw_detected_corners(unmarked, corner_points, corners, {}, true);
+    draw_detected_corners(unmarked, corner_points, {{99, 90}}, {CornerType::Lower}, true);
+    draw_detected_corners(unmarked, corner_points, corners,
+        std::vector<CornerType>(3, CornerType::Invalid), true);
+    draw_detected_corners(unmarked, {{-1, 20}, {20, std::numeric_limits<float>::quiet_NaN()}},
+        {{0, 90}, {1, 90}}, {CornerType::Lower, CornerType::Upper}, false);
+    assert(cv::norm(unmarked, cv::NORM_INF) == 0);
+
     // 左右边界/补线与选中中线均为1像素；无效帧保留本帧边界，不画中线。
     const std::vector<cv::Point2f> shown_left{{2, 30}, {2, 10}};
     const std::vector<cv::Point2f> shown_right{{38, 30}, {38, 10}};

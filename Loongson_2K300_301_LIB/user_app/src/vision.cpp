@@ -250,6 +250,8 @@ bool stream_gray_http(void (*on_frame)())
                         cv::Mat overlay;
                         cv::cvtColor(upright, overlay, cv::COLOR_GRAY2BGR);
                         draw_guidance_path(overlay, left_path, right_path, trace, cross, guidance);
+                        draw_detected_corners(overlay, left_path, left_corners, left_types, true);
+                        draw_detected_corners(overlay, right_path, right_corners, right_types, false);
                         cv::putText(overlay, std::string("GUIDE ") + guidance.reason,
                             {5, 14}, cv::FONT_HERSHEY_SIMPLEX, 0.35,
                             path.valid ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 1);

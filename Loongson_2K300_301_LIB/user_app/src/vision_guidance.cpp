@@ -1,9 +1,37 @@
 #include "vision_guidance.hpp"
 #include <opencv2/imgproc.hpp>
+#include <algorithm>
 #include <cmath>
+#include <string>
 
 namespace vision
 {
+void draw_detected_corners(cv::Mat& image, const std::vector<cv::Point2f>& points,
+    const std::vector<BorderTurn>& corners, const std::vector<CornerType>& types,
+    bool left_side)
+{
+    if (image.empty() || image.type() != CV_8UC3 || types.size() != corners.size()) return;
+    const cv::Scalar color = left_side ? cv::Scalar(255, 0, 255) : cv::Scalar(255, 255, 0);
+    for (std::size_t i = 0; i < corners.size(); ++i)
+    {
+        if (types[i] == CornerType::Invalid || corners[i].point_index >= points.size()) continue;
+        const auto& p = points[corners[i].point_index];
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || p.x < 0 || p.y < 0 ||
+            p.x > image.cols - 1 || p.y > image.rows - 1) continue;
+        const cv::Point pixel(static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y)));
+        const char type = types[i] == CornerType::Lower ? 'D' :
+                          types[i] == CornerType::Upper ? 'U' : '?';
+        const std::string label = std::string(left_side ? "L" : "R") + type + std::to_string(i + 1);
+        cv::circle(image, pixel, 4, color, 2, cv::LINE_8);
+        int baseline = 0;
+        const auto size = cv::getTextSize(label, cv::FONT_HERSHEY_SIMPLEX, 0.35, 1, &baseline);
+        const cv::Point text(std::max(0, std::min(pixel.x + 6, image.cols - size.width - 1)),
+            std::max(size.height + 1, std::min(pixel.y - 6, image.rows - baseline - 1)));
+        cv::putText(image, label, text, cv::FONT_HERSHEY_SIMPLEX, 0.35, cv::Scalar(0), 3);
+        cv::putText(image, label, text, cv::FONT_HERSHEY_SIMPLEX, 0.35, color, 1);
+    }
+}
+
 void draw_guidance_path(cv::Mat& image,
                         const std::vector<cv::Point2f>& left,
                         const std::vector<cv::Point2f>& right, const RoadTrace& observed,
