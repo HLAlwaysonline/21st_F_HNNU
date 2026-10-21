@@ -301,13 +301,10 @@ CornerType classify_corner(
 
             return types;
         }
-namespace
-{
 // 保留轮廓顺序，只取首次向上经过该行的交点；不能按 y 排序挑选回绕后的重复交点。
-// 两种点类型共享插值：原始点判断碰边，浮点采样点提供滤波后的坐标。
-template<class Point>
 // 取 points[index] 和 points[index+1] 之间的交点；index 不会越界。
-bool sample_row(const std::vector<Point>& points, std::size_t& index, int y, float& x)
+bool sample_border_row(const std::vector<cv::Point2f>& points,
+                       std::size_t& index, int y, float& x)
         {
             constexpr float epsilon = 1e-4f;
             while (index < points.size())
@@ -334,13 +331,6 @@ bool sample_row(const std::vector<Point>& points, std::size_t& index, int y, flo
             }
             return false;
         }
-}
-bool sample_border_row(const std::vector<cv::Point2f>& points,
-                       std::size_t& index, int y, float& x)
-{
-    return sample_row(points, index, y, x);
-}
-
 // 供后续控制模块读取的单帧路径结果。无效时不使用偏差值。
 RoadTrace make_road_trace(
     const BorderTrace& raw_left, const BorderTrace& raw_right,
