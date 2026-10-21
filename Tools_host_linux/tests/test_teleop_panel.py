@@ -187,7 +187,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.panel.cruise_start_button.click()
         self.wait_for(lambda: self.panel._armed)
         self.wait_for(lambda: any(line.startswith("CRUISE ") for line in self.board.lines))
-        self.assertIn("ARM_CRUISE 1400 150 5000 2500 2500 0", self.board.lines)
+        self.assertIn("ARM_CRUISE 1400 2000 5000 2500 2500 0", self.board.lines)
         self.assertFalse(self.board.drives())
         self.assertIn("PWM=0", self.panel.status_label.text())
         self.panel.cruise_start_button.click()
@@ -232,7 +232,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
         self.panel.cruise_start_button.click()
-        self.wait_for(lambda: "ARM_CRUISE 1400 150 5000 2500 2500 0" in self.board.lines)
+        self.wait_for(lambda: "ARM_CRUISE 1400 2000 5000 2500 2500 0" in self.board.lines)
         self.board.send("CRUISE_ARMED 1400 200 650 2500 2500 0\n")
         self.wait_for(lambda: not self.panel._ready)
         self.assertFalse(any(line.startswith("CRUISE ") for line in self.board.lines))
@@ -256,7 +256,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(any(line.startswith("ARM_CRUISE") for line in self.board.lines))
         self.panel.cruise_start_button.click()
         self.wait_for(lambda: self.panel._armed)
-        self.assertIn("ARM_CRUISE 1400 150 5000 1800 900 0", self.board.lines)
+        self.assertIn("ARM_CRUISE 1400 2000 5000 1800 900 0", self.board.lines)
         before = len(self.board.drives())
         self.press(Qt.Key_W)
         self.release(Qt.Key_W)
@@ -339,7 +339,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertEqual(self.panel.cruise_pwm_spin.value(), 2500)
         self.assertEqual(self.panel.turn_pwm_spin.value(), 5000)
         self.panel.turn_kp_spin.setValue(500)
-        self.assertEqual(self.panel.turn_kp_spin.value(), 50.0)
+        self.assertEqual(self.panel.turn_kp_spin.value(), 150.0)
         self.board.banner = b"VH2 READY 1600 300 CRUISE\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.panel.connect_button.click()
@@ -376,13 +376,13 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(self.panel._armed)
         self.panel.cruise_start_button.click()
         self.wait_for(lambda: self.panel._armed)
-        self.assertIn("ARM_CRUISE 1400 150 310 2500 2500 0", self.board.lines)
+        self.assertIn("ARM_CRUISE 1400 2000 310 2500 2500 0", self.board.lines)
         self.assertIn("KP3.1", self.panel.status_label.text())
 
     def test_kd_edit_requires_stop_and_new_confirmation(self):
         self.board.banner = b"VH2 READY 2500 300 CONTROL_PD_CHECK\n"
         self.panel.mode_combo.setCurrentIndex(1)
-        self.assertEqual(self.panel.turn_pwm_spin.value(), 150)
+        self.assertEqual(self.panel.turn_pwm_spin.value(), 2000)
         self.assertEqual(self.panel.turn_kd_spin.value(), 0)
         self.connect()
         self.panel.cruise_start_button.click()
@@ -391,7 +391,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.wait_for(lambda: not self.panel._disarming and not self.panel._armed)
         self.panel.cruise_start_button.click()
         self.wait_for(lambda: self.panel._armed)
-        self.assertIn("ARM_CRUISE 1400 150 5000 2500 2500 25", self.board.lines)
+        self.assertIn("ARM_CRUISE 1400 2000 5000 2500 2500 25", self.board.lines)
         self.assertIn("KD0.025", self.panel.status_label.text())
 
     def test_old_control_without_kd_is_rejected(self):
@@ -400,6 +400,37 @@ class TeleopPanelTests(unittest.TestCase):
         self.wait_for(lambda: not self.panel._ready and "KD调参" in self.panel.status_label.text())
         self.assertFalse(self.board.lines)
 
+    def test_signed_kp_endpoints_zero_and_default_turn_limit(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD_CHECK\n"
+        self.panel.mode_combo.setCurrentIndex(1)
+        self.assertEqual(self.panel.turn_pwm_spin.value(), 2000)
+        self.assertEqual(self.panel.turn_kp_spin.value(), 50)
+        self.assertEqual(self.panel.turn_kp_spin.minimum(), -150)
+        self.assertEqual(self.panel.turn_kp_spin.maximum(), 150)
+        self.connect()
+        for kp, token in ((-150, -15000), (0, 0), (150, 15000)):
+            self.panel.turn_kp_spin.setValue(kp)
+            self.panel.cruise_start_button.click()
+            self.wait_for(lambda: self.panel._armed)
+            self.assertIn(f"ARM_CRUISE 1400 2000 {token} 2500 2500 0", self.board.lines)
+            self.assertIn(f"KP{kp}", self.panel.status_label.text())
+            if kp < 0:
+                self.assertIn("警告", self.panel.cruise_note.text())
+            self.panel.stop_button.click()
+            self.wait_for(lambda: not self.panel._disarming)
+
+    def test_negative_kp_echo_must_preserve_sign(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD_CHECK\n"
+        self.board.send_arm = False
+        self.panel.mode_combo.setCurrentIndex(1)
+        self.panel.turn_kp_spin.setValue(-150)
+        self.connect()
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: "ARM_CRUISE 1400 2000 -15000 2500 2500 0" in self.board.lines)
+        self.board.send("CRUISE_ARMED 1400 2000 15000 2500 2500 0\n")
+        self.wait_for(lambda: not self.panel._ready)
+        self.assertFalse(any(line.startswith("CRUISE ") for line in self.board.lines))
+
     def test_wrong_kd_echo_does_not_enable_cruise(self):
         self.board.banner = b"VH2 READY 2500 300 CONTROL_PD_CHECK\n"
         self.board.send_arm = False
@@ -407,8 +438,8 @@ class TeleopPanelTests(unittest.TestCase):
         self.panel.turn_kd_spin.setValue(0.05)
         self.connect()
         self.panel.cruise_start_button.click()
-        self.wait_for(lambda: "ARM_CRUISE 1400 150 5000 2500 2500 50" in self.board.lines)
-        self.board.send("CRUISE_ARMED 1400 150 5000 2500 2500 0\n")
+        self.wait_for(lambda: "ARM_CRUISE 1400 2000 5000 2500 2500 50" in self.board.lines)
+        self.board.send("CRUISE_ARMED 1400 2000 5000 2500 2500 0\n")
         self.wait_for(lambda: not self.panel._ready)
         self.assertFalse(any(line.startswith("CRUISE ") for line in self.board.lines))
 
@@ -438,10 +469,10 @@ class TeleopPanelTests(unittest.TestCase):
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
         self.panel.cruise_start_button.click()
-        self.wait_for(lambda: "ARM_CRUISE 1400 150 5000 2500 2500 0" in self.board.lines)
+        self.wait_for(lambda: "ARM_CRUISE 1400 2000 5000 2500 2500 0" in self.board.lines)
         self.panel.stop_button.click()
         self.wait_for(lambda: "DISARM" in self.board.lines)
-        self.board.send("CRUISE_ARMED 1400 150 5000 2500 2500 0\nDISARMED\n")
+        self.board.send("CRUISE_ARMED 1400 2000 5000 2500 2500 0\nDISARMED\n")
         self.wait_for(lambda: not self.panel._disarming)
         self.assertFalse(self.panel._armed)
         self.assertFalse(any(line.startswith("CRUISE ") for line in self.board.lines))

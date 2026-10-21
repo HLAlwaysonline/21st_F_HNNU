@@ -21,10 +21,10 @@ struct Config
     int target_pwm = 1400; // 直行基础输出，不是速度目标或起转死区补偿。
     int max_pwm = 2500;
     int left_limit = 2500, right_limit = 2500;
-    int max_turn_pwm = 150; // 每侧修正上限，可超过基础PWM使内轮反转，单轮仍限幅±max_pwm。
+    int max_turn_pwm = 2000; // 每侧修正上限，可超过基础PWM使内轮反转，单轮仍限幅±max_pwm。
     double vision_gain = 2.0; // 每像素偏差对应的期望角速度。
     double max_yaw_dps = 90.0;
-    PidGains turn{50.0, 0.0, 0.0}; // 用户明确指定现有最大KP；未实车标定，不自动启用动力。
+    PidGains turn{50.0, 0.0, 0.0}; // KP默认50、可调−150～150；负值反转P项，未实车标定。
 };
 
 // 控制层不依赖相机或具体 IMU 芯片；运行层把最新结果复制到此处。
@@ -94,7 +94,7 @@ public:
     RemoteSession(const Config& config, bool drive, std::function<void(int, int)> write)
         : controller_(config), drive_(drive), write_(std::move(write)),
           max_pwm_(config.max_pwm), left_limit_(config.left_limit), right_limit_(config.right_limit) {}
-    const char* arm(std::uint64_t now, int target_pwm = 1400, int max_turn_pwm = 150, double turn_kp = 50.0,
+    const char* arm(std::uint64_t now, int target_pwm = 1400, int max_turn_pwm = 2000, double turn_kp = 50.0,
                     int left_limit = 2500, int right_limit = 2500, double turn_kd = 0.0);
     const char* arm_manual(int left_limit, int right_limit);
     const char* manual_drive(int left, int right, std::uint64_t now);

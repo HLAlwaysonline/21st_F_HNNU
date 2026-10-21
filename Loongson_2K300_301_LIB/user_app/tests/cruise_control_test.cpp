@@ -27,7 +27,7 @@ int main()
     constexpr std::uint64_t start = 1000000000;
     Config config;
     assert(config.turn.kp == 50.0); // 用户明确要求当前KP设为现有最大值。
-    assert(config.max_turn_pwm == 150 && config.turn.kd == 0.0);
+    assert(config.max_turn_pwm == 2000 && config.turn.kd == 0.0);
     config.turn.kp = 2.4; // 下列历史算例固定输入参数，不依赖默认值。
     config.max_turn_pwm = 200;
     auto input = good_input(start);
@@ -37,6 +37,18 @@ int main()
     config.gyro_z_sign = 1;
     assert(valid_config(config));
     assert(config.max_pwm == 2500); // 用户指定的新单轮绝对值上限。
+    Controller signed_kp(config);
+    auto kp_input = good_input(start);
+    kp_input.deviation_px = 10;
+    assert(signed_kp.configure_pwm(1400, 2000, -150));
+    auto kp_out = signed_kp.step(kp_input, start);
+    assert(kp_out.left_pwm == -600 && kp_out.right_pwm == 2500 && kp_out.turn_kp == -150);
+    assert(signed_kp.configure_pwm(1400, 2000, 150));
+    kp_out = signed_kp.step(kp_input, start);
+    assert(kp_out.left_pwm == 2500 && kp_out.right_pwm == -600);
+    assert(signed_kp.configure_pwm(1400, 2000, 0));
+    kp_out = signed_kp.step(kp_input, start);
+    assert(kp_out.left_pwm == 1400 && kp_out.right_pwm == 1400);
     Controller pd(config);
     assert(pd.configure_pwm(1400, 150, 2.4, 2500, 2500, 0.05));
     auto pd_input = good_input(start);
@@ -114,7 +126,7 @@ int main()
     assert(!cap_turn.configure_pwm(2501, 100));
     assert(!cap_turn.configure_pwm(1500, 0));
     assert(!cap_turn.configure_pwm(1500, 5001));
-    for (double kp : {0.0, 0.09, 50.01, std::numeric_limits<double>::infinity(),
+    for (double kp : {-150.01, 150.01, std::numeric_limits<double>::infinity(),
                       std::numeric_limits<double>::quiet_NaN()})
         assert(!cap_turn.configure_pwm(1500, 100, kp));
     const auto unchanged = cap_turn.step(good_input(start + 5000000), start + 5000000);

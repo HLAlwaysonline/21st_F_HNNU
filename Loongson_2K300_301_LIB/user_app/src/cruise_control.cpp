@@ -18,11 +18,11 @@ bool fresh(std::uint64_t timestamp, std::uint64_t now, std::uint64_t max_age)
     {
         return timestamp != 0 && timestamp <= now && now - timestamp <= max_age;
     }
-// 检查 PID 增益是否有效：非数、非负、不过大。
+// 检查 PID 增益：P允许正负，I/D非负，拒绝非数和不合理的大数。
 bool valid_gains(const PidGains& gains)
     {
         // 拒绝非数和不合理的大数，避免内部运算溢出。
-        return std::isfinite(gains.kp) && gains.kp >= 0 && gains.kp <= 1e6 &&
+        return std::isfinite(gains.kp) && std::abs(gains.kp) <= 1e6 &&
            std::isfinite(gains.ki) && gains.ki >= 0 && gains.ki <= 1e6 &&
            std::isfinite(gains.kd) && gains.kd >= 0 && gains.kd <= 1e6;
     }
@@ -38,7 +38,7 @@ bool valid_config(const Config& c)
             c.max_turn_pwm > 0 && c.max_turn_pwm <= 2 * c.max_pwm &&
             std::isfinite(c.vision_gain) && c.vision_gain > 0 && c.vision_gain <= 100 &&
             std::isfinite(c.max_yaw_dps) && c.max_yaw_dps > 0 && c.max_yaw_dps <= 1000 &&
-            valid_gains(c.turn) && c.turn.kp >= 0.10 && c.turn.kp <= 50.0 && c.turn.kd <= 50.0;
+            valid_gains(c.turn) && std::abs(c.turn.kp) <= 150.0 && c.turn.kd <= 50.0;
     }
 // 将状态枚举转换为中文字符串。
 const char* status_name(Status status)

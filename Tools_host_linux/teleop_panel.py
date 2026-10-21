@@ -46,7 +46,7 @@ class TeleopPanel(QGroupBox):
         self._closed = False
         self._service = ""
         self._active_cruise = False
-        self._requested_pwm = (1400, 150, 5000, 2500, 2500, 0)
+        self._requested_pwm = (1400, 2000, 5000, 2500, 2500, 0)
         self._motor_pending = self._motor_stamp = self._motor_query_at = 0.0
         self._motor_pending_at = 0.0
         self._motor_seq = 0
@@ -124,17 +124,17 @@ class TeleopPanel(QGroupBox):
         self.cruise_pwm_spin.setToolTip("直行基础PWM；停车修改，点击启动后由板端确认；不保证恒速")
         self.turn_pwm_spin = QSpinBox()
         self.turn_pwm_spin.setRange(1, 5000)
-        self.turn_pwm_spin.setValue(150)
+        self.turn_pwm_spin.setValue(2000)
         self.turn_pwm_spin.setSingleStep(50)
         self.turn_pwm_spin.setFixedWidth(86)
         self.turn_pwm_spin.setToolTip("每侧修正上限，可超过基础PWM让内轮反转；最终每轮遵守板端限幅；不是转向增益")
         self.turn_kp_spin = QDoubleSpinBox()
-        self.turn_kp_spin.setRange(0.10, 50.00)
+        self.turn_kp_spin.setRange(-150.00, 150.00)
         self.turn_kp_spin.setDecimals(2)
         self.turn_kp_spin.setValue(50.00)
         self.turn_kp_spin.setSingleStep(0.10)
         self.turn_kp_spin.setFixedWidth(86)
-        self.turn_kp_spin.setToolTip("PWM/(度/秒)，决定角速度误差放大倍数；停车修改，先架空调试，过大会振荡或反转")
+        self.turn_kp_spin.setToolTip("PWM/(度/秒)，范围−150～+150；负值反转P修正，可能形成正反馈；0只关闭P，不关闭D；停车架空调试")
         self.turn_kd_spin = QDoubleSpinBox()
         self.turn_kd_spin.setRange(0.000, 50.000)
         self.turn_kd_spin.setDecimals(3)
@@ -259,6 +259,8 @@ class TeleopPanel(QGroupBox):
                                          else "启动巡航")
         values = ("已确认" if self._armed else "待应用") + (
             f"目标PWM{self.cruise_pwm_spin.value()}，转向上限±{self.turn_pwm_spin.value()}，KP{self.turn_kp_spin.value():g}，KD{self.turn_kd_spin.value():g}")
+        if self.turn_kp_spin.value() < 0:
+            values += "；警告：负KP反转P项，勿直接落地运行"
         self.cruise_note.setText("只联调：实际PWM=0；" + values if self._service == "CONTROL_PD_CHECK"
             else "动力巡航：" + values + f"；单轮限幅±{self.cruise_pwm_spin.maximum()}；先架空验收" if self._service == "CONTROL_PD"
             else "当前服务仅支持手动遥控；板端须以巡航模式启动。")
@@ -507,7 +509,7 @@ class TeleopPanel(QGroupBox):
                 self._motor_text += " · 只联调（实际PWM=0）"
             self.motor_label.setText(self._motor_text + ("（数据过期）" if age > 500 else ""))
             return
-        cruise_arm = re.fullmatch(r"CRUISE_ARMED ([0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5})", line)
+        cruise_arm = re.fullmatch(r"CRUISE_ARMED ([0-9]{1,5}) ([0-9]{1,5}) (-?[0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5})", line)
         manual_arm = re.fullmatch(r"MANUAL_ARMED ([0-9]{1,5}) ([0-9]{1,5})", line)
         if line == "ARMED" or cruise_arm or manual_arm:
             if self._disarming:

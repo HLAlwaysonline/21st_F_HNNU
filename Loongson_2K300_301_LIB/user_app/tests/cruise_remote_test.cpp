@@ -48,7 +48,7 @@ public:
         while (recv(fd, &c, 1, 0) == 1) { if (c == '\n') return text; text += c; }
         return text;
     }
-    void start(int pwm = 1400, int turn = 150, int kp100 = 5000, int left_limit = 2500, int right_limit = 2500, int kd1000 = 0)
+    void start(int pwm = 1400, int turn = 2000, int kp100 = 5000, int left_limit = 2500, int right_limit = 2500, int kd1000 = 0)
     {
         send_text("ARM_CRUISE " + std::to_string(pwm) + " " + std::to_string(turn) + " " +
                   std::to_string(kp100) + " " + std::to_string(left_limit) + " " +
@@ -228,16 +228,25 @@ int main(int argc, char** argv)
         { Client client(port); client.start(2500, 5000); wait(true);
           assert(left.load() == 2500 && right.load() == 2500); }
         wait(false);
+        for (int kp100 : {-15000, 0, 15000, -1, 1})
+        {
+            Client client(port); client.start(1400, 2000, kp100); wait(true);
+            assert(left.load() == 1400 && right.load() == 1400);
+            client.send_text("DISARM\n");
+            assert(client.line() == "DISARMED"); wait(false);
+        }
         for (const auto& bad : {"ARM_CRUISE", "ARM_CRUISE 1500 200", "ARM_CRUISE 0 200 240 2500 2500 0", "ARM_CRUISE 2501 200 240 2500 2500 0",
                 "ARM_CRUISE 1400 -1 240 2500 2500 0", "ARM_CRUISE 1400 0 240 2500 2500 0", "ARM_CRUISE 1400 5001 240 2500 2500 0",
                 "ARM_CRUISE 1500 1.5 240 2500 2500 0", "ARM_CRUISE +1500 200 240 2500 2500 0", "ARM_CRUISE 1500 200 240 2500 2500 junk",
-                "ARM_CRUISE 9999999999999999999999 200 240 2500 2500 0", "ARM_CRUISE 1500 200 9 2500 2500 0",
-                "ARM_CRUISE 1500 200 5001 2500 2500 0", "ARM_CRUISE 1500 200 NaN 2500 2500 0", "ARM_CRUISE 1500 200 2.4 2500 2500 0",
+                "ARM_CRUISE 9999999999999999999999 200 240 2500 2500 0", "ARM_CRUISE 1500 200 -15001 2500 2500 0",
+                "ARM_CRUISE 1500 200 15001 2500 2500 0", "ARM_CRUISE 1500 200 NaN 2500 2500 0", "ARM_CRUISE 1500 200 2.4 2500 2500 0",
                 "ARM_CRUISE 1500 200 5000 0 2500 0", "ARM_CRUISE 1500 200 5000 2500 2501 0",
                 "ARM_MANUAL 0 2500", "ARM_MANUAL 2500 -1", "ARM_MANUAL 2501 2500",
                 "ARM_CRUISE 1400 150 5000 2500 2500", // 旧五参数不能悄悄忽略KD。
                 "ARM_CRUISE 1400 150 5000 2500 2500 -1", "ARM_CRUISE 1400 150 5000 2500 2500 50001",
-                "ARM_CRUISE 1400 150 5000 2500 2500 NaN", "ARM_CRUISE 1400 150 5000 2500 2500 0.05"})
+                "ARM_CRUISE 1400 150 5000 2500 2500 NaN", "ARM_CRUISE 1400 150 5000 2500 2500 0.05",
+                "ARM_CRUISE 1400 2000 - 2500 2500 0", "ARM_CRUISE 1400 2000 --1 2500 2500 0",
+                "ARM_CRUISE 1400 2000 +1 2500 2500 0", "ARM_CRUISE 1400 2000 -999999999999999999999 2500 2500 0"})
         {
             Client client(port); client.send_text(std::string(bad) + "\n");
             assert(client.line() == "ERROR pwm_parameters"); wait(false);

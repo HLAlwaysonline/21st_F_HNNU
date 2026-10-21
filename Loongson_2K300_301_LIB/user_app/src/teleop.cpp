@@ -97,6 +97,18 @@ bool parse_sequence(const std::string& token, std::uint64_t& value)
         return value != 0;
     }
 
+// KP以百分之一为单位，只有此参数允许负号；序号、PWM幅值和KD规则不变。
+bool parse_kp(const std::string& token, int& value)
+{
+    if (token.empty()) return false;
+    const bool negative = token.front() == '-';
+    const auto digits = negative ? token.substr(1) : token;
+    std::uint64_t magnitude = 0;
+    if ((digits != "0" && !parse_sequence(digits, magnitude)) || magnitude > 15000) return false;
+    value = negative ? -static_cast<int>(magnitude) : static_cast<int>(magnitude);
+    return true;
+}
+
 // 不接触硬件的协议和看门狗；测试用回调记录输出。
 class ControlServer
     {
@@ -273,7 +285,8 @@ class ControlServer
                 std::istringstream request(line);
                 const bool manual = line.compare(0, 10, "ARM_MANUAL") == 0;
                 std::string verb, pwm_token, turn_token, kp_token, kd_token, left_token, right_token, extra;
-                std::uint64_t pwm = 0, turn = 0, kp100 = 0, kd1000 = 0, left_limit = 0, right_limit = 0;
+                std::uint64_t pwm = 0, turn = 0, kd1000 = 0, left_limit = 0, right_limit = 0;
+                int kp100 = 0;
                 request >> verb;
                 const bool parameters = manual ? bool(request >> left_token >> right_token) :
                     bool(request >> pwm_token >> turn_token >> kp_token >> left_token >> right_token >> kd_token);
@@ -282,13 +295,13 @@ class ControlServer
                     !parse_sequence(right_token, right_limit) || right_limit > 2500 ||
                     (!manual && (!parse_sequence(pwm_token, pwm) || pwm > 2500 ||
                     !parse_sequence(turn_token, turn) || turn > 5000 ||
-                    !parse_sequence(kp_token, kp100) || kp100 < 10 || kp100 > 5000 ||
+                    !parse_kp(kp_token, kp100) ||
                     (kd_token != "0" && !parse_sequence(kd_token, kd1000)) || kd1000 > 50000)))
                 { fail("pwm_parameters"); return; }
                 if (!camera_ready()) { fail("camera_unavailable"); return; }
                 ControlRequest setting(manual ? CruiseAction::ArmManual : CruiseAction::Arm);
                 setting.pwm = static_cast<int>(pwm); setting.turn = static_cast<int>(turn);
-                setting.kp100 = static_cast<int>(kp100);
+                setting.kp100 = kp100;
                 setting.kd1000 = static_cast<int>(kd1000);
                 setting.left_limit = static_cast<int>(left_limit); setting.right_limit = static_cast<int>(right_limit);
                 if (const char* reason = cruise_(setting))
