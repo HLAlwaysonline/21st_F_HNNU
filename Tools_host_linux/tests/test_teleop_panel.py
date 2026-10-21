@@ -515,7 +515,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.arm()
         self.press(Qt.Key_W)
         self.assertEqual(self.board.drives()[-1][1:], (600, 600))
-        QTest.qWait(120)
+        self.wait_for(lambda: len(self.board.drives()) >= 4)
         self.assertGreaterEqual(len(self.board.drives()), 4)
         self.press(Qt.Key_D)
         self.assertEqual(self.board.drives()[-1][1:], (600, 0))

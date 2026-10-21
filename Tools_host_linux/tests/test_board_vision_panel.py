@@ -154,12 +154,14 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.assertNotIn("宽度 0px", self.dialog.path_label.text())
 
     def test_image_refresh_is_independent_of_diagnostic_requests(self):
-        self.dialog.connect_board()
-        self.wait_for(lambda: self.dialog.apply_button.isEnabled())
         self.assertEqual(self.dialog.image_timer.interval(), 33)
         self.assertEqual(self.dialog.timer.interval(), 100)
+        # Stop periodic requests before connecting so none can already be in flight
+        # when measuring the image-only refresh below.
         self.dialog.timer.stop()
         self.dialog.image_timer.stop()
+        self.dialog.connect_board()
+        self.wait_for(lambda: self.dialog.apply_button.isEnabled())
         before = len(self.board.commands)
         jpeg = cv2.imencode(".jpg", np.full((240, 320, 3), 150, np.uint8))[1].tobytes()
         self.dialog._image_fps_since = time.monotonic() - 1.05
