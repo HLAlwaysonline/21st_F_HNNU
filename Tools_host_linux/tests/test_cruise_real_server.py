@@ -1,0 +1,61 @@
+"""可选端到端检查：Qt按钮 → 原生C++ TCP/巡航控制 → 模拟PWM。"""
+import os
+import select
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
+from teleop_panel import TeleopPanel
+
+
+@unittest.skipUnless(os.environ.get("CRUISE_TEST_SERVER"), "先构建原生cruise_remote_test并设置CRUISE_TEST_SERVER")
+class CruiseRealServerTests(unittest.TestCase):
+    def test_start_stop_against_real_cpp_controller(self):
+        app = QApplication.instance() or QApplication([])
+        process = subprocess.Popen([os.environ["CRUISE_TEST_SERVER"], "--serve", "0"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        window = QWidget()
+        panel = TeleopPanel(window, lambda: True)
+        try:
+            self.assertTrue(select.select([process.stdout], [], [], 3)[0], "C++检查端未就绪")
+            line = process.stdout.readline().strip()
+            self.assertTrue(line.startswith("LISTEN "), line)
+            layout = QVBoxLayout(window); layout.addWidget(panel)
+            panel.host_edit.setText("127.0.0.1")
+            panel.port_spin.setValue(int(line.split()[1]))
+            panel.mode_combo.setCurrentIndex(1)
+            window.show(); window.activateWindow(); panel.setFocus()
+            QTest.qWait(20)
+            panel.connect_button.click()
+            def wait(predicate):
+                end = time.monotonic() + 2
+                while not predicate() and time.monotonic() < end: QTest.qWait(5)
+                self.assertTrue(predicate(), panel.status_label.text())
+            wait(panel.cruise_start_button.isEnabled)
+            panel.cruise_start_button.click()
+            wait(lambda: "PWM=0" in panel.status_label.text())
+            QTest.qWait(450)  # 超过300ms板端看门狗，必须有持续心跳及实际应答。
+            self.assertEqual(panel.cruise_start_button.text(), "停止巡航")
+            self.assertFalse(panel.arm_button.isEnabled())
+            panel.stop_button.click()
+            wait(lambda: panel.cruise_start_button.text() == "启动巡航" and
+                           panel.cruise_start_button.isEnabled())
+            QTest.qWait(100)
+            self.assertEqual(panel.cruise_start_button.text(), "启动巡航")
+        finally:
+            panel.shutdown(); window.close()
+            process.terminate()
+            output, errors = process.communicate(timeout=3)
+            self.assertEqual(process.returncode, 0, errors)
+            self.assertNotIn("OUTPUT ", output, "只联调模式发生了非零PWM")
+            app.processEvents()
+
+
+if __name__ == "__main__":
+    unittest.main()

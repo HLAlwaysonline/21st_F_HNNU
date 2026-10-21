@@ -44,6 +44,8 @@ class TeleopPanel(QGroupBox):
         self._armed = False
         self._disarming = False
         self._closed = False
+        self._service = ""
+        self._active_cruise = False
         self._rx = bytearray()
         self._keys: set[str] = set()
         self._mouse_keys: set[str] = set()
@@ -111,6 +113,7 @@ class TeleopPanel(QGroupBox):
         self.gear_combo.setFixedWidth(160)
         self.cruise_start_button = QPushButton("启动巡航（暂不可用）")
         self.cruise_start_button.setEnabled(False)
+        self.cruise_start_button.clicked.connect(lambda: self._toggle_arm(True))
         self.cruise_note = QLabel("巡航控制流程尚未接入；各档速度待标定。")
         self.cruise_note.setWordWrap(True)
         for widget in (QLabel("速度档位"), self.gear_combo,
@@ -154,7 +157,7 @@ class TeleopPanel(QGroupBox):
 
     def _mode_changed(self, index: int) -> None:
         self.disarm("已切回手动遥控，请重新启用 WASD" if index == 0
-                    else "自动巡航尚未接入，暂不可启动")
+                    else "已切换巡航，请确认板端模式后点击启动")
 
     def suggest_host(self, source: str) -> None:
         if self.socket.state() != QAbstractSocket.UnconnectedState:
@@ -169,17 +172,25 @@ class TeleopPanel(QGroupBox):
 
     def _refresh_controls(self) -> None:
         manual = self.mode_combo.currentIndex() == 0
-        self.setTitle("小车遥控（按住行驶，松开停车）" if manual else "自动巡航（尚未接入）")
+        self.setTitle("小车遥控（按住行驶，松开停车）" if manual else "自动巡航（需持续连接）")
         self.cruise_controls.setVisible(not manual)
         connected = self.socket.state() != QAbstractSocket.UnconnectedState
         self.connect_button.setText("断开遥控" if connected else "连接遥控")
         self.host_edit.setEnabled(not connected)
         self.port_spin.setEnabled(not connected)
         self.power_spin.setEnabled(manual and not (self._armed or self._arming))
-        self.arm_button.setEnabled(manual and self._ready and not self._disarming)
+        self.arm_button.setEnabled(manual and not self._service and self._ready and not self._disarming)
         self.arm_button.setText("停用 WASD" if self._armed or self._arming else "启用 WASD")
         for button in self.direction_buttons.values():
-            button.setEnabled(manual and self._armed)
+            button.setEnabled(manual and self._armed and not self._active_cruise)
+        self.gear_combo.setEnabled(False)  # 本轮只接已有0.20m/s低速，不开放未标定档位。
+        self.cruise_start_button.setEnabled(
+            not manual and bool(self._service) and self._ready and not self._disarming)
+        self.cruise_start_button.setText("停止巡航" if self._active_cruise and (self._armed or self._arming)
+                                         else "启动巡航")
+        self.cruise_note.setText("只联调：实际PWM=0；目标速度0.20m/s" if self._service == "CRUISE_CHECK"
+            else "动力巡航：0.20m/s，PWM上限1600；首次必须架空车轮" if self._service == "CRUISE"
+            else "当前服务仅支持手动遥控；板端须以巡航模式启动。")
 
     def _clear_inputs(self) -> None:
         self._keys.clear()
@@ -198,6 +209,8 @@ class TeleopPanel(QGroupBox):
         self._clear_inputs()
         self._rx.clear()
         self._ready = self._arming = self._armed = self._disarming = False
+        self._service = ""
+        self._active_cruise = False
         self._seq = self._ack_seq = 0
         self._pending_drives.clear()
         self._deadline = time.monotonic() + self.HANDSHAKE_SECONDS
@@ -260,7 +273,7 @@ class TeleopPanel(QGroupBox):
     def _context_ok(self) -> bool:
         app = QApplication.instance()
         return (
-            self.mode_combo.currentIndex() == 0
+            (self.mode_combo.currentIndex() == 1) == self._active_cruise
             and app.activeWindow() is self._main_window
             and self.isVisible()
             and self._main_window.isVisible()
@@ -271,14 +284,15 @@ class TeleopPanel(QGroupBox):
             and self._can_drive()
         )
 
-    def _toggle_arm(self) -> None:
-        if self.mode_combo.currentIndex() != 0:
+    def _toggle_arm(self, cruise: bool = False) -> None:
+        if (self.mode_combo.currentIndex() == 1) != cruise or bool(self._service) != cruise:
             return
         if self._armed or self._arming:
             self.disarm("遥控已停用")
             return
         if not self._ready or self._disarming:
             return
+        self._active_cruise = cruise
         self.setFocus(Qt.OtherFocusReason)
         if not self._context_ok():
             self.status_label.setText("启用失败：请保持上位机在前台，并连接正在更新的实时图像")
@@ -286,7 +300,7 @@ class TeleopPanel(QGroupBox):
         self._clear_inputs()
         self._arming = True
         self._deadline = time.monotonic() + self.HANDSHAKE_SECONDS
-        if self._write("ARM\n"):
+        if self._write("ARM_CRUISE\n" if cruise else "ARM\n"):
             self.status_label.setText("正在启用，等待板端确认…")
         self._refresh_controls()
 
@@ -295,7 +309,7 @@ class TeleopPanel(QGroupBox):
         if was_active:
             print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] {reason}", flush=True)
         self._clear_inputs()
-        if self._armed:
+        if self._armed and not self._active_cruise:
             # A zero command is queued immediately, followed by protocol disarm.
             self._send_drive()
         self._armed = self._arming = False
@@ -314,15 +328,18 @@ class TeleopPanel(QGroupBox):
                        if self.mode_combo.currentIndex() == 0 else (0, 0))
         self._seq += 1
         self._last_drive = time.monotonic()
-        if self._write(f"DRIVE {self._seq} {left} {right}\n"):
+        command = f"CRUISE {self._seq}\n" if self._active_cruise else f"DRIVE {self._seq} {left} {right}\n"
+        if self._write(command):
             self._pending_drives[self._seq] = self._last_drive
             if len(self._pending_drives) > 128:
                 self._drop_connection("遥控待确认指令过多，已断开停车")
                 return
-            self.status_label.setText(f"遥控已启用 · 左轮 {left} / 右轮 {right} · 松键停车")
+            self.status_label.setText(("巡航只联调 · 实际PWM=0" if self._service == "CRUISE_CHECK"
+                else "巡航已启用 · 0.20m/s · 点击停止或空格急停") if self._active_cruise
+                else f"遥控已启用 · 左轮 {left} / 右轮 {right} · 松键停车")
 
     def _mouse_direction(self, key: str, pressed: bool) -> None:
-        if not self._armed:
+        if not self._armed or self._active_cruise:
             return
         if not self._context_ok():
             self.disarm("画面或操作焦点已变化，遥控已停用")
@@ -362,22 +379,23 @@ class TeleopPanel(QGroupBox):
             if line.startswith("VH1 READY "):
                 self._drop_connection("板端仍是配对码版本，请更新板端 main 后再连接")
                 return
-            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})", line)
+            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CRUISE|CRUISE_CHECK))?", line)
             if not match or not 1 <= int(match[1]) <= 10000 or not 100 <= int(match[2]) <= 300:
                 self._drop_connection("不是兼容的遥控服务，请检查板端程序和端口")
                 return
             self.power_spin.setMaximum(int(match[1]))
+            self._service = match[3] or ""
             self._ready = True
             self._deadline = 0.0
             self.status_label.setText("遥控已连接 · 未启用，点击“启用 WASD”后按住 WASD 行驶"
                                       if self.mode_combo.currentIndex() == 0 else
-                                      "遥控已连接 · 自动巡航尚未接入，暂不可启动")
+                                      "已连接 · 请确认模式，点击启动巡航")
             self._refresh_controls()
             return
-        if line == "ARMED":
+        if line in ("ARMED", "CRUISE_ARMED"):
             if self._disarming:
                 return  # DISARM is already queued behind an in-flight ARM.
-            if not self._arming:
+            if not self._arming or (line == "CRUISE_ARMED") != self._active_cruise:
                 self._drop_connection("板端意外启用遥控，已断开停车")
                 return
             if not self._context_ok():
@@ -420,7 +438,12 @@ class TeleopPanel(QGroupBox):
             self._pending_drives.clear()
             self._clear_inputs()
             detail = {"timeout": "控制指令超时", "camera": "板端图像超时",
-                      "disarmed": "遥控已停用"}.get(line[8:], line[8:])
+                      "disarmed": "巡航已停用" if self._active_cruise else "遥控已停用",
+                      "vision": "视觉无效或过期",
+                      "imu": "IMU无效或过期", "encoder": "编码器异常",
+                      "period": "控制周期超限", "control_io": "控制设备读取失败",
+                      "control_not_ready": "控制尚未就绪", "gyro_direction": "Z轴方向未确认",
+                      "config": "控制参数非法"}.get(line[8:], line[8:])
             print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] 板端已停车：{detail}", flush=True)
             self.status_label.setText(f"板端已停车：{detail}；请检查后重新启用")
             self._refresh_controls()
@@ -467,7 +490,7 @@ class TeleopPanel(QGroupBox):
             ):
                 self.disarm("正在使用快捷键，遥控已停用")
                 return False
-            if key in self.KEY_NAMES and self._armed:
+            if key in self.KEY_NAMES and self._armed and not self._active_cruise:
                 if event.isAutoRepeat():
                     return True
                 if not self._context_ok():
