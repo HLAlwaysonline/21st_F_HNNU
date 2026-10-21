@@ -163,7 +163,7 @@ def analyze(
 
     def draw_line(points: list[tuple[int, int]], color: tuple[int, int, int]) -> None:
         if len(points) >= 2:
-            cv2.polylines(overlay, [np.asarray(points, dtype=np.int32)], False, color, 2)
+            cv2.polylines(overlay, [np.asarray(points, dtype=np.int32)], False, color, 1)
         elif points:
             cv2.circle(overlay, points[0], 2, color, -1)
 

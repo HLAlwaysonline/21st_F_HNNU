@@ -30,8 +30,8 @@ int main()
     assert(cv::norm(unmarked, cv::NORM_INF) == 0);
 
     // 左右边界/补线与选中中线均为1像素；无效帧保留本帧边界，不画中线。
-    const std::vector<cv::Point2f> shown_left{{2, 30}, {2, 10}};
-    const std::vector<cv::Point2f> shown_right{{38, 30}, {38, 10}};
+    const BorderTrace shown_left{{{2, 30}, {2, 10}}, 0, BorderStopReason::ReachedLimit, {}};
+    const BorderTrace shown_right{{{38, 30}, {38, 10}}, 0, BorderStopReason::ReachedLimit, {}};
     RoadTrace shown_pair;
     shown_pair.left = {{2, 30}, {2, 10}};
     shown_pair.right = {{38, 30}, {38, 10}};
@@ -47,35 +47,56 @@ int main()
         for (bool valid : {false, true})
         {
             shown.result.source = source;
-            shown.result.valid = valid;
+            shown.result.valid = shown.result.target_found = valid;
+            shown.result.center_x2 = source == PathSource::ObservedPair ? 20 : 40;
             cv::Mat image(40, 40, CV_8UC3, cv::Scalar(0)), expected = image.clone();
             const bool bridge = valid && source == PathSource::CrossStraight;
             const int lx = bridge ? 15 : 2, rx = bridge ? 25 : 38;
-            cv::line(expected, {lx, 30}, {lx, 20}, cv::Scalar(255, 0, 255), 1);
-            cv::line(expected, {rx, 30}, {rx, 20}, cv::Scalar(255, 255, 0), 1);
+            cv::line(expected, {lx, 30}, {lx, 10}, cv::Scalar(255, 0, 255), 1);
+            cv::line(expected, {rx, 30}, {rx, 10}, cv::Scalar(255, 255, 0), 1);
             if (valid && source != PathSource::None)
             {
                 const int x = source == PathSource::ObservedPair ? 10 :
                     source == PathSource::CrossStraight ? 20 : 30;
-                cv::line(expected, {x, 30}, {x, 20}, cv::Scalar(0, 255, 0), 1);
+                cv::line(expected, {x, 30}, {x, 10}, cv::Scalar(0, 255, 0), 1);
             }
+            cv::line(expected, {0, 20}, {39, 20}, cv::Scalar(0, 0, 255), 1);
+            if (valid && source != PathSource::None)
+                cv::circle(expected, {shown.result.center_x2, 40}, 4,
+                           cv::Scalar(255, 0, 255), cv::FILLED, cv::LINE_8, 1);
             draw_guidance_path(image, shown_left, shown_right, shown_pair, shown_cross, shown);
             assert(cv::norm(image, expected, cv::NORM_INF) == 0);
         }
-    // 斜线跨过前瞻行时准确裁到该行；不接回随后绕回近处的尾段，不修改原点列。
-    const std::vector<cv::Point2f> loop{{2, 30}, {12, 10}, {32, 30}};
+    // 不再以目标行裁断轮廓；左右可靠范围独立，失效前瞻也不隐藏真实边界。
+    BorderTrace loop{{{2, 30}, {12, 10}, {32, 30}}, 0, BorderStopReason::TurnLimit, {}};
     shown.result.valid = false;
     cv::Mat clipped(40, 40, CV_8UC3, cv::Scalar(0)), expected = clipped.clone();
     draw_guidance_path(clipped, loop, {}, shown_pair, shown_cross, shown);
-    cv::line(expected, {2, 30}, {7, 20}, cv::Scalar(255, 0, 255), 1);
-    assert(cv::norm(clipped, expected, cv::NORM_INF) == 0 && loop.size() == 3);
+    cv::polylines(expected, loop.points, false, cv::Scalar(255, 0, 255), 1);
+    cv::line(expected, {0, 20}, {39, 20}, cv::Scalar(0, 0, 255), 1);
+    assert(cv::norm(clipped, expected, cv::NORM_INF) == 0 && loop.points.size() == 3);
     for (int target_y : {-1, 40, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()})
     {
         shown.result.target_y = target_y;
-        clipped.setTo(0);
+        clipped.setTo(0); expected.setTo(0);
         draw_guidance_path(clipped, loop, {}, shown_pair, shown_cross, shown);
-        assert(cv::norm(clipped, cv::NORM_INF) == 0);
+        cv::polylines(expected, loop.points, false, cv::Scalar(255, 0, 255), 1);
+        assert(cv::norm(clipped, expected, cv::NORM_INF) == 0);
     }
+    loop.invalid_samples = 1; loop.invalid_side_indices = {2};
+    clipped.setTo(0); expected.setTo(0);
+    draw_guidance_path(clipped, loop, {}, shown_pair, shown_cross, shown);
+    cv::line(expected, {2, 30}, {12, 10}, cv::Scalar(255, 0, 255), 1);
+    assert(cv::norm(clipped, expected, cv::NORM_INF) == 0); // 不画无效采样后的尾段。
+    auto short_right = shown_right;
+    short_right.points.back().y = 15;
+    shown.result.target_y = 20;
+    clipped.setTo(0);
+    draw_guidance_path(clipped, shown_left, short_right, shown_pair, shown_cross, shown);
+    assert(clipped.at<cv::Vec3b>(10, 2) == cv::Vec3b(255, 0, 255));
+    assert(clipped.at<cv::Vec3b>(10, 3) == cv::Vec3b(0, 0, 0)); // 边线确为1像素。
+    assert(clipped.at<cv::Vec3b>(15, 38) == cv::Vec3b(255, 255, 0));
+    assert(clipped.at<cv::Vec3b>(14, 38) == cv::Vec3b(0, 0, 0)); // 不延长较短的一侧。
     cv::Mat binary(240, 320, CV_8UC1, cv::Scalar(0));
     binary.colRange(80, 181).setTo(255);
     const StartLine start{true, 189, 80, 180};
@@ -176,8 +197,10 @@ int main()
     assert(!select_guidance_path(binary, start, observed, cross, left_view, absent,
         {}, {}, config, 42, 123456).result.valid);
     cv::Mat single_overlay(240, 320, CV_8UC3, cv::Scalar(0));
-    draw_guidance_path(single_overlay, filtered, {}, observed, cross, single);
-    assert(single_overlay.at<cv::Vec3b>(124, 130) == cv::Vec3b(0, 255, 0));
-    assert(cv::norm(single_overlay.rowRange(0, 124), cv::NORM_INF) == 0);
+    draw_guidance_path(single_overlay, only_left, {}, observed, cross, single);
+    assert(single_overlay.at<cv::Vec3b>(124, 130) == cv::Vec3b(255, 0, 255));
+    assert(single_overlay.at<cv::Vec3b>(124, 0) == cv::Vec3b(0, 0, 255));
+    assert(single_overlay.at<cv::Vec3b>(60, 80) == cv::Vec3b(255, 0, 255));
+    assert(single_overlay.at<cv::Vec3b>(59, 80) == cv::Vec3b(0, 0, 0));
     std::cout << "PASS: scan/cross selection, on-demand single boundary and thin display\n";
 }

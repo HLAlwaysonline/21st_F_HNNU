@@ -193,6 +193,7 @@ class BoardVisionDialog(QDialog):
         parameter_layout.addWidget(self.save_config_button)
         parameter_layout.addWidget(self.load_config_button)
         note = QLabel("画面和结果来自板端 C++。修改后点击应用；仅本次板端运行有效。\n"
+                      "扫线为1像素细线，按本帧可靠范围显示；红横线为前瞻行，紫点为有效中线交点。\n"
                       "拐点：紫色 L 为左边，青色 R 为右边；D 下拐点、U 上拐点、? 分类未定。"
                       "需更新板端绘图程序后显示。")
         note.setWordWrap(True)

@@ -35,61 +35,54 @@ void draw_detected_corners(cv::Mat& image, const std::vector<cv::Point2f>& point
 }
 
 void draw_guidance_path(cv::Mat& image,
-                        const std::vector<cv::Point2f>& left,
-                        const std::vector<cv::Point2f>& right, const RoadTrace& observed,
+                        const BorderTrace& left, const BorderTrace& right, const RoadTrace& observed,
                         const CrossStraightPath& cross, const GuidancePath& guidance)
 {
     const int target_y = guidance.result.target_y;
-    if (image.empty() || image.type() != CV_8UC3 || target_y < 0 || target_y >= image.rows) return;
-    const auto draw = [&](const auto& points, const cv::Scalar& color)
+    if (image.empty() || image.type() != CV_8UC3) return;
+    const auto draw = [&](const auto& points, const cv::Scalar& color, std::size_t count)
     {
         std::vector<cv::Point> pixels;
-        pixels.reserve(points.size());
-        for (const auto& p : points)
+        pixels.reserve(count);
+        for (std::size_t i = 0; i < count; ++i)
         {
+            const auto& p = points[i];
             if (!std::isfinite(p.x) || !std::isfinite(p.y) ||
-                p.x < 0 || p.x >= image.cols || p.y < 0 || p.y >= image.rows) return;
+                p.x < 0 || p.x > image.cols - 1 || p.y < 0 || p.y > image.rows - 1) return;
             cv::Point pixel(static_cast<int>(std::lround(p.x)),
                             static_cast<int>(std::lround(p.y)));
-            if (pixel.y < target_y)
-            {
-                if (!pixels.empty())
-                {
-                    auto previous = pixels.back();
-                    if (cv::clipLine(cv::Rect(0, target_y, image.cols, image.rows - target_y),
-                                     previous, pixel)) pixels.push_back(pixel);
-                }
-                break;
-            }
             pixels.push_back(pixel);
-            if (pixel.y == target_y) break;
         }
         if (pixels.size() > 1) cv::polylines(image, pixels, false, color, 1, cv::LINE_8);
+        else if (pixels.size() == 1) image.at<cv::Vec3b>(pixels.front()) = cv::Vec3b(color[0], color[1], color[2]);
     };
     if (guidance.result.valid && guidance.result.source == PathSource::CrossStraight)
     {
-        draw(cross.trace.left, cv::Scalar(255, 0, 255));
-        draw(cross.trace.right, cv::Scalar(255, 255, 0));
-    }
-    else if (guidance.result.valid && guidance.result.source == PathSource::ObservedPair)
-    {
-        draw(observed.left, cv::Scalar(255, 0, 255));
-        draw(observed.right, cv::Scalar(255, 255, 0));
+        draw(cross.trace.left, cv::Scalar(255, 0, 255), cross.trace.left.size());
+        draw(cross.trace.right, cv::Scalar(255, 255, 0), cross.trace.right.size());
     }
     else
     {
-        draw(left, cv::Scalar(255, 0, 255));
-        draw(right, cv::Scalar(255, 255, 0));
+        if (left.stop_reason != BorderStopReason::InvalidSeed)
+            draw(left.points, cv::Scalar(255, 0, 255), observed_border_size(left));
+        if (right.stop_reason != BorderStopReason::InvalidSeed)
+            draw(right.points, cv::Scalar(255, 255, 0), observed_border_size(right));
     }
-    if (!guidance.result.valid) return;
     const cv::Scalar green(0, 255, 0);
-    switch (guidance.result.source)
+    if (guidance.result.valid) switch (guidance.result.source)
     {
-    case PathSource::ObservedPair: draw(observed.center, green); break;
-    case PathSource::CrossStraight: draw(cross.trace.center, green); break;
-    case PathSource::LeftNormal: case PathSource::RightNormal: draw(guidance.center, green); break;
-    default: return;
+    case PathSource::ObservedPair: draw(observed.center, green, observed.center.size()); break;
+    case PathSource::CrossStraight: draw(cross.trace.center, green, cross.trace.center.size()); break;
+    case PathSource::LeftNormal: case PathSource::RightNormal: draw(guidance.center, green, guidance.center.size()); break;
+    default: break;
     }
+    if (target_y < 0 || target_y >= image.rows) return;
+    cv::line(image, {0, target_y}, {image.cols - 1, target_y}, cv::Scalar(0, 0, 255), 1);
+    if (guidance.result.valid && guidance.result.target_found &&
+        guidance.result.source != PathSource::None && guidance.result.center_x2 >= 0 &&
+        guidance.result.center_x2 <= 2 * (image.cols - 1))
+        cv::circle(image, {guidance.result.center_x2, 2 * target_y}, 4,
+                   cv::Scalar(255, 0, 255), cv::FILLED, cv::LINE_8, 1);
 }
 
 namespace

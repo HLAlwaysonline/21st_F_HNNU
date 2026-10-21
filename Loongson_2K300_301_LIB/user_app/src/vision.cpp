@@ -256,14 +256,14 @@ bool stream_gray_http(void (*on_frame)(),
                             << " deviation_px=" << (path.valid ? path.deviation_x2 / 2.0 : 0) << '\n';
                 }
 
-                // 识别逐帧运行；按原图传频率绘制三条1像素细线，到前瞻行停止。
+                // 识别逐帧运行；图传显示本帧完整可靠边线和中线，前瞻仅作标记。
                 if (frame_number % 4 == 0)
                 {
                     if (debug_stream.has_clients())
                     {
                         cv::Mat overlay;
                         cv::cvtColor(upright, overlay, cv::COLOR_GRAY2BGR);
-                        draw_guidance_path(overlay, left_path, right_path, trace, cross, guidance);
+                        draw_guidance_path(overlay, left_border, right_border, trace, cross, guidance);
                         draw_detected_corners(overlay, left_path, left_corners, left_types, true);
                         draw_detected_corners(overlay, right_path, right_corners, right_types, false);
                         cv::putText(overlay, std::string("GUIDE ") + guidance.reason,
