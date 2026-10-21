@@ -143,6 +143,7 @@ class TeleopPanel(QGroupBox):
         self.turn_kd_spin.setFixedWidth(86)
         self.turn_kd_spin.setToolTip("位置式PD的KD，单位PWM/(度/秒²)；默认0关闭D，停车架空小步调试，D会放大噪声和目标跳变")
         self.cruise_start_button = QPushButton("启动巡航（暂不可用）")
+        self.cruise_start_button.setToolTip("更新板端后：新画面暂时丢线时，基础PWM和转向额度在300毫秒内缓降；持续丢线则停车，需手动重启。断流、IMU异常和通信保护不延后。")
         self.cruise_start_button.setEnabled(False)
         self.cruise_start_button.clicked.connect(lambda: self._toggle_arm(True))
         self.cruise_note = QLabel("巡航控制流程尚未接入；各档速度待标定。")

@@ -40,13 +40,14 @@ struct Input
     double right_mps = 0.0;
 };
 
-enum class Status { Ready, BadConfig, UnknownDirection, BadVision, BadImu, BadEncoder, BadPeriod };
+enum class Status { Ready, BadConfig, UnknownDirection, BadVision, BadImu, BadEncoder, BadPeriod, VisionGrace };
 const char* status_name(Status status);
 bool valid_config(const Config& config);
 
 struct Output
 {
     Status status = Status::BadVision;
+    std::uint64_t vision_loss_deadline_ns = 0; // 仅识别丢线缓降期间有效，不放宽图像时效。
     int target_pwm = 0, max_turn_pwm = 0; // 当前控制器实际采用的值，不是上位机待应用输入。
     double turn_kp = 0.0;
     double turn_kd = 0.0;
@@ -85,6 +86,8 @@ private:
     std::uint64_t previous_ns_ = 0;
     double turn_error_ = 0.0, turn_integral_ = 0.0;
     bool turn_initialized_ = false;
+    double last_deviation_px_ = 0.0;
+    std::uint64_t vision_loss_ns_ = 0;
 };
 
 // 网络启停与控制步进共享一把锁；停车回调与PWM写入不可交错。write不可回调本对象。

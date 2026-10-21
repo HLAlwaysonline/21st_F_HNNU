@@ -100,7 +100,7 @@ int main()
     signed_out = signed_turn.step(reverse_input, start + 5000000);
     assert(signed_out.left_pwm == -2500 && signed_out.right_pwm == 2500);
     reverse_input.vision_valid = false;
-    assert_zero(signed_turn.step(reverse_input, start + 10000000));
+    assert(signed_turn.step(reverse_input, start + 10000000).status == Status::VisionGrace);
 
     // 直行请求的是目标PWM，不是低速速度环产生的约200PWM；第一拍即为1400。
     Controller straight(config);
