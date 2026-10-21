@@ -19,7 +19,7 @@ struct Config
 {
     int gyro_z_sign = 0; // 原始 Z 乘此符号后右转为正；0 表示尚未确认，禁止控制输出。
     int target_pwm = 1400; // 直行基础输出，不是速度目标或起转死区补偿。
-    int max_pwm = 1600;
+    int max_pwm = 2500;
     int max_turn_pwm = 200; // 每侧修正上限，可超过基础PWM使内轮反转，单轮仍限幅±max_pwm。
     double vision_gain = 2.0; // 每像素偏差对应的期望角速度。
     double max_yaw_dps = 90.0;

@@ -113,17 +113,17 @@ class TeleopPanel(QGroupBox):
         self.gear_combo.addItems([f"{gear} 档（待标定）" for gear in range(1, 6)])
         self.gear_combo.setFixedWidth(160)
         self.cruise_pwm_spin = QSpinBox()
-        self.cruise_pwm_spin.setRange(1, 1600)
+        self.cruise_pwm_spin.setRange(1, 2500)
         self.cruise_pwm_spin.setValue(1400)
         self.cruise_pwm_spin.setSingleStep(50)
         self.cruise_pwm_spin.setFixedWidth(86)
         self.cruise_pwm_spin.setToolTip("直行基础PWM；停车修改，点击启动后由板端确认；不保证恒速")
         self.turn_pwm_spin = QSpinBox()
-        self.turn_pwm_spin.setRange(1, 3200)
+        self.turn_pwm_spin.setRange(1, 5000)
         self.turn_pwm_spin.setValue(200)
         self.turn_pwm_spin.setSingleStep(50)
         self.turn_pwm_spin.setFixedWidth(86)
-        self.turn_pwm_spin.setToolTip("每侧修正上限，可超过基础PWM让内轮反转；最终单轮限幅±1600；不是转向增益")
+        self.turn_pwm_spin.setToolTip("每侧修正上限，可超过基础PWM让内轮反转；最终每轮遵守板端限幅；不是转向增益")
         self.turn_kp_spin = QDoubleSpinBox()
         self.turn_kp_spin.setRange(0.10, 50.00)
         self.turn_kp_spin.setDecimals(2)
@@ -224,7 +224,7 @@ class TeleopPanel(QGroupBox):
         values = ("已确认" if self._armed else "待应用") + (
             f"目标PWM{self.cruise_pwm_spin.value()}，转向上限±{self.turn_pwm_spin.value()}，KP{self.turn_kp_spin.value():g}")
         self.cruise_note.setText("只联调：实际PWM=0；" + values if self._service == "CRUISE_TUNE_CHECK"
-            else "动力巡航：" + values + "；单轮限幅±1600，允许内轮反转，先架空验收" if self._service == "CRUISE_TUNE"
+            else "动力巡航：" + values + f"；单轮限幅±{self.cruise_pwm_spin.maximum()}，允许内轮反转，先架空验收" if self._service == "CRUISE_TUNE"
             else "当前服务仅支持手动遥控；板端须以巡航模式启动。")
 
     def _clear_inputs(self) -> None:
@@ -429,7 +429,7 @@ class TeleopPanel(QGroupBox):
             self.power_spin.setMaximum(int(match[1]))
             self._service = match[3] or ""
             if self._service:
-                maximum = min(int(match[1]), 1600)
+                maximum = min(int(match[1]), 2500)
                 self.cruise_pwm_spin.setMaximum(maximum)
                 self.turn_pwm_spin.setMaximum(2 * maximum)
             self._ready = True

@@ -32,6 +32,7 @@ int main()
     assert_zero(unknown.step(input, start));
     config.gyro_z_sign = 1;
     assert(valid_config(config));
+    assert(config.max_pwm == 2500); // 用户指定的新单轮绝对值上限。
 
     // 足够大的角速度误差允许内轮反向，不能在0处截断；外轮仍受绝对PWM上限保护。
     Config signed_config = config;
@@ -41,15 +42,15 @@ int main()
     reverse_input.deviation_px = 100;
     reverse_input.gyro_z_dps = -1000;
     const auto reverse_out = signed_turn.step(reverse_input, start);
-    assert(reverse_out.left_pwm == 1600 && reverse_out.right_pwm == -200);
-    assert(signed_turn.configure_pwm(1400, 3000, 40)); // 只用于验证反向边界，不是建议实车参数。
+    assert(reverse_out.left_pwm == 2500 && reverse_out.right_pwm == -200);
+    assert(signed_turn.configure_pwm(1400, 5000, 50)); // 只用于验证反向边界，不是建议实车参数。
     reverse_input.gyro_z_dps = 0;
     auto signed_out = signed_turn.step(reverse_input, start);
-    assert(signed_out.left_pwm == 1600 && signed_out.right_pwm == -1600);
+    assert(signed_out.left_pwm == 2500 && signed_out.right_pwm == -2500);
     reverse_input.deviation_px = -100;
     reverse_input.vision_ns = reverse_input.imu_ns = start + 5000000;
     signed_out = signed_turn.step(reverse_input, start + 5000000);
-    assert(signed_out.left_pwm == -1600 && signed_out.right_pwm == 1600);
+    assert(signed_out.left_pwm == -2500 && signed_out.right_pwm == 2500);
     reverse_input.vision_valid = false;
     assert_zero(signed_turn.step(reverse_input, start + 10000000));
 
@@ -65,18 +66,18 @@ int main()
     auto right_turn = good_input(start);
     right_turn.deviation_px = 10;
     const auto cap_out = cap_turn.step(right_turn, start);
-    assert(cap_out.left_pwm == 1600 && cap_out.right_pwm == 1552);
+    assert(cap_out.left_pwm == 2500 && cap_out.right_pwm == 2452);
     assert(cap_turn.configure_pwm(1500, 400));
     right_turn.deviation_px = 100;
     const auto custom_turn = cap_turn.step(right_turn, start);
     assert(custom_turn.target_pwm == 1500 && custom_turn.max_turn_pwm == 400);
-    assert(custom_turn.left_pwm == 1600 && custom_turn.right_pwm == 1284);
+    assert(custom_turn.left_pwm == 1716 && custom_turn.right_pwm == 1284);
     assert(cap_turn.configure_pwm(1500, 100));
     const auto small_turn = cap_turn.step(right_turn, start);
     assert(small_turn.left_pwm == 1600 && small_turn.right_pwm == 1400);
-    assert(!cap_turn.configure_pwm(1601, 100));
+    assert(!cap_turn.configure_pwm(2501, 100));
     assert(!cap_turn.configure_pwm(1500, 0));
-    assert(!cap_turn.configure_pwm(1500, 3201));
+    assert(!cap_turn.configure_pwm(1500, 5001));
     for (double kp : {0.0, 0.09, 50.01, std::numeric_limits<double>::infinity(),
                       std::numeric_limits<double>::quiet_NaN()})
         assert(!cap_turn.configure_pwm(1500, 100, kp));
@@ -179,7 +180,7 @@ int main()
         assert(out.left_pwm + out.right_pwm == 2 * config.target_pwm);
     }
 
-    for (int target : {0, -1, 1601})
+    for (int target : {0, -1, 2501})
     {
         Config invalid_target = config;
         invalid_target.target_pwm = target;
@@ -211,7 +212,7 @@ int main()
     auto signed_input = good_input(now + 5000000);
     signed_input.deviation_px = 100;
     signed_remote.step(signed_input, now + 5000000);
-    assert(actual_left == 1600 && actual_right == -1600);
+    assert(actual_left == 2500 && actual_right == -1600);
     signed_remote.stop();
     assert(actual_left == 0 && actual_right == 0 && signed_remote.heartbeat() != nullptr);
     assert(remote.arm(now) == nullptr);
@@ -220,7 +221,7 @@ int main()
     assert(remote.heartbeat() == nullptr);
     remote.step(good_input(now + 10000000), now + 10000000);
     assert(actual_left == 1400 && actual_right == 1400);
-    assert(remote.arm(now + 10000000, 1601, 200) != nullptr);
+    assert(remote.arm(now + 10000000, 2501, 200) != nullptr);
     assert(actual_left == 0 && actual_right == 0 && remote.heartbeat() != nullptr);
     remote.stop();
     assert(actual_left == 0 && actual_right == 0);
@@ -240,7 +241,7 @@ int main()
     auto check_input = good_input(now + 5000000);
     check_input.deviation_px = 100;
     const auto calculated = check_only.step(check_input, now + 5000000);
-    assert(calculated.left_pwm == 1600 && calculated.right_pwm == -1600);
+    assert(calculated.left_pwm == 2500 && calculated.right_pwm == -1600);
     assert(actual_left == 0 && actual_right == 0);
     check_only.fail("control_io");
     check_only.step(good_input(now + 10000000), now + 10000000);

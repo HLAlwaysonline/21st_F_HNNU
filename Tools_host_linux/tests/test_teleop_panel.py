@@ -153,7 +153,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(self.board.lines)
 
     def test_cruise_start_requires_confirmation_and_stop_ends_heartbeats(self):
-        self.board.banner = b"VH2 READY 1600 300 CRUISE_TUNE_CHECK\n"
+        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE_CHECK\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
         self.assertTrue(self.panel.cruise_start_button.isEnabled())
@@ -174,7 +174,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(self.panel._armed)
 
     def test_custom_cruise_pwm_requires_board_echo_before_heartbeat(self):
-        self.board.banner = b"VH2 READY 1600 300 CRUISE_TUNE_CHECK\n"
+        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE_CHECK\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.panel.cruise_pwm_spin.setValue(1500)
         self.panel.turn_pwm_spin.setValue(400)
@@ -199,7 +199,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertTrue(self.panel.turn_kp_spin.isEnabled())
 
     def test_custom_cruise_wrong_echo_disconnects_without_heartbeat(self):
-        self.board.banner = b"VH2 READY 1600 300 CRUISE_TUNE\n"
+        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE\n"
         self.board.send_arm = False
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
@@ -210,7 +210,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(any(line.startswith("CRUISE ") for line in self.board.lines))
 
     def test_custom_cruise_edit_stops_and_never_rearms_itself(self):
-        self.board.banner = b"VH2 READY 1600 300 CRUISE_TUNE\n"
+        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
         self.panel.cruise_start_button.click()
@@ -228,8 +228,8 @@ class TeleopPanelTests(unittest.TestCase):
     def test_old_cruise_firmware_rejected_and_custom_values_bounded(self):
         self.panel.cruise_pwm_spin.setValue(9000)
         self.panel.turn_pwm_spin.setValue(9000)
-        self.assertEqual(self.panel.cruise_pwm_spin.value(), 1600)
-        self.assertEqual(self.panel.turn_pwm_spin.value(), 3200)
+        self.assertEqual(self.panel.cruise_pwm_spin.value(), 2500)
+        self.assertEqual(self.panel.turn_pwm_spin.value(), 5000)
         self.panel.turn_kp_spin.setValue(500)
         self.assertEqual(self.panel.turn_kp_spin.value(), 50.0)
         self.board.banner = b"VH2 READY 1600 300 CRUISE\n"
@@ -246,8 +246,19 @@ class TeleopPanelTests(unittest.TestCase):
         self.wait_for(lambda: "不支持反向/KP调参" in self.panel.status_label.text())
         self.assertFalse(self.board.lines)
 
+    def test_cruise_limits_follow_smaller_firmware_banner(self):
+        self.board.banner = b"VH2 READY 1600 300 CRUISE_TUNE\n"
+        self.panel.mode_combo.setCurrentIndex(1)
+        self.panel.cruise_pwm_spin.setValue(2500)
+        self.panel.turn_pwm_spin.setValue(5000)
+        self.connect()
+        self.assertEqual(self.panel.cruise_pwm_spin.maximum(), 1600)
+        self.assertEqual(self.panel.cruise_pwm_spin.value(), 1600)
+        self.assertEqual(self.panel.turn_pwm_spin.maximum(), 3200)
+        self.assertIn("单轮限幅±1600", self.panel.cruise_note.text())
+
     def test_kp_edit_stops_and_requires_new_explicit_confirmation(self):
-        self.board.banner = b"VH2 READY 1600 300 CRUISE_TUNE_CHECK\n"
+        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE_CHECK\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
         self.panel.cruise_start_button.click()
@@ -261,7 +272,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertIn("KP3.1", self.panel.status_label.text())
 
     def test_cruise_fault_stops_heartbeats_and_requires_explicit_restart(self):
-        self.board.banner = b"VH2 READY 1600 300 CRUISE_TUNE\n"
+        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
         self.panel.cruise_start_button.click()
@@ -281,7 +292,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(self.board.drives())
 
     def test_cancel_pending_cruise_ignores_late_arm_and_never_sends_heartbeat(self):
-        self.board.banner = b"VH2 READY 1600 300 CRUISE_TUNE_CHECK\n"
+        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE_CHECK\n"
         self.board.send_arm = self.board.send_disarm = False
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()

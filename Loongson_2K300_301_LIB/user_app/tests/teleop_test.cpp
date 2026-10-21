@@ -260,7 +260,7 @@ int main(int argc, char** argv)
     std::thread cruise_worker([&] { cruise_server.run(); });
     {
         Client client(cruise_port);
-        assert(client.line() == "VH2 READY 1600 300 CRUISE_TUNE_CHECK");
+        assert(client.line() == "VH2 READY 2500 300 CRUISE_TUNE_CHECK");
         assert(!cruise_output.load());
         client.send_text("ARM_CRUISE 1500 400 650\n");
         assert(client.line() == "CRUISE_ARMED 1500 400 650" && !cruise_output.load());

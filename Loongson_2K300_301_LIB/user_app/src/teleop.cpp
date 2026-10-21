@@ -207,7 +207,7 @@ class ControlServer
             }
             client_ = fd;
             incoming_.clear();
-            outgoing_ = "VH2 READY " + std::to_string(cruise_ ? 1600 : kMaxPwm) + " 300" +
+            outgoing_ = "VH2 READY " + std::to_string(cruise_ ? 2500 : kMaxPwm) + " 300" +
                 (cruise_ ? (drive_ ? " CRUISE_TUNE\n" : " CRUISE_TUNE_CHECK\n") : "\n");
             last_sequence_ = 0;
             neutral();
@@ -258,8 +258,8 @@ class ControlServer
                 std::string verb, pwm_token, turn_token, kp_token, extra;
                 std::uint64_t pwm = 0, turn = 0, kp100 = 0;
                 if (!(request >> verb >> pwm_token >> turn_token >> kp_token) || verb != "ARM_CRUISE" ||
-                    (request >> extra) || !parse_sequence(pwm_token, pwm) || pwm > 1600 ||
-                    !parse_sequence(turn_token, turn) || turn > 3200 ||
+                    (request >> extra) || !parse_sequence(pwm_token, pwm) || pwm > 2500 ||
+                    !parse_sequence(turn_token, turn) || turn > 5000 ||
                     !parse_sequence(kp_token, kp100) || kp100 < 10 || kp100 > 5000)
                 { fail("pwm_parameters"); return; }
                 if (!camera_ready()) { fail("camera_unavailable"); return; }

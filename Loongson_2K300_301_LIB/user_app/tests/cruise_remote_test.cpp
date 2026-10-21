@@ -26,7 +26,7 @@ public:
         assert(fd >= 0 && connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
         timeval timeout{2, 0};
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        assert(line() == "VH2 READY 1600 300 CRUISE_TUNE");
+        assert(line() == "VH2 READY 2500 300 CRUISE_TUNE");
     }
     ~Client() { close(fd); }
     void send_text(const std::string& text)
@@ -151,8 +151,11 @@ int main(int argc, char** argv)
             client.send_text("ARM_CRUISE 1300 300 650\n");
             assert(client.line() == "ERROR must_disarm"); wait(false);
         }
-        for (const auto& bad : {"ARM_CRUISE", "ARM_CRUISE 1500 200", "ARM_CRUISE 0 200 240", "ARM_CRUISE 1601 200 240",
-                "ARM_CRUISE 1400 -1 240", "ARM_CRUISE 1400 0 240", "ARM_CRUISE 1400 3201 240",
+        { Client client(port); client.start(2500, 5000); wait(true);
+          assert(left.load() == 2500 && right.load() == 2500); }
+        wait(false);
+        for (const auto& bad : {"ARM_CRUISE", "ARM_CRUISE 1500 200", "ARM_CRUISE 0 200 240", "ARM_CRUISE 2501 200 240",
+                "ARM_CRUISE 1400 -1 240", "ARM_CRUISE 1400 0 240", "ARM_CRUISE 1400 5001 240",
                 "ARM_CRUISE 1500 1.5 240", "ARM_CRUISE +1500 200 240", "ARM_CRUISE 1500 200 240 junk",
                 "ARM_CRUISE 9999999999999999999999 200 240", "ARM_CRUISE 1500 200 9",
                 "ARM_CRUISE 1500 200 5001", "ARM_CRUISE 1500 200 NaN", "ARM_CRUISE 1500 200 2.4"})
