@@ -23,8 +23,7 @@
 #include <thread>
 
 #ifndef TELEOP_TEST_BUILD
-#include "lq_reg_atim_pwm.hpp"
-#include "lq_reg_gpio.hpp"
+#include "motor_output.hpp"
 #include "lq_signal_handle.hpp"
 #include "vision.hpp"
 #endif
@@ -104,9 +103,9 @@ class ControlServer
     public:
         ControlServer(int listener, std::atomic<bool>& running,
                     const std::atomic<std::int64_t>& camera_frame,
-                    std::function<void(int, int)> output)
+                    std::function<void(int, int)> output, CruiseCommand cruise = {}, bool drive = false)
             : listener_(listener), running_(running), camera_frame_(camera_frame),
-            output_(std::move(output)) {}
+            output_(std::move(output)), cruise_(std::move(cruise)), drive_(drive) {}
 
         ~ControlServer() { disconnect(); }
 
@@ -149,6 +148,7 @@ class ControlServer
 
         void neutral()
         {
+            if (cruise_) cruise_(CruiseAction::Stop);
             output_(0, 0);
             armed_ = false;
         }
@@ -179,6 +179,7 @@ class ControlServer
             const char* reason = nullptr;
             if (!camera_ready()) reason = "camera";
             else if (now_ms() - last_command_ms_ >= kCommandTimeoutMs) reason = "timeout";
+            else if (cruise_) reason = cruise_(CruiseAction::Check);
             if (reason)
             {
                 neutral();
@@ -206,7 +207,8 @@ class ControlServer
             }
             client_ = fd;
             incoming_.clear();
-            outgoing_ = "VH2 READY " + std::to_string(kMaxPwm) + " 300\n";
+            outgoing_ = "VH2 READY " + std::to_string(cruise_ ? 1600 : kMaxPwm) + " 300" +
+                (cruise_ ? (drive_ ? " CRUISE\n" : " CRUISE_CHECK\n") : "\n");
             last_sequence_ = 0;
             neutral();
         }
@@ -246,9 +248,27 @@ class ControlServer
                 outgoing_ += "DISARMED\n";
                 return;
             }
+            if (line == "ARM_CRUISE")
+            {
+                neutral();
+                if (!cruise_) { fail("mode"); return; }
+                if (!camera_ready()) { fail("camera_unavailable"); return; }
+                if (const char* reason = cruise_(CruiseAction::Arm))
+                {
+                    stopped_reason_ = reason;
+                    outgoing_ += std::string("STOPPED ") + reason + "\n";
+                    return;
+                }
+                stopped_reason_ = nullptr;
+                armed_ = true;
+                last_command_ms_ = now_ms();
+                outgoing_ += "CRUISE_ARMED\n";
+                return;
+            }
             if (line.compare(0, 3, "ARM") == 0)
             {
                 neutral();
+                if (cruise_) { fail("mode"); return; }
                 if (line != "ARM") { fail("syntax"); return; }
                 if (!camera_ready()) { fail("camera_unavailable"); return; }
                 stopped_reason_ = nullptr;
@@ -261,8 +281,9 @@ class ControlServer
             std::string verb, sequence, extra;
             int left = 0, right = 0;
             std::uint64_t seq = 0;
-            if (!(stream >> verb >> sequence >> left >> right) || verb != "DRIVE" ||
-                (stream >> extra) || !parse_sequence(sequence, seq) ||
+            const bool parsed = cruise_ ? bool(stream >> verb >> sequence) && verb == "CRUISE" :
+                bool(stream >> verb >> sequence >> left >> right) && verb == "DRIVE";
+            if (!parsed || (stream >> extra) || !parse_sequence(sequence, seq) ||
                 left < -kMaxPwm || left > kMaxPwm || right < -kMaxPwm || right > kMaxPwm)
             {
                 fail("malformed");
@@ -287,7 +308,17 @@ class ControlServer
             }
             last_sequence_ = seq;
             last_command_ms_ = now_ms();
-            output_(left, right);
+            if (cruise_)
+            {
+                if (const char* reason = cruise_(CruiseAction::Heartbeat))
+                {
+                    neutral();
+                    stopped_reason_ = reason;
+                    outgoing_ += std::string("STOPPED ") + reason + "\n";
+                    return;
+                }
+            }
+            else output_(left, right);
             outgoing_ += "ACK " + std::to_string(seq) + "\n";
         }
 
@@ -305,6 +336,8 @@ class ControlServer
         std::atomic<bool>& running_;
         const std::atomic<std::int64_t>& camera_frame_;
         std::function<void(int, int)> output_;
+        CruiseCommand cruise_;
+        bool drive_;
         bool armed_ = false;
         const char* stopped_reason_ = nullptr;
         std::uint64_t last_sequence_ = 0;
@@ -318,48 +351,21 @@ std::atomic<std::int64_t> camera_frame_ms{0};
 void frame_received() { camera_frame_ms.store(now_ms()); }
 //========系统运行标志=========
 void terminate_signal(int) { ls_system_running.store(false); }
-//========电机输出类=========
-class MotorOutput
-    {
-    public:
-        MotorOutput()
-            : left_pwm_(ATIM_PWM0_PIN81, 10000, 0, ATIM_PWM_POL_INV),
-            right_pwm_(ATIM_PWM1_PIN82, 10000, 0, ATIM_PWM_POL_INV),
-            left_dir_(PIN_21, GPIO_MODE_OUT), right_dir_(PIN_22, GPIO_MODE_OUT)
-        {
-            left_dir_.gpio_level_set(GPIO_LOW);
-            right_dir_.gpio_level_set(GPIO_HIGH);
-            set(0, 0);
-        }
-
-        ~MotorOutput() { set(0, 0); }
-
-        void set(int left, int right)
-        {
-            const bool reversing = (left * previous_left_ < 0) || (right * previous_right_ < 0);
-            if (reversing)
-            {
-                left_pwm_.atim_pwm_set_duty(0);
-                right_pwm_.atim_pwm_set_duty(0);
-                // 反向前至少经过一个完整 PWM 周期，避免有占空比时切方向。
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            }
-            // 停车只把占空比归零，不在仍有 PWM 时改变方向脚。
-            if (left != 0) left_dir_.gpio_level_set(left > 0 ? GPIO_LOW : GPIO_HIGH);
-            if (right != 0) right_dir_.gpio_level_set(right > 0 ? GPIO_HIGH : GPIO_LOW);
-            left_pwm_.atim_pwm_set_duty(static_cast<unsigned>(std::abs(left)));
-            right_pwm_.atim_pwm_set_duty(static_cast<unsigned>(std::abs(right)));
-            previous_left_ = left;
-            previous_right_ = right;
-        }
-
-    private:
-        ls_atim_pwm left_pwm_, right_pwm_;
-        ls_gpio left_dir_, right_dir_;
-        int previous_left_ = 0, previous_right_ = 0;
-    };
+using car::MotorOutput;
 #endif
 } // namespace
+
+int open_control_listener() { return make_listener(kPort); }
+bool run_cruise_server(int listener, std::atomic<bool>& running,
+    const std::atomic<std::int64_t>& camera_frame, CruiseCommand command, bool drive)
+{
+    if (!command || listener < 0) return false;
+    ControlServer server(listener, running, camera_frame, [](int, int) {}, std::move(command), drive);
+    server.run();
+    const bool ok = !running.load();
+    running.store(false);
+    return ok;
+}
 #ifndef TELEOP_TEST_BUILD
 // 同时运行摄像头预览和 TCP 遥控；仅显式 --teleop 启动。
 bool run_with_vision()
@@ -374,7 +380,7 @@ bool run_with_vision()
             return false;
         }
         close(memory_fd);
-        const int listener = make_listener(kPort);
+        const int listener = open_control_listener();
         if (listener < 0)
         {
             std::cerr << "[teleop] cannot listen on TCP " << kPort << '\n';

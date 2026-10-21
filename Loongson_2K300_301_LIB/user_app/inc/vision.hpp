@@ -1,6 +1,8 @@
 #ifndef USER_APP_VISION_HPP
 #define USER_APP_VISION_HPP
 
+#include <functional>
+
 #include <vector>
 #include <cstdint>
 #include <cstddef>
@@ -256,7 +258,9 @@ namespace vision
     //========捕获图像并保存为 vision_gray.png 和 vision_binary.png=========
     bool capture_and_save();
     //========通过 HTTP 流式传输旋转后的灰度图像=========
-    bool stream_gray_http(void (*on_frame)() = nullptr);
+    // 路径回调在每帧识别后调用，包括无效结果；接收方只复制数据，不能阻塞控制线程。
+    bool stream_gray_http(void (*on_frame)() = nullptr,
+        const std::function<void(const VisionResult&)>& on_result = {});
 }
 
 #endif

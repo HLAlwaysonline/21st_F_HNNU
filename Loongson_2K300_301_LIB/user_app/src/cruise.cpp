@@ -1,0 +1,248 @@
+#include "cruise.hpp"
+#include "cruise_control.hpp"
+#include "teleop.hpp"
+#include "motor_output.hpp"
+#include "mpu6050.hpp"
+#include "vision.hpp"
+#include "lq_reg_pwm_encoder.hpp"
+#include "lq_signal_handle.hpp"
+
+#include <fcntl.h>
+#include <unistd.h>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <iostream>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+
+namespace cruise
+{
+namespace
+{
+using Clock = std::chrono::steady_clock;
+std::uint64_t now_ns()
+    {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+    }
+void stop_signal(int) { ls_system_running.store(false); }
+
+struct Telemetry
+{
+    Output output;
+    double z_dps = 0, left_mps = 0, right_mps = 0;
+    double left_sdk = 0, right_sdk = 0;
+    long long max_read_us = 0, max_period_us = 0;
+    std::uint64_t overruns = 0;
+};
+}
+
+bool run_with_vision(bool drive, int gyro_z_sign)
+{
+    Config config;
+    config.gyro_z_sign = gyro_z_sign;
+    if (!valid_config(config) || (drive && gyro_z_sign == 0))
+    {
+        std::cerr << "[巡航] 参数非法或未确认Z轴方向，未初始化电机。\n";
+        return false;
+    }
+    // 先获得唯一控制端口，避免另一进程仍在遥控时初始化电机、改写其PWM。
+    struct Listener
+    {
+        int fd;
+        ~Listener() { if (fd >= 0) close(fd); }
+    } listener{teleop::open_control_listener()};
+    if (listener.fd < 0)
+    {
+        std::cerr << "[巡航] 8090端口被占用或不可用，未初始化电机。\n";
+        return false;
+    }
+    // SDK 通过 /dev/mem 操作寄存器；初始化失败时不能继续启动控制。
+    const int fd = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
+    if (fd < 0)
+    {
+        std::perror("[巡航] 无法打开 /dev/mem");
+        return false;
+    }
+    close(fd);
+
+    // 所有 SDK 资源先串行创建，摄像头结束且控制线程退出后才析构，避免注册表竞争。
+    car::MotorOutput motors;
+    ls_encoder_pwm left_encoder(ENC_PWM0_PIN64, PIN_72);
+    ls_encoder_pwm right_encoder(ENC_PWM1_PIN65, PIN_73);
+    gyro::Mpu6050 imu;
+    std::cout << "[巡航] 请保持车体静止，正在初始化并校准MPU6050，当前PWM=0。\n" << std::flush;
+    if (!imu.open("/dev/i2c-5", 0x68) || !imu.initialize() || !imu.calibrate())
+    {
+        std::cerr << "[巡航] IMU准备失败：" << imu.last_error() << '\n';
+        return false;
+    }
+    const auto bias = imu.bias_dps();
+    std::cout << "[巡航] 零偏(度/秒)：" << bias[0] << ',' << bias[1] << ',' << bias[2]
+              << "；编码器1024线；Z方向系数=" << gyro_z_sign << '\n';
+    if (drive)
+        std::cout << "[巡航] 动力待命：必须上位机启动并持续心跳，目标基础速度=" << config.base_speed_mps
+                  << "米/秒，PWM上限=" << config.max_pwm
+                  << "。首次测试请架起驱动轮；停止/失效不会自动恢复。\n" << std::flush;
+    else
+        std::cout << "[巡航] 只联调：实际PWM始终为0，可手动左右转动车体和向前转动车轮。\n" << std::flush;
+
+    std::mutex mutex;
+    RemoteSession session(config, drive, [&](int left, int right) { motors.set(left, right); });
+    std::atomic<std::int64_t> camera_frame_ms{0};
+    vision::VisionResult latest_path;
+    Telemetry telemetry;
+    std::uint64_t last_log_ns = 0;
+    const auto publish_path = [&](const vision::VisionResult& path) {
+        camera_frame_ms.store(static_cast<std::int64_t>(now_ns() / 1000000));
+        Telemetry snapshot;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            latest_path = path;
+            snapshot = telemetry;
+        }
+        // 日志放在视觉线程并限频，控制线程只读取和计算，不等待终端输出。
+        const auto now = now_ns();
+        if (now - last_log_ns < 500000000) return;
+        last_log_ns = now;
+        const auto& out = snapshot.output;
+        std::cout << "[巡航] " << status_name(out.status) << " 模式=" << (drive ? "动力" : "只联调")
+                  << " DEV(px)=" << path.deviation_x2 / 2.0 << " valid=" << path.valid
+                  << " Z原轴(dps)=" << snapshot.z_dps
+                  << " 角速度目标/反馈=" << out.target_yaw_dps << '/' << out.measured_yaw_dps
+                  << " 转向修正(m/s)=" << out.turn_mps
+                  << " 目标L/R=" << out.left_target_mps << '/' << out.right_target_mps
+                  << " 实测L/R=" << snapshot.left_mps << '/' << snapshot.right_mps
+                  << " 编码器库值L/R=" << snapshot.left_sdk << '/' << snapshot.right_sdk
+                  << " 计算PWM=" << out.left_pwm << '/' << out.right_pwm
+                  << " 门控输出快照PWM=" << (drive ? out.left_pwm : 0) << '/' << (drive ? out.right_pwm : 0)
+                  << " 最大读取/周期(us)=" << snapshot.max_read_us << '/' << snapshot.max_period_us
+                  << " 调度超期次数=" << snapshot.overruns << '\n';
+    };
+
+    struct sigaction action{}, old_int{}, old_term{};
+    action.sa_handler = stop_signal;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGINT, &action, &old_int);
+    sigaction(SIGTERM, &action, &old_term);
+    std::atomic<bool> control_ok{true};
+    std::atomic<bool> network_ok{true};
+    std::thread worker, network;
+    bool vision_ok = false;
+    try
+    {
+        worker = std::thread([&] {
+            try
+            {
+                gyro::Sample sample;
+                Telemetry current;
+                auto deadline = Clock::now();
+                auto last_tick = deadline;
+                bool first_tick = true;
+                while (ls_system_running.load())
+                {
+                    std::this_thread::sleep_until(deadline);
+                    if (!ls_system_running.load()) break;
+                    const auto tick = Clock::now();
+                    const auto period_us = first_tick ? 5000LL :
+                        std::chrono::duration_cast<std::chrono::microseconds>(tick - last_tick).count();
+                    first_tick = false;
+                    last_tick = tick;
+                    current.max_period_us = std::max(current.max_period_us, period_us);
+                    const auto read_start = Clock::now();
+                    const auto status = imu.read_sample(sample);
+                    const auto read_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                        Clock::now() - read_start).count();
+                    current.max_read_us = std::max(current.max_read_us, static_cast<long long>(read_us));
+                    if (status == gyro::ReadStatus::Error)
+                        throw std::runtime_error(imu.last_error());
+
+                    vision::VisionResult path;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        path = latest_path;
+                    }
+                    current.z_dps = sample.gyro_dps[2];
+                    current.left_sdk = left_encoder.encoder_get_count();
+                    current.right_sdk = right_encoder.encoder_get_count();
+                    current.left_mps = wheel_speed_mps(current.left_sdk, LQ_NUM_ENCODER_LINE, -1);
+                    current.right_mps = wheel_speed_mps(current.right_sdk, LQ_NUM_ENCODER_LINE, 1);
+                    Input input;
+                    input.vision_valid = path.valid;
+                    input.vision_ns = path.timestamp_ms * 1000000;
+                    input.deviation_px = path.deviation_x2 / 2.0;
+                    input.imu_valid = sample.timestamp_ns != 0;
+                    input.imu_ns = sample.timestamp_ns;
+                    input.gyro_z_dps = current.z_dps;
+                    input.left_mps = current.left_mps;
+                    input.right_mps = current.right_mps;
+                    if (!ls_system_running.load()) break;
+                    current.output = session.step(input, now_ns(), period_us <= 20000 &&
+                        Clock::now() - tick <= std::chrono::milliseconds(20));
+                    deadline += std::chrono::milliseconds(5);
+                    if (Clock::now() >= deadline)
+                    {
+                        ++current.overruns;
+                        // 超时后重新排下一拍，不用连续补跑多次PID追赶。
+                        deadline = Clock::now() + std::chrono::milliseconds(5);
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        telemetry = current;
+                    }
+                }
+            }
+            catch (const std::exception& error)
+            {
+                session.fail("control_io");
+                control_ok.store(false);
+                std::cerr << "[巡航] 已停车：" << error.what() << '\n';
+            }
+            session.stop();
+        });
+        network = std::thread([&] {
+            try
+            {
+                const auto command = [&](teleop::CruiseAction action) -> const char* {
+                    switch (action)
+                    {
+                    case teleop::CruiseAction::Arm: return session.arm(now_ns());
+                    case teleop::CruiseAction::Heartbeat: return session.heartbeat();
+                    case teleop::CruiseAction::Check: return session.fault(now_ns());
+                    case teleop::CruiseAction::Stop: session.stop(); return nullptr;
+                    }
+                    return "command";
+                };
+                std::cout << "[巡航] TCP 8090等待上位机；初始PWM=0。\n" << std::flush;
+                if (!teleop::run_cruise_server(listener.fd, ls_system_running, camera_frame_ms, command, drive))
+                    network_ok.store(false);
+            }
+            catch (const std::exception& error)
+            {
+                network_ok.store(false);
+                std::cerr << "[巡航] 通信失败：" << error.what() << '\n';
+            }
+            session.stop();
+            ls_system_running.store(false);
+        });
+        vision_ok = vision::stream_gray_http(nullptr, publish_path);
+    }
+    catch (const std::exception& error)
+    {
+        ls_system_running.store(false);
+        std::cerr << "[巡航] 运行失败：" << error.what() << '\n';
+    }
+    ls_system_running.store(false);
+    session.stop();
+    if (worker.joinable()) worker.join();
+    if (network.joinable()) network.join();
+    motors.set(0, 0);
+    sigaction(SIGINT, &old_int, nullptr);
+    sigaction(SIGTERM, &old_term, nullptr);
+    std::cout << "[巡航] 已退出，PWM=0。最大读取/周期(us)=" << telemetry.max_read_us
+              << '/' << telemetry.max_period_us << "，调度超期次数=" << telemetry.overruns << '\n';
+    return vision_ok && control_ok.load() && network_ok.load();
+}
+} // 巡航命名空间结束

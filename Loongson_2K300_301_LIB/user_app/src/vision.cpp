@@ -152,7 +152,8 @@ bool capture_and_save()
      }
 
 //========通过 HTTP 流式传输旋转后的灰度图像=========
-bool stream_gray_http(void (*on_frame)())
+bool stream_gray_http(void (*on_frame)(),
+    const std::function<void(const VisionResult&)>& on_result)
     {
         try
         {
@@ -232,6 +233,7 @@ bool stream_gray_http(void (*on_frame)())
                     {right_border, right_path, right_corners, right_types},
                     ground_H, ground_inverse, config, frame_number + 1, timestamp_ms, kBorderTopY);
                 const auto& path = guidance.result;
+                if (on_result) on_result(path);
 
                 auto diagnostic = diagnose_elements(trace, start, config);
                 diagnostic.frame = frame_number + 1;

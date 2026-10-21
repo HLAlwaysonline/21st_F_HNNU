@@ -244,5 +244,30 @@ int main(int argc, char** argv)
         await_output(left, right, 0, 0);
     }
     close(listener);
+    // 同一TCP入口的巡航能力明确公布；ARM确认前和首次心跳前都不得输出。
+    const int cruise_listener = teleop::make_listener(0, INADDR_LOOPBACK);
+    assert(cruise_listener >= 0);
+    const int cruise_port = port_of(cruise_listener);
+    serving.store(true); camera.store(teleop::now_ms());
+    std::atomic<bool> cruise_output{false};
+    teleop::ControlServer cruise_server(cruise_listener, serving, camera, [](int, int) {},
+        [&](teleop::CruiseAction action) -> const char* {
+            if (action == teleop::CruiseAction::Stop) cruise_output.store(false);
+            if (action == teleop::CruiseAction::Heartbeat) cruise_output.store(true);
+            return nullptr;
+        }, false);
+    std::thread cruise_worker([&] { cruise_server.run(); });
+    {
+        Client client(cruise_port);
+        assert(client.line() == "VH2 READY 1600 300 CRUISE_CHECK");
+        assert(!cruise_output.load());
+        client.send_text("ARM_CRUISE\n");
+        assert(client.line() == "CRUISE_ARMED" && !cruise_output.load());
+        client.send_text("CRUISE 1\n");
+        assert(client.line() == "ACK 1" && cruise_output.load());
+        client.send_text("DISARM\n");
+        assert(client.line() == "DISARMED" && !cruise_output.load());
+    }
+    serving.store(false); cruise_worker.join(); close(cruise_listener);
     std::cout << "PASS: explicit arm, fragmentation across timeout, late-drive discard, exclusive owner, timeout, camera stall, rearm, disarm, disconnect, validation, sequence, shutdown\n";
 }
