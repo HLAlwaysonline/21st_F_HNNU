@@ -371,8 +371,6 @@ RoadTrace make_road_trace(
     // 按轮廓行走顺序取每行首次出现的边点；回折支路不能覆盖近端边界。
     // 缺失保留-1，不将默认图像边框或短时外推冒充实测边线。
     const auto rows = [&](const BorderTrace& border) {
-    return trace;
-}
         std::vector<int> x(start.y + 1, -1);
         for (std::size_t i = 0; i < observed_border_size(border); ++i)
         {
@@ -397,4 +395,6 @@ RoadTrace make_road_trace(
         trace.center.emplace_back((l + r) / 2, y);
         previous_center = center;
     }
+    return trace;
+}
 }
