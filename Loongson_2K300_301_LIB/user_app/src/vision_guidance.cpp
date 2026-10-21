@@ -89,6 +89,16 @@ namespace
 {
 constexpr int kMinimumLookahead = 40; // 本帧至少有40行前瞻；用户指定更短值时不反向加长。
 
+bool white_connection(const cv::Mat& binary, cv::Point from, cv::Point to)
+{
+    for (int dx = -1; dx <= 1; ++dx)
+        if (road_pixel_at(binary, to.x + dx, to.y) != kRoadWhite) return false;
+    cv::LineIterator pixels(binary, from, to, 8);
+    for (int i = 0; i < pixels.count; ++i, ++pixels)
+        if (**pixels != kRoadWhite) return false;
+    return true;
+}
+
 GuidancePath nearer_pair(const cv::Mat& binary, const StartLine& start, const RoadTrace& trace,
                         const DebugConfig& config, std::uint64_t frame, std::uint64_t timestamp)
 {
@@ -107,16 +117,10 @@ GuidancePath nearer_pair(const cv::Mat& binary, const StartLine& start, const Ro
             r.x <= 0 || r.x >= binary.cols - 1 || l.x > r.x ||
             r.x - l.x + 1 < config.min_width || c.x != (l.x + r.x) / 2) return {};
         const cv::Point pixel((l.x + r.x + 1) / 2, y);
-        for (int dx = -1; dx <= 1; ++dx)
-            if (road_pixel_at(binary, pixel.x + dx, y) != kRoadWhite) return {};
-        if (i)
-        {
-            const cv::Point previous((trace.left[i - 1].x + trace.right[i - 1].x + 1) / 2, y + 1);
-            if (std::abs(pixel.x - previous.x) > config.max_shift) return {};
-            cv::LineIterator pixels(binary, previous, pixel, 8);
-            for (int j = 0; j < pixels.count; ++j, ++pixels)
-                if (**pixels != kRoadWhite) return {};
-        }
+        const cv::Point previous = i ? cv::Point(
+            (trace.left[i - 1].x + trace.right[i - 1].x + 1) / 2, y + 1) : pixel;
+        if (std::abs(pixel.x - previous.x) > config.max_shift ||
+            !white_connection(binary, previous, pixel)) return {};
     }
     output.result = make_vision_result(trace, start, distance, binary.cols, frame, timestamp);
     output.reason = "PAIR_NEAR";
@@ -192,18 +196,14 @@ GuidancePath normal_path(const cv::Mat& binary, const StartLine& start,
         if (!sample_border_row(center, index, y, x)) break;
         if (x < 1 || x > binary.cols - 2) return {};
         const cv::Point pixel(static_cast<int>(std::lround(x)), y);
-        if (road_pixel_at(binary, pixel.x - 1, y) != kRoadWhite ||
-            road_pixel_at(binary, pixel.x, y) != kRoadWhite ||
-            road_pixel_at(binary, pixel.x + 1, y) != kRoadWhite) return {};
+        cv::Point previous = pixel;
         if (!output.center.empty())
         {
-            const cv::Point previous(static_cast<int>(std::lround(output.center.back().x)), y + 1);
+            previous = cv::Point(static_cast<int>(std::lround(output.center.back().x)), y + 1);
             if (std::abs(x - output.center.back().x) > config.max_shift) return {};
-            // 连线穿过黑块/无效区也拒绝，不跳过坏行再接后面的白段。
-            cv::LineIterator pixels(binary, previous, pixel, 8);
-            for (int j = 0; j < pixels.count; ++j, ++pixels)
-                if (**pixels != kRoadWhite) return {};
         }
+        // 连线穿过黑块/无效区也拒绝，不跳过坏行再接后面的白段。
+        if (!white_connection(binary, previous, pixel)) return {};
         output.center.emplace_back(x, static_cast<float>(y));
         target_x = x;
     }
