@@ -39,7 +39,9 @@ GuidancePath select_guidance_path(
     std::uint64_t frame, std::uint64_t timestamp_ms,
     int top_y = 60);
 
-// 有标定几何的正式入口：双边/十字无效时，才尝试唯一可信的一侧；H及逆矩阵由启动时传入。
+// 正式入口：原目标优先，普通缺线时复用可信双边/唯一单边的连续路径缩短前瞻。
+// config.lookahead为上限，下限min(40,上限)；实际目标以result.target_y为准。
+// 不绕过黑区或十字等待，不重扫图；H及逆矩阵由启动时传入。
 GuidancePath select_guidance_path(
     const cv::Mat& binary, const StartLine& start, const RoadTrace& observed,
     const CrossStraightPath& cross, const GuidanceBorder& left, const GuidanceBorder& right,

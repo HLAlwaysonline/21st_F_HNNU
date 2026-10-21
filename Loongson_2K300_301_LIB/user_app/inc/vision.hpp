@@ -196,7 +196,7 @@ namespace vision
             int bottom_skip = 60;// 底部跳过行数
             int min_width = 12;// 起点白段/轮廓同行配对的最小宽度
             int max_shift = 35;// 轮廓同行中点的最大相邻行偏移
-            int lookahead = 80;// 从起扫行向上80行，默认目标y=99
+            int lookahead = 80;// 最大前瞻行距；默认远目标y=99，实际目标见VisionResult。
             int cross_expand = 30;// 车道线扩展距离
             int ring_expand = 25;// 环岛扩展距离
             int stable_limit = 8;// 稳定元素数量阈值

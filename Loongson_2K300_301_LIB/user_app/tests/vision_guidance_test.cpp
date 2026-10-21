@@ -174,18 +174,72 @@ int main()
     const auto mirrored = fallback(absent, right_view);
     assert(mirrored.result.valid && mirrored.result.source == PathSource::RightNormal);
     assert(std::abs(mirrored.result.center_x2 - 260) <= 1);
+    // 连续可信侧不够原前瞻时，选择本帧已有中线的最远可用行，不补造远端。
+    auto short_left = only_left;
+    short_left.points.resize(60); // 189…130，原目标124不可达。
+    const auto short_filtered = process_border(short_left);
+    const auto nearer = fallback({short_left, short_filtered, empty_turns, empty_types}, absent);
+    assert(nearer.result.valid && nearer.result.source == PathSource::LeftNormal);
+    assert(nearer.result.target_y >= 130 && nearer.result.target_y <= 131);
+    assert(nearer.result.frame == 42 && nearer.result.timestamp_ms == 123456);
+    assert(std::abs(nearer.result.center_x2 - 260) <= 1);
     assert(!fallback(left_view, right_view).result.valid); // 两侧都完整却配对失败，不凭一侧猜测。
+    RoadTrace short_pair;
+    for (int y = 189; y >= 130; --y)
+    {
+        short_pair.left.emplace_back(80, y); short_pair.right.emplace_back(180, y);
+        short_pair.center.emplace_back(130, y);
+    }
+    const auto select_short_pair = [&](const GuidanceBorder& l, const GuidanceBorder& r) {
+        return select_guidance_path(binary, start, short_pair, cross, l, r, H, inverse,
+            config, 42, 123456);
+    };
+    const auto paired_near = select_short_pair(left_view, right_view);
+    assert(paired_near.result.valid && paired_near.result.source == PathSource::ObservedPair);
+    assert(paired_near.result.target_y == 130 && paired_near.result.center_x2 == 260);
+    assert(paired_near.result.road_width == 101 && paired_near.result.frame == 42);
+    auto too_short_pair = short_pair;
+    too_short_pair.left.resize(40); too_short_pair.right.resize(40); too_short_pair.center.resize(40);
+    assert(!select_guidance_path(binary, start, too_short_pair, cross, left_view, right_view,
+        H, inverse, config, 42, 123456).result.valid); // 40个点仅39行前瞻，不得差一行放行。
+    // 原有唯一可信侧能达到更远目标时，不能被短双边路径抢走。
+    const auto longer_single = select_short_pair(left_view, absent);
+    assert(longer_single.result.source == PathSource::LeftNormal && longer_single.result.target_y == 124);
+    binary.row(150).setTo(0);
+    assert(!select_short_pair(left_view, right_view).result.valid); // 不跨黑区拼接近目标。
+    binary.colRange(80, 181).setTo(255);
+    auto blocked_pair = short_pair;
+    for (int y = 129; y >= 60; --y)
+    {
+        blocked_pair.left.emplace_back(80, y); blocked_pair.right.emplace_back(180, y);
+        blocked_pair.center.emplace_back(130, y);
+    }
+    binary.at<unsigned char>(124, 130) = 0;
+    const auto blocked_target = select_guidance_path(binary, start, blocked_pair, cross,
+        left_view, right_view, H, inverse, config, 42, 123456);
+    assert(!blocked_target.result.valid && std::string(blocked_target.reason) == "CENTER_BLOCKED");
+    binary.at<unsigned char>(124, 130) = 255;
+    config.lookahead = 10;
+    const auto explicit_short = fallback({short_left, short_filtered, empty_turns, empty_types}, absent);
+    assert(explicit_short.result.valid && explicit_short.result.target_y == 179); // 尊重用户更小上限。
+    config.lookahead = 65;
     binary.row(150).setTo(0);
     assert(!fallback(left_view, absent).result.valid); // 不穿过黑色岛心。
     binary.colRange(80, 181).setTo(255);
     const std::vector<BorderTurn> lower{{15, -90}};
     const std::vector<CornerType> lower_type{CornerType::Lower};
-    assert(!fallback({only_left, filtered, lower, lower_type}, absent).result.valid);
+    const auto before_corner = fallback({only_left, filtered, lower, lower_type}, absent);
+    assert(before_corner.result.valid && before_corner.result.target_y >= filtered[15].y);
+    assert(before_corner.center.back().y >= filtered[15].y); // 只取角前可信段，不沿支路补线。
     BorderTrace invalid_tail = only_left;
     invalid_tail.invalid_samples = 1; invalid_tail.invalid_side_indices = {50};
+    const auto before_clip = fallback({invalid_tail, filtered, empty_turns, empty_types}, absent);
+    assert(before_clip.result.valid && before_clip.result.target_y >= 140);
+    invalid_tail.invalid_side_indices = {30}; // 近端不足40行，不能靠末端外推凑够。
     assert(!fallback({invalid_tail, filtered, empty_turns, empty_types}, absent).result.valid);
     cross.candidate = true; cross.entry_y = 140; cross.reason = CrossReason::NoUpper;
     assert(!fallback(left_view, absent).result.valid); // 不绕过十字等待。
+    assert(!select_short_pair(left_view, right_view).result.valid); // 近目标也不能绕过。
     cross.reason = CrossReason::Ready;
     for (int y = 189; y >= 60; --y)
     {

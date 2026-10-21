@@ -145,12 +145,12 @@ class BoardVisionDialog(QDialog):
         self.bottom.setToolTip("从图像底部跳过的行数，用于避开车头；起始行 y=239−此值")
         self.width.setToolTip("允许跟踪的连续白色区域最小宽度，单位为原始图像像素")
         self.shift.setToolTip("相邻扫描行的白色区域中心最大位移，单位为像素")
-        self.lookahead.setToolTip("从起扫行向上观察的行数；默认179−80=99，扫描共130行")
+        self.lookahead.setToolTip("最大前瞻距离；正常按此值，可靠路径不够远时最低缩至40行（本值更小时按本值）。红线/路径状态显示实际目标行；扫描仍共130行")
         self.auto.toggled.connect(lambda checked: self.threshold.setEnabled(not checked))
         self.threshold.setEnabled(not self.auto.isChecked())
         basic_items = (("固定阈值", self.threshold), ("底部跳过行数", self.bottom),
                        ("最小白色宽度", self.width), ("每行最大位移", self.shift),
-                       ("前瞻距离（行）", self.lookahead))
+                       ("最大前瞻（行）", self.lookahead))
         for index, (title, widget) in enumerate(basic_items):
             pair = QHBoxLayout()
             pair.setSpacing(5)
@@ -446,7 +446,7 @@ class BoardVisionDialog(QDialog):
             if valid:
                 width_text = f"赛道宽度 {width}px" if width > 0 else "赛道宽度未测（单边推断）"
                 self.path_label.setText(
-                    f"板端路径第 {frame} 帧 · 前瞻行 y={target} · "
+                    f"板端路径第 {frame} 帧 · 实际前瞻行 y={target} · "
                     f"中线 x={center2 / 2:.1f} · 偏差 {deviation2 / 2:+.1f} px · "
                     f"{width_text} · 有效行 {rows} · 单调时间 {timestamp} ms")
             else:
@@ -486,11 +486,11 @@ class BoardVisionDialog(QDialog):
             self._initial_state = False
             self._pending_apply = None
             self.threshold.setEnabled(not self.auto.isChecked())
-        names = ("普通/未命中", "十字候选", "左环岛候选", "右环岛候选", "观察行未找到")
+        names = ("普通/未命中", "十字候选", "左环岛候选", "右环岛候选", "远端参考行未找到")
         label = names[candidate] if 0 <= candidate < len(names) else "未知"
         self.result_label.setText(
             f"板端第 {frame} 帧 · 实际阈值 {used} · 有效行 {rows} · "
-            f"起点 y={sy} [{sl}, {sr}] · 观察行 y={ty} [{tl}, {tr}] · "
+            f"起点 y={sy} [{sl}, {sr}] · 远端参考行 y={ty} [{tl}, {tr}] · "
             f"左外扩 {left:+d}px · 右外扩 {right:+d}px · {label}")
         if frame == 0:
             self.status_label.setText("诊断连接成功，等待板端摄像头有效帧。")

@@ -83,6 +83,8 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.assertEqual(self.dialog.bottom.value(), 60)
         self.assertEqual(self.dialog.lookahead.value(), 80)
         self.assertEqual(self.dialog.lookahead.maximum(), 129)
+        self.assertIn("最大前瞻", self.dialog.lookahead.toolTip())
+        self.assertIn("实际目标行", self.dialog.lookahead.toolTip())
 
     def wait_for(self, predicate, timeout=800):
         deadline = time.monotonic() + timeout / 1000

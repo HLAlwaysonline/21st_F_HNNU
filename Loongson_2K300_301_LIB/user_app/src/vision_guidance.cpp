@@ -87,6 +87,42 @@ void draw_guidance_path(cv::Mat& image,
 
 namespace
 {
+constexpr int kMinimumLookahead = 40; // 本帧至少有40行前瞻；用户指定更短值时不反向加长。
+
+GuidancePath nearer_pair(const cv::Mat& binary, const StartLine& start, const RoadTrace& trace,
+                        const DebugConfig& config, std::uint64_t frame, std::uint64_t timestamp)
+{
+    GuidancePath output;
+    const auto count = std::min({trace.left.size(), trace.right.size(), trace.center.size()});
+    if (!count) return output;
+    if (trace.left.front() != cv::Point(start.left_x, start.y) ||
+        trace.right.front() != cv::Point(start.right_x, start.y)) return output;
+    const int distance = static_cast<int>(std::min<std::size_t>(config.lookahead, count - 1));
+    if (distance < std::min(config.lookahead, kMinimumLookahead)) return output;
+    for (int i = 0; i <= distance; ++i)
+    {
+        const auto l = trace.left[i], r = trace.right[i], c = trace.center[i];
+        const int y = start.y - i;
+        if (l.y != y || r.y != y || c.y != y || l.x <= 0 || l.x >= binary.cols - 1 ||
+            r.x <= 0 || r.x >= binary.cols - 1 || l.x > r.x ||
+            r.x - l.x + 1 < config.min_width || c.x != (l.x + r.x) / 2) return {};
+        const cv::Point pixel((l.x + r.x + 1) / 2, y);
+        for (int dx = -1; dx <= 1; ++dx)
+            if (road_pixel_at(binary, pixel.x + dx, y) != kRoadWhite) return {};
+        if (i)
+        {
+            const cv::Point previous((trace.left[i - 1].x + trace.right[i - 1].x + 1) / 2, y + 1);
+            if (std::abs(pixel.x - previous.x) > config.max_shift) return {};
+            cv::LineIterator pixels(binary, previous, pixel, 8);
+            for (int j = 0; j < pixels.count; ++j, ++pixels)
+                if (**pixels != kRoadWhite) return {};
+        }
+    }
+    output.result = make_vision_result(trace, start, distance, binary.cols, frame, timestamp);
+    output.reason = "PAIR_NEAR";
+    return output;
+}
+
 BorderTrace trusted_segment(const GuidanceBorder& border)
 {
     BorderTrace segment;
@@ -153,8 +189,8 @@ GuidancePath normal_path(const cv::Mat& binary, const StartLine& start,
     for (int y = near_y; y >= target_y; --y)
     {
         float x = -1;
-        if (!sample_border_row(center, index, y, x) || x < 1 || x > binary.cols - 2)
-            return {};
+        if (!sample_border_row(center, index, y, x)) break;
+        if (x < 1 || x > binary.cols - 2) return {};
         const cv::Point pixel(static_cast<int>(std::lround(x)), y);
         if (road_pixel_at(binary, pixel.x - 1, y) != kRoadWhite ||
             road_pixel_at(binary, pixel.x, y) != kRoadWhite ||
@@ -171,16 +207,22 @@ GuidancePath normal_path(const cv::Mat& binary, const StartLine& start,
         output.center.emplace_back(x, static_cast<float>(y));
         target_x = x;
     }
+    if (output.center.empty()) return {};
+    const int actual_y = static_cast<int>(output.center.back().y);
+    const int actual_lookahead = start.y - actual_y;
+    if (actual_lookahead < std::min(config.lookahead, kMinimumLookahead) ||
+        near_y < start.y - actual_lookahead / 4) return {};
     auto& result = output.result;
     result.frame = frame; result.timestamp_ms = timestamp;
     result.valid = result.target_found = true;
-    result.target_y = target_y;
+    result.target_y = actual_y;
     result.center_x2 = static_cast<int>(std::lround(2 * target_x));
     result.deviation_x2 = result.center_x2 - binary.cols;
     result.valid_rows = static_cast<int>(output.center.size());
     // 只知道一侧及其法线中线，不伪造另一侧的实测可见性或实测像素路宽。
     result.source = left_side ? PathSource::LeftNormal : PathSource::RightNormal;
-    output.reason = left_side ? "LEFT_NORMAL" : "RIGHT_NORMAL";
+    output.reason = actual_y == target_y ? (left_side ? "LEFT_NORMAL" : "RIGHT_NORMAL") :
+                                         (left_side ? "LEFT_NEAR" : "RIGHT_NEAR");
     return output;
 }
 }
@@ -226,21 +268,31 @@ GuidancePath select_guidance_path(
 {
     auto output = select_guidance_path(binary, start, observed, cross, config, frame, timestamp, top_y);
     if (output.result.valid || std::strcmp(output.reason, "NO_PAIR") != 0) return output;
+    auto pair = nearer_pair(binary, start, observed, config, frame, timestamp);
+    const auto fallback = [&]() { return pair.result.valid ? pair : output; };
     if (H.type() != CV_64FC1 || H.size() != cv::Size(3, 3) || !cv::checkRange(H) ||
         inverse.type() != CV_64FC1 || inverse.size() != cv::Size(3, 3) || !cv::checkRange(inverse))
-        return output;
+        return fallback();
     const auto l = trusted_segment(left), r = trusted_segment(right);
-    const auto reaches_target = [&](const BorderTrace& segment) {
+    const auto reaches_target = [&](const BorderTrace& segment, int distance) {
         if (segment.points.size() < 3 ||
-            segment.points.front().y < start.y - config.lookahead / 4) return false;
+            segment.points.front().y < start.y - distance / 4) return false;
         return std::any_of(segment.points.begin(), segment.points.end(),
-            [&](cv::Point p) { return p.y <= start.y - config.lookahead; });
+            [&](cv::Point p) { return p.y <= start.y - distance; });
     };
-    const bool use_left = reaches_target(l), use_right = reaches_target(r);
+    bool use_left = reaches_target(l, config.lookahead), use_right = reaches_target(r, config.lookahead);
+    // 优先保留能覆盖原前瞻的唯一可信侧；双方都不够远时才检验近前瞻。
+    if (!use_left && !use_right)
+    {
+        const int minimum = std::min(config.lookahead, kMinimumLookahead);
+        use_left = reaches_target(l, minimum); use_right = reaches_target(r, minimum);
+    }
     // ponytail: 只处理唯一可信侧；两侧都能覆盖却配对失败时，不用单边绕过原保护。
-    if (use_left == use_right) return output;
+    if (use_left == use_right) return fallback();
     auto single = normal_path(binary, start, use_left ? l : r, use_left,
         H, inverse, config, frame, timestamp, top_y);
-    return single.result.valid ? single : output;
+    if (single.result.valid && (!pair.result.valid || single.result.target_y < pair.result.target_y))
+        return single;
+    return fallback();
 }
 }
