@@ -33,10 +33,12 @@ bool valid_config(const Config& c)
         return c.gyro_z_sign >= -1 && c.gyro_z_sign <= 1 &&
             c.target_pwm > 0 && c.target_pwm <= c.max_pwm &&
             c.max_pwm > 0 && c.max_pwm <= 7000 &&
+            c.left_limit > 0 && c.left_limit <= c.max_pwm &&
+            c.right_limit > 0 && c.right_limit <= c.max_pwm &&
             c.max_turn_pwm > 0 && c.max_turn_pwm <= 2 * c.max_pwm &&
             std::isfinite(c.vision_gain) && c.vision_gain > 0 && c.vision_gain <= 100 &&
             std::isfinite(c.max_yaw_dps) && c.max_yaw_dps > 0 && c.max_yaw_dps <= 1000 &&
-            valid_gains(c.turn) && c.turn.kp >= 0.10 && c.turn.kp <= 50.0;
+            valid_gains(c.turn) && c.turn.kp >= 0.10 && c.turn.kp <= 50.0 && c.turn.kd <= 50.0;
     }
 // 将状态枚举转换为中文字符串。
 const char* status_name(Status status)
@@ -68,12 +70,15 @@ void Controller::reset()
         turn_error_ = turn_integral_ = 0;
         turn_initialized_ = false;
     }
-bool Controller::configure_pwm(int target_pwm, int max_turn_pwm, double turn_kp)
+bool Controller::configure_pwm(int target_pwm, int max_turn_pwm, double turn_kp, int left_limit, int right_limit, double turn_kd)
 {
     Config updated = config_;
     updated.target_pwm = target_pwm;
     updated.max_turn_pwm = max_turn_pwm;
     updated.turn.kp = turn_kp;
+    updated.turn.kd = turn_kd;
+    updated.left_limit = left_limit;
+    updated.right_limit = right_limit;
     if (!valid_config(updated)) return false;
     config_ = updated;
     reset();
@@ -86,6 +91,7 @@ Output Controller::step(const Input& in, std::uint64_t now)
     out.target_pwm = config_.target_pwm;
     out.max_turn_pwm = config_.max_turn_pwm;
     out.turn_kp = config_.turn.kp;
+    out.turn_kd = config_.turn.kd;
     Status status = Status::Ready;
     if (!valid_config(config_)) status = Status::BadConfig;
     else if (!in.vision_valid || !fresh(in.vision_ns, now, 100000000) ||
@@ -127,8 +133,8 @@ Output Controller::step(const Input& in, std::uint64_t now)
     turn_error_ = error;
     turn_initialized_ = true;
     const int turn_pwm = static_cast<int>(std::lround(out.turn_pwm));
-    out.left_pwm = static_cast<int>(limit(config_.target_pwm + turn_pwm, -config_.max_pwm, config_.max_pwm));
-    out.right_pwm = static_cast<int>(limit(config_.target_pwm - turn_pwm, -config_.max_pwm, config_.max_pwm));
+    out.left_pwm = static_cast<int>(limit(config_.target_pwm + turn_pwm, -config_.left_limit, config_.left_limit));
+    out.right_pwm = static_cast<int>(limit(config_.target_pwm - turn_pwm, -config_.right_limit, config_.right_limit));
     return out;
 }
 namespace
@@ -148,21 +154,63 @@ const char* fault_code(Status status)
     return "control";
 }
 }
-const char* RemoteSession::arm(std::uint64_t now, int target_pwm, int max_turn_pwm, double turn_kp)
+void RemoteSession::write_pwm(int left, int right)
+{
+    const int l = drive_ ? left : 0, r = drive_ ? right : 0;
+    write_(l, r);
+    actual_left_ = l; actual_right_ = r;
+}
+const char* RemoteSession::arm(std::uint64_t now, int target_pwm, int max_turn_pwm, double turn_kp,
+                               int left_limit, int right_limit, double turn_kd)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     // 包括非法参数/重复启动在内的所有启用请求，都先保证旧输出已停止。
-    armed_ = permitted_ = false;
+    armed_ = permitted_ = manual_ = false;
     controller_.reset();
-    write_(0, 0);
+    write_pwm(0, 0);
     if (fatal_) return fault_;
     if (!fresh(updated_ns_, now, 20000000)) return "control_not_ready";
     if (const char* reason = fault_code(latest_.status)) return reason;
     if (!fresh(input_.vision_ns, now, 100000000)) return "vision";
     if (!fresh(input_.imu_ns, now, 20000000)) return "imu";
-    if (!controller_.configure_pwm(target_pwm, max_turn_pwm, turn_kp)) return "config";
+    if (!controller_.configure_pwm(target_pwm, max_turn_pwm, turn_kp, left_limit, right_limit, turn_kd)) return "config";
+    left_limit_ = left_limit; right_limit_ = right_limit;
     armed_ = true; permitted_ = false; fault_ = nullptr;
     return nullptr;
+}
+const char* RemoteSession::arm_manual(int left_limit, int right_limit)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    armed_ = permitted_ = manual_ = false;
+    controller_.reset(); write_pwm(0, 0);
+    if (fatal_) return fault_;
+    if (left_limit <= 0 || left_limit > max_pwm_ || right_limit <= 0 || right_limit > max_pwm_)
+        return "config";
+    left_limit_ = left_limit; right_limit_ = right_limit;
+    manual_ = true; manual_ns_ = 0; fault_ = nullptr;
+    return nullptr;
+}
+const char* RemoteSession::manual_drive(int left, int right, std::uint64_t now)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!manual_ || fatal_) return "disarmed";
+    write_pwm(static_cast<int>(limit(left, -left_limit_, left_limit_)),
+              static_cast<int>(limit(right, -right_limit_, right_limit_)));
+    manual_ns_ = now;
+    return nullptr;
+}
+MotorState RemoteSession::motor_state(std::uint64_t now)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    MotorState state;
+    state.left_pwm = actual_left_; state.right_pwm = actual_right_;
+    state.left_limit = left_limit_; state.right_limit = right_limit_;
+    state.mode = manual_ ? MotorMode::Manual : armed_ ? MotorMode::Cruise : MotorMode::Stopped;
+    state.powered = drive_;
+    const auto sample = manual_ ? manual_ns_ : updated_ns_;
+    state.age_ms = state.mode == MotorMode::Stopped ? 0 :
+        (sample && sample <= now ? (now - sample) / 1000000 : 999999);
+    return state;
 }
 const char* RemoteSession::heartbeat()
 {
@@ -182,9 +230,9 @@ const char* RemoteSession::fault(std::uint64_t now)
         else if (!fresh(input_.imu_ns, now, 20000000)) fault_ = "imu";
         if (fault_)
         {
-            armed_ = permitted_ = false;
+            armed_ = permitted_ = manual_ = false;
             controller_.reset();
-            write_(0, 0);
+            write_pwm(0, 0);
         }
     }
     return fault_;
@@ -192,17 +240,17 @@ const char* RemoteSession::fault(std::uint64_t now)
 void RemoteSession::stop()
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    armed_ = permitted_ = false;
+    armed_ = permitted_ = manual_ = false;
     controller_.reset();
-    write_(0, 0);
+    write_pwm(0, 0);
 }
 void RemoteSession::fail(const char* reason)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     fault_ = reason; fatal_ = true;
-    armed_ = permitted_ = false;
+    armed_ = permitted_ = manual_ = false;
     controller_.reset();
-    write_(0, 0);
+    write_pwm(0, 0);
 }
 Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok)
 {
@@ -210,7 +258,7 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
     if (!permitted_) controller_.reset();
     auto output = controller_.step(input, now);
     if (!period_ok) output.status = Status::BadPeriod;
-    if (output.status != Status::Ready)
+    if (output.status != Status::Ready && !manual_)
     {
         if (armed_) fault_ = fault_code(output.status);
         armed_ = permitted_ = false;
@@ -221,7 +269,7 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
         output.left_pwm = output.right_pwm = 0;
         output.turn_pwm = 0;
     }
-    write_(drive_ && permitted_ ? output.left_pwm : 0, drive_ && permitted_ ? output.right_pwm : 0);
+    if (!manual_) write_pwm(permitted_ ? output.left_pwm : 0, permitted_ ? output.right_pwm : 0);
     latest_ = output; input_ = input; updated_ns_ = now;
     return output;
 }

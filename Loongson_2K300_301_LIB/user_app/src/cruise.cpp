@@ -108,17 +108,21 @@ bool run_with_vision(bool drive, int gyro_z_sign)
         if (now - last_log_ns < 500000000) return;
         last_log_ns = now;
         const auto& out = snapshot.output;
+        const auto applied = session.motor_state(now);
         std::cout << "[巡航] " << status_name(out.status) << " 模式=" << (drive ? "动力" : "只联调")
+                  << '/' << (applied.mode == MotorMode::Manual ? "手动" : applied.mode == MotorMode::Cruise ? "巡航" : "停车")
                   << " DEV(px)=" << path.deviation_x2 / 2.0 << " valid=" << path.valid
                   << " Z原轴(dps)=" << snapshot.z_dps
                   << " 角速度目标/反馈=" << out.target_yaw_dps << '/' << out.measured_yaw_dps
                   << " 目标PWM=" << out.target_pwm << " 转向上限=" << out.max_turn_pwm
                   << " 转向KP=" << out.turn_kp
+                  << " 转向KD=" << out.turn_kd
                   << " 转向修正(PWM)=" << out.turn_pwm
                   << " 实测L/R=" << snapshot.left_mps << '/' << snapshot.right_mps
                   << " 编码器库值L/R=" << snapshot.left_sdk << '/' << snapshot.right_sdk
                   << " 计算PWM=" << out.left_pwm << '/' << out.right_pwm
-                  << " 门控输出快照PWM=" << (drive ? out.left_pwm : 0) << '/' << (drive ? out.right_pwm : 0)
+                  << " 门控输出快照PWM=" << applied.left_pwm << '/' << applied.right_pwm
+                  << " 左右限幅=" << applied.left_limit << '/' << applied.right_limit
                   << " 最大读取/周期(us)=" << snapshot.max_read_us << '/' << snapshot.max_period_us
                   << " 调度超期次数=" << snapshot.overruns << '\n';
     };
@@ -206,10 +210,13 @@ bool run_with_vision(bool drive, int gyro_z_sign)
         network = std::thread([&] {
             try
             {
-                const auto command = [&](teleop::CruiseAction action, int pwm, int turn, int kp100) -> const char* {
-                    switch (action)
+                const auto command = [&](const teleop::ControlRequest& request) -> const char* {
+                    switch (request.action)
                     {
-                    case teleop::CruiseAction::Arm: return session.arm(now_ns(), pwm, turn, kp100 / 100.0);
+                    case teleop::CruiseAction::Arm: return session.arm(now_ns(), request.pwm, request.turn,
+                        request.kp100 / 100.0, request.left_limit, request.right_limit, request.kd1000 / 1000.0);
+                    case teleop::CruiseAction::ArmManual: return session.arm_manual(request.left_limit, request.right_limit);
+                    case teleop::CruiseAction::ManualDrive: return session.manual_drive(request.left, request.right, now_ns());
                     case teleop::CruiseAction::Heartbeat: return session.heartbeat();
                     case teleop::CruiseAction::Check: return session.fault(now_ns());
                     case teleop::CruiseAction::Stop: session.stop(); return nullptr;
@@ -217,7 +224,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     return "command";
                 };
                 std::cout << "[巡航] TCP 8090等待上位机；初始PWM=0。\n" << std::flush;
-                if (!teleop::run_cruise_server(listener.fd, ls_system_running, camera_frame_ms, command, drive))
+                if (!teleop::run_cruise_server(listener.fd, ls_system_running, camera_frame_ms, command, drive,
+                    [&] { return session.motor_state(now_ns()); }))
                     network_ok.store(false);
             }
             catch (const std::exception& error)

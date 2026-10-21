@@ -19,14 +19,23 @@ class Client
 public:
     explicit Client(int port)
     {
-        fd = socket(AF_INET, SOCK_STREAM, 0);
         sockaddr_in address{};
         address.sin_family = AF_INET; address.sin_port = htons(port);
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        assert(fd >= 0 && connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
-        timeval timeout{2, 0};
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        assert(line() == "VH2 READY 2500 300 CRUISE_TUNE");
+        const auto deadline = clock_ns() + 200000000;
+        while (true)
+        {
+            fd = socket(AF_INET, SOCK_STREAM, 0);
+            assert(fd >= 0 && connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+            timeval timeout{2, 0};
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+            const auto banner = line();
+            if (banner == "VH2 READY 2500 300 CONTROL_PD") break;
+            // 上一测试连接EOF与新accept可能同一轮就绪；单控制端应先拒绝，测试稍后重连。
+            assert(banner == "ERROR busy" && clock_ns() < deadline);
+            close(fd);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
     }
     ~Client() { close(fd); }
     void send_text(const std::string& text)
@@ -39,14 +48,15 @@ public:
         while (recv(fd, &c, 1, 0) == 1) { if (c == '\n') return text; text += c; }
         return text;
     }
-    void start(int pwm = 1400, int turn = 200, int kp100 = 240)
+    void start(int pwm = 1400, int turn = 150, int kp100 = 5000, int left_limit = 2500, int right_limit = 2500, int kd1000 = 0)
     {
         send_text("ARM_CRUISE " + std::to_string(pwm) + " " + std::to_string(turn) + " " +
-                  std::to_string(kp100) + "\nCRUISE 1\n");
+                  std::to_string(kp100) + " " + std::to_string(left_limit) + " " +
+                  std::to_string(right_limit) + " " + std::to_string(kd1000) + "\nCRUISE 1\n");
         const auto armed = line();
         const auto ack = line();
         const auto expected = "CRUISE_ARMED " + std::to_string(pwm) + " " + std::to_string(turn) +
-                              " " + std::to_string(kp100);
+                              " " + std::to_string(kp100) + " " + std::to_string(left_limit) + " " + std::to_string(right_limit) + " " + std::to_string(kd1000);
         if (armed != expected || ack != "ACK 1")
             std::cerr << "start replies: " << armed << " / " << ack << '\n';
         assert(armed == expected && ack == "ACK 1");
@@ -65,28 +75,34 @@ int main(int argc, char** argv)
     const int port = ntohs(address.sin_port);
     std::atomic<int> left{0}, right{0}, fault_case{0};
     std::atomic<std::int64_t> camera{teleop::now_ms()};
+    std::atomic<bool> update_camera{true};
     cruise::Config config; config.gyro_z_sign = -1;
     cruise::RemoteSession session(config, !serve, [&](int l, int r) {
         if (serve && (left.load() != l || right.load() != r))
             std::cout << "OUTPUT " << l << ' ' << r << std::endl;
         left.store(l); right.store(r);
     });
-    const auto command = [&](teleop::CruiseAction action, int pwm, int turn, int kp100) -> const char* {
-        switch (action)
+    const auto command = [&](const teleop::ControlRequest& request) -> const char* {
+        switch (request.action)
         {
         case teleop::CruiseAction::Arm:
         {
-            const char* reason = session.arm(clock_ns(), pwm, turn, kp100 / 100.0);
-            if (serve && !reason) std::cout << "APPLIED " << pwm << ' ' << turn << ' ' << kp100 << std::endl;
+            const char* reason = session.arm(clock_ns(), request.pwm, request.turn, request.kp100 / 100.0,
+                                            request.left_limit, request.right_limit, request.kd1000 / 1000.0);
+            if (serve && !reason) std::cout << "APPLIED " << request.pwm << ' ' << request.turn << ' ' << request.kp100
+                << ' ' << request.left_limit << ' ' << request.right_limit << ' ' << request.kd1000 << std::endl;
             return reason;
         }
         case teleop::CruiseAction::Heartbeat: return session.heartbeat();
         case teleop::CruiseAction::Stop: session.stop(); return nullptr;
         case teleop::CruiseAction::Check: return session.fault(clock_ns());
+        case teleop::CruiseAction::ArmManual: return session.arm_manual(request.left_limit, request.right_limit);
+        case teleop::CruiseAction::ManualDrive: return session.manual_drive(request.left, request.right, clock_ns());
         }
         return "command";
     };
-    teleop::ControlServer server(listener, running, camera, [](int, int) {}, command, !serve);
+    teleop::ControlServer server(listener, running, camera, [](int, int) {}, command, !serve,
+        [&] { return session.motor_state(clock_ns()); });
     std::thread control([&] {
         while (running.load())
         {
@@ -96,7 +112,7 @@ int main(int argc, char** argv)
             input.vision_valid = mode != 1; input.vision_ns = now;
             input.imu_valid = mode != 2; input.imu_ns = now;
             if (mode != 3) session.step(input, now, mode != 4);
-            camera.store(teleop::now_ms());
+            camera.store(update_camera.load() ? teleop::now_ms() : 0);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         session.stop();
@@ -118,6 +134,64 @@ int main(int argc, char** argv)
     else
     {
         wait(false);
+        {
+            Client client(port);
+            client.send_text("GET_MOTOR 1\n");
+            assert(client.line() == "MOTOR 1 0 0 2500 2500 0 1 0");
+        }
+        {
+            Client client(port);
+            client.send_text("ARM_MANUAL 1800 900\nDRIVE 1 2500 -2500\n");
+            assert(client.line() == "MANUAL_ARMED 1800 900" && client.line() == "ACK 1");
+            wait(true);
+            assert(left.load() == 1800 && right.load() == -900);
+            fault_case.store(1); // 无法识别赛道时仍可手动移回，不被自动线程清零。
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            client.send_text("GET_MOTOR 2\n");
+            const auto manual_state = client.line();
+            assert(manual_state.find("MOTOR 2 1800 -900 1800 900 1 1 ") == 0);
+            client.send_text("DISARM\n");
+            assert(client.line() == "DISARMED"); wait(false);
+            fault_case.store(0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            client.send_text("ARM_CRUISE 1400 200 5000 1800 900 0\nCRUISE 2\n");
+            assert(client.line() == "CRUISE_ARMED 1400 200 5000 1800 900 0" && client.line() == "ACK 2");
+            wait(true);
+            assert(left.load() == 1400 && right.load() == 900);
+            client.send_text("DRIVE 3 1000 1000\n");
+            assert(client.line() == "ERROR mode"); wait(false);
+        }
+        {
+            Client client(port);
+            client.send_text("ARM_MANUAL 2500 2500\nDRIVE 1 1500 1500\n");
+            assert(client.line() == "MANUAL_ARMED 2500 2500" && client.line() == "ACK 1");
+            wait(true);
+            for (int seq = 1; seq <= 3; ++seq)
+            {
+                client.send_text("GET_MOTOR " + std::to_string(seq) + "\n");
+                assert(client.line().find("MOTOR " + std::to_string(seq) + " ") == 0);
+                std::this_thread::sleep_for(std::chrono::milliseconds(80));
+            } // 只读PWM查询不算控制心跳，不能延续行驶许可。
+            assert(client.line() == "STOPPED timeout"); wait(false);
+            client.send_text("DRIVE 2 1500 1500\n");
+            assert(client.line().compare(0, 8, "STOPPED ") == 0); wait(false);
+        }
+        {
+            Client client(port);
+            client.send_text("ARM_MANUAL 2500 2500\nDRIVE 1 1500 1500\n");
+            assert(client.line() == "MANUAL_ARMED 2500 2500" && client.line() == "ACK 1"); wait(true);
+        }
+        wait(false); // 手动EOF同样归零。
+        {
+            Client client(port);
+            client.send_text("ARM_MANUAL 2500 2500\nDRIVE 1 1500 1500\n");
+            assert(client.line() == "MANUAL_ARMED 2500 2500" && client.line() == "ACK 1"); wait(true);
+            update_camera.store(false);
+            camera.store(0);
+            assert(client.line() == "STOPPED camera"); wait(false);
+            update_camera.store(true);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
         for (int mode = 1; mode <= 4; ++mode)
         {
             Client client(port);
@@ -131,8 +205,8 @@ int main(int argc, char** argv)
             client.send_text("CRUISE 2\n");
             assert(client.line().compare(0, 8, "STOPPED ") == 0);
             wait(false); // 输入恢复和迟到心跳不重启。
-            client.send_text("ARM_CRUISE 1400 200 240\nCRUISE 3\n");
-            assert(client.line() == "CRUISE_ARMED 1400 200 240" && client.line() == "ACK 3");
+            client.send_text("ARM_CRUISE 1400 200 5000 2500 2500 0\nCRUISE 3\n");
+            assert(client.line() == "CRUISE_ARMED 1400 200 5000 2500 2500 0" && client.line() == "ACK 3");
             wait(true);
             client.send_text("DISARM\n");
             assert(client.line() == "DISARMED"); wait(false);
@@ -146,19 +220,24 @@ int main(int argc, char** argv)
         { Client client(port); client.send_text("ARM\n"); assert(client.line() == "ERROR mode"); }
         wait(false);
         {
-            Client client(port); client.start(1500, 400, 650); wait(true);
+            Client client(port); client.start(1500, 400, 650, 2500, 2500, 50); wait(true);
             assert(left.load() == 1500 && right.load() == 1500);
-            client.send_text("ARM_CRUISE 1300 300 650\n");
+            client.send_text("ARM_CRUISE 1300 300 650 2500 2500 0\n");
             assert(client.line() == "ERROR must_disarm"); wait(false);
         }
         { Client client(port); client.start(2500, 5000); wait(true);
           assert(left.load() == 2500 && right.load() == 2500); }
         wait(false);
-        for (const auto& bad : {"ARM_CRUISE", "ARM_CRUISE 1500 200", "ARM_CRUISE 0 200 240", "ARM_CRUISE 2501 200 240",
-                "ARM_CRUISE 1400 -1 240", "ARM_CRUISE 1400 0 240", "ARM_CRUISE 1400 5001 240",
-                "ARM_CRUISE 1500 1.5 240", "ARM_CRUISE +1500 200 240", "ARM_CRUISE 1500 200 240 junk",
-                "ARM_CRUISE 9999999999999999999999 200 240", "ARM_CRUISE 1500 200 9",
-                "ARM_CRUISE 1500 200 5001", "ARM_CRUISE 1500 200 NaN", "ARM_CRUISE 1500 200 2.4"})
+        for (const auto& bad : {"ARM_CRUISE", "ARM_CRUISE 1500 200", "ARM_CRUISE 0 200 240 2500 2500 0", "ARM_CRUISE 2501 200 240 2500 2500 0",
+                "ARM_CRUISE 1400 -1 240 2500 2500 0", "ARM_CRUISE 1400 0 240 2500 2500 0", "ARM_CRUISE 1400 5001 240 2500 2500 0",
+                "ARM_CRUISE 1500 1.5 240 2500 2500 0", "ARM_CRUISE +1500 200 240 2500 2500 0", "ARM_CRUISE 1500 200 240 2500 2500 junk",
+                "ARM_CRUISE 9999999999999999999999 200 240 2500 2500 0", "ARM_CRUISE 1500 200 9 2500 2500 0",
+                "ARM_CRUISE 1500 200 5001 2500 2500 0", "ARM_CRUISE 1500 200 NaN 2500 2500 0", "ARM_CRUISE 1500 200 2.4 2500 2500 0",
+                "ARM_CRUISE 1500 200 5000 0 2500 0", "ARM_CRUISE 1500 200 5000 2500 2501 0",
+                "ARM_MANUAL 0 2500", "ARM_MANUAL 2500 -1", "ARM_MANUAL 2501 2500",
+                "ARM_CRUISE 1400 150 5000 2500 2500", // 旧五参数不能悄悄忽略KD。
+                "ARM_CRUISE 1400 150 5000 2500 2500 -1", "ARM_CRUISE 1400 150 5000 2500 2500 50001",
+                "ARM_CRUISE 1400 150 5000 2500 2500 NaN", "ARM_CRUISE 1400 150 5000 2500 2500 0.05"})
         {
             Client client(port); client.send_text(std::string(bad) + "\n");
             assert(client.line() == "ERROR pwm_parameters"); wait(false);

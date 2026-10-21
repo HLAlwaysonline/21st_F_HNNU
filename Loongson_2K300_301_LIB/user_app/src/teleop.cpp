@@ -103,9 +103,10 @@ class ControlServer
     public:
         ControlServer(int listener, std::atomic<bool>& running,
                     const std::atomic<std::int64_t>& camera_frame,
-                    std::function<void(int, int)> output, CruiseCommand cruise = {}, bool drive = false)
+                    std::function<void(int, int)> output, CruiseCommand cruise = {}, bool drive = false,
+                    MotorRead read_motor = {})
             : listener_(listener), running_(running), camera_frame_(camera_frame),
-            output_(std::move(output)), cruise_(std::move(cruise)), drive_(drive) {}
+            output_(std::move(output)), cruise_(std::move(cruise)), drive_(drive), read_motor_(std::move(read_motor)) {}
 
         ~ControlServer() { disconnect(); }
 
@@ -148,9 +149,10 @@ class ControlServer
 
         void neutral()
         {
-            if (cruise_) cruise_(CruiseAction::Stop, 0, 0, 0);
+            if (cruise_) cruise_(ControlRequest(CruiseAction::Stop));
             output_(0, 0);
             armed_ = false;
+            cruise_active_ = false;
         }
 
         void disconnect()
@@ -179,7 +181,7 @@ class ControlServer
             const char* reason = nullptr;
             if (!camera_ready()) reason = "camera";
             else if (now_ms() - last_command_ms_ >= kCommandTimeoutMs) reason = "timeout";
-            else if (cruise_) reason = cruise_(CruiseAction::Check, 0, 0, 0);
+            else if (cruise_) reason = cruise_(ControlRequest(CruiseAction::Check));
             if (reason)
             {
                 neutral();
@@ -208,7 +210,7 @@ class ControlServer
             client_ = fd;
             incoming_.clear();
             outgoing_ = "VH2 READY " + std::to_string(cruise_ ? 2500 : kMaxPwm) + " 300" +
-                (cruise_ ? (drive_ ? " CRUISE_TUNE\n" : " CRUISE_TUNE_CHECK\n") : "\n");
+                (cruise_ ? (drive_ ? " CONTROL_PD\n" : " CONTROL_PD_CHECK\n") : "\n");
             last_sequence_ = 0;
             neutral();
         }
@@ -241,6 +243,20 @@ class ControlServer
 
         void command(const std::string& line)
         {
+            if (line.compare(0, 9, "GET_MOTOR") == 0 && read_motor_)
+            {
+                std::istringstream query(line);
+                std::string verb, sequence, extra;
+                std::uint64_t seq = 0;
+                if (!(query >> verb >> sequence) || verb != "GET_MOTOR" || (query >> extra) ||
+                    !parse_sequence(sequence, seq)) { fail("motor_query"); return; }
+                const auto state = read_motor_();
+                outgoing_ += "MOTOR " + std::to_string(seq) + " " + std::to_string(state.left_pwm) + " " + std::to_string(state.right_pwm) +
+                    " " + std::to_string(state.left_limit) + " " + std::to_string(state.right_limit) +
+                    " " + std::to_string(static_cast<int>(state.mode)) + " " + std::to_string(state.powered ? 1 : 0) +
+                    " " + std::to_string(state.age_ms) + "\n";
+                return;
+            }
             if (line == "DISARM")
             {
                 neutral();
@@ -248,23 +264,34 @@ class ControlServer
                 outgoing_ += "DISARMED\n";
                 return;
             }
-            if (line.compare(0, 10, "ARM_CRUISE") == 0)
+            if (line.compare(0, 10, "ARM_CRUISE") == 0 || line.compare(0, 10, "ARM_MANUAL") == 0)
             {
                 const bool was_armed = armed_;
                 neutral();
                 if (!cruise_) { fail("mode"); return; }
                 if (was_armed) { fail("must_disarm"); return; }
                 std::istringstream request(line);
-                std::string verb, pwm_token, turn_token, kp_token, extra;
-                std::uint64_t pwm = 0, turn = 0, kp100 = 0;
-                if (!(request >> verb >> pwm_token >> turn_token >> kp_token) || verb != "ARM_CRUISE" ||
-                    (request >> extra) || !parse_sequence(pwm_token, pwm) || pwm > 2500 ||
+                const bool manual = line.compare(0, 10, "ARM_MANUAL") == 0;
+                std::string verb, pwm_token, turn_token, kp_token, kd_token, left_token, right_token, extra;
+                std::uint64_t pwm = 0, turn = 0, kp100 = 0, kd1000 = 0, left_limit = 0, right_limit = 0;
+                request >> verb;
+                const bool parameters = manual ? bool(request >> left_token >> right_token) :
+                    bool(request >> pwm_token >> turn_token >> kp_token >> left_token >> right_token >> kd_token);
+                if (!parameters || verb != (manual ? "ARM_MANUAL" : "ARM_CRUISE") || (request >> extra) ||
+                    !parse_sequence(left_token, left_limit) || left_limit > 2500 ||
+                    !parse_sequence(right_token, right_limit) || right_limit > 2500 ||
+                    (!manual && (!parse_sequence(pwm_token, pwm) || pwm > 2500 ||
                     !parse_sequence(turn_token, turn) || turn > 5000 ||
-                    !parse_sequence(kp_token, kp100) || kp100 < 10 || kp100 > 5000)
+                    !parse_sequence(kp_token, kp100) || kp100 < 10 || kp100 > 5000 ||
+                    (kd_token != "0" && !parse_sequence(kd_token, kd1000)) || kd1000 > 50000)))
                 { fail("pwm_parameters"); return; }
                 if (!camera_ready()) { fail("camera_unavailable"); return; }
-                if (const char* reason = cruise_(CruiseAction::Arm, static_cast<int>(pwm),
-                                                static_cast<int>(turn), static_cast<int>(kp100)))
+                ControlRequest setting(manual ? CruiseAction::ArmManual : CruiseAction::Arm);
+                setting.pwm = static_cast<int>(pwm); setting.turn = static_cast<int>(turn);
+                setting.kp100 = static_cast<int>(kp100);
+                setting.kd1000 = static_cast<int>(kd1000);
+                setting.left_limit = static_cast<int>(left_limit); setting.right_limit = static_cast<int>(right_limit);
+                if (const char* reason = cruise_(setting))
                 {
                     stopped_reason_ = reason;
                     outgoing_ += std::string("STOPPED ") + reason + "\n";
@@ -272,9 +299,12 @@ class ControlServer
                 }
                 stopped_reason_ = nullptr;
                 armed_ = true;
+                cruise_active_ = !manual;
                 last_command_ms_ = now_ms();
-                outgoing_ += "CRUISE_ARMED " + std::to_string(pwm) + " " + std::to_string(turn) +
-                             " " + std::to_string(kp100) + "\n";
+                outgoing_ += (manual ? "MANUAL_ARMED " : "CRUISE_ARMED " + std::to_string(pwm) +
+                    " " + std::to_string(turn) + " " + std::to_string(kp100) + " ") +
+                    std::to_string(left_limit) + " " + std::to_string(right_limit) +
+                    (manual ? "" : " " + std::to_string(kd1000)) + "\n";
                 return;
             }
             if (line.compare(0, 3, "ARM") == 0)
@@ -293,8 +323,8 @@ class ControlServer
             std::string verb, sequence, extra;
             int left = 0, right = 0;
             std::uint64_t seq = 0;
-            const bool parsed = cruise_ ? bool(stream >> verb >> sequence) && verb == "CRUISE" :
-                bool(stream >> verb >> sequence >> left >> right) && verb == "DRIVE";
+            const bool parsed = bool(stream >> verb >> sequence) &&
+                ((verb == "DRIVE" && bool(stream >> left >> right)) || (cruise_ && verb == "CRUISE"));
             if (!parsed || (stream >> extra) || !parse_sequence(sequence, seq) ||
                 left < -kMaxPwm || left > kMaxPwm || right < -kMaxPwm || right > kMaxPwm)
             {
@@ -310,6 +340,7 @@ class ControlServer
                     fail("disarmed");
                 return;
             }
+            if (cruise_ && (verb == "CRUISE") != cruise_active_) { fail("mode"); return; }
             if (seq <= last_sequence_) { fail("sequence"); return; }
             if (!camera_ready())
             {
@@ -322,7 +353,9 @@ class ControlServer
             last_command_ms_ = now_ms();
             if (cruise_)
             {
-                if (const char* reason = cruise_(CruiseAction::Heartbeat, 0, 0, 0))
+                ControlRequest motion(cruise_active_ ? CruiseAction::Heartbeat : CruiseAction::ManualDrive);
+                motion.left = left; motion.right = right;
+                if (const char* reason = cruise_(motion))
                 {
                     neutral();
                     stopped_reason_ = reason;
@@ -350,7 +383,9 @@ class ControlServer
         std::function<void(int, int)> output_;
         CruiseCommand cruise_;
         bool drive_;
+        MotorRead read_motor_;
         bool armed_ = false;
+        bool cruise_active_ = false;
         const char* stopped_reason_ = nullptr;
         std::uint64_t last_sequence_ = 0;
         std::int64_t last_command_ms_ = 0;
@@ -369,10 +404,10 @@ using car::MotorOutput;
 
 int open_control_listener() { return make_listener(kPort); }
 bool run_cruise_server(int listener, std::atomic<bool>& running,
-    const std::atomic<std::int64_t>& camera_frame, CruiseCommand command, bool drive)
+    const std::atomic<std::int64_t>& camera_frame, CruiseCommand command, bool drive, MotorRead read_motor)
 {
     if (!command || listener < 0) return false;
-    ControlServer server(listener, running, camera_frame, [](int, int) {}, std::move(command), drive);
+    ControlServer server(listener, running, camera_frame, [](int, int) {}, std::move(command), drive, std::move(read_motor));
     server.run();
     const bool ok = !running.load();
     running.store(false);

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include "cruise_control.hpp"
 
 namespace teleop
 {
@@ -11,13 +12,21 @@ namespace teleop
 // VH2 通过 IP 连接，无配对码；初始电机 PWM 为 0，须 ARM 并持续发送 DRIVE 心跳。
 bool run_with_vision();
 
-enum class CruiseAction { Stop, Arm, Heartbeat, Check };
+enum class CruiseAction { Stop, Arm, Heartbeat, Check, ArmManual, ManualDrive };
 // 回调返回稳定的ASCII拒绝原因；空指针表示接受。不会在网络线程运行PID。
-// 仅Arm携带目标PWM、修正上限、KP×100；其他动作三参数均为0。
-using CruiseCommand = std::function<const char*(CruiseAction, int, int, int)>;
+struct ControlRequest
+{
+    explicit ControlRequest(CruiseAction value) : action(value) {}
+    CruiseAction action;
+    int pwm = 0, turn = 0, kp100 = 5000, kd1000 = 0;
+    int left_limit = 2500, right_limit = 2500;
+    int left = 0, right = 0;
+};
+using CruiseCommand = std::function<const char*(const ControlRequest&)>;
+using MotorRead = std::function<cruise::MotorState()>;
 int open_control_listener(); // 成功返回监听fd，由调用者关闭；先占端口，再初始化电机。
 bool run_cruise_server(int listener, std::atomic<bool>& running,
-    const std::atomic<std::int64_t>& camera_frame, CruiseCommand command, bool drive);
+    const std::atomic<std::int64_t>& camera_frame, CruiseCommand command, bool drive, MotorRead read_motor);
 }
 
 #endif

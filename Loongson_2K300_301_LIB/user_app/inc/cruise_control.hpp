@@ -20,10 +20,11 @@ struct Config
     int gyro_z_sign = 0; // 原始 Z 乘此符号后右转为正；0 表示尚未确认，禁止控制输出。
     int target_pwm = 1400; // 直行基础输出，不是速度目标或起转死区补偿。
     int max_pwm = 2500;
-    int max_turn_pwm = 200; // 每侧修正上限，可超过基础PWM使内轮反转，单轮仍限幅±max_pwm。
+    int left_limit = 2500, right_limit = 2500;
+    int max_turn_pwm = 150; // 每侧修正上限，可超过基础PWM使内轮反转，单轮仍限幅±max_pwm。
     double vision_gain = 2.0; // 每像素偏差对应的期望角速度。
     double max_yaw_dps = 90.0;
-    PidGains turn{2.4, 0.0, 0.0}; // PWM/(度/秒)，原0.003×速度环KP800；仍需实车标定。
+    PidGains turn{50.0, 0.0, 0.0}; // 用户明确指定现有最大KP；未实车标定，不自动启用动力。
 };
 
 // 控制层不依赖相机或具体 IMU 芯片；运行层把最新结果复制到此处。
@@ -48,11 +49,22 @@ struct Output
     Status status = Status::BadVision;
     int target_pwm = 0, max_turn_pwm = 0; // 当前控制器实际采用的值，不是上位机待应用输入。
     double turn_kp = 0.0;
+    double turn_kd = 0.0;
     double target_yaw_dps = 0.0;
     double measured_yaw_dps = 0.0;
     double turn_pwm = 0.0; // 正值右转：左轮加PWM、右轮减PWM。
     int left_pwm = 0;
     int right_pwm = 0;
+};
+
+enum class MotorMode { Stopped, Manual, Cruise };
+struct MotorState
+{
+    int left_pwm = 0, right_pwm = 0; // 最后实际提交驱动的门控后指令，不是波形测量。
+    int left_limit = 2500, right_limit = 2500;
+    MotorMode mode = MotorMode::Stopped;
+    bool powered = false;
+    std::uint64_t age_ms = 0;
 };
 
 // SDK 读数按其线数计算转/秒；本车为 1024 线、编码器/车轮 2.26、轮径 64 mm。
@@ -65,7 +77,8 @@ public:
     explicit Controller(const Config& config) : config_(config) {}
     Output step(const Input& input, std::uint64_t now_ns);
     void reset();
-    bool configure_pwm(int target_pwm, int max_turn_pwm, double turn_kp = 2.4);
+    bool configure_pwm(int target_pwm, int max_turn_pwm, double turn_kp = 50.0,
+                       int left_limit = 2500, int right_limit = 2500, double turn_kd = 0.0);
 
 private:
     Config config_;
@@ -79,8 +92,13 @@ class RemoteSession
 {
 public:
     RemoteSession(const Config& config, bool drive, std::function<void(int, int)> write)
-        : controller_(config), drive_(drive), write_(std::move(write)) {}
-    const char* arm(std::uint64_t now, int target_pwm = 1400, int max_turn_pwm = 200, double turn_kp = 2.4);
+        : controller_(config), drive_(drive), write_(std::move(write)),
+          max_pwm_(config.max_pwm), left_limit_(config.left_limit), right_limit_(config.right_limit) {}
+    const char* arm(std::uint64_t now, int target_pwm = 1400, int max_turn_pwm = 150, double turn_kp = 50.0,
+                    int left_limit = 2500, int right_limit = 2500, double turn_kd = 0.0);
+    const char* arm_manual(int left_limit, int right_limit);
+    const char* manual_drive(int left, int right, std::uint64_t now);
+    MotorState motor_state(std::uint64_t now);
     const char* heartbeat();
     const char* fault(std::uint64_t now);
     void stop();
@@ -90,7 +108,12 @@ private:
     std::mutex mutex_;
     Controller controller_;
     bool drive_, armed_ = false, permitted_ = false;
+    bool manual_ = false;
     std::function<void(int, int)> write_;
+    void write_pwm(int left, int right); // 调用者持锁；同时更新回传值和实际写入。
+    int max_pwm_, left_limit_, right_limit_;
+    int actual_left_ = 0, actual_right_ = 0;
+    std::uint64_t manual_ns_ = 0;
     const char* fault_ = nullptr;
     bool fatal_ = false;
     Output latest_;

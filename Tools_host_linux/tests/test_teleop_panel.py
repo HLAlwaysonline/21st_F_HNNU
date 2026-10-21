@@ -28,6 +28,9 @@ class FakeBoard:
         self.lines = []
         self.buffer = bytearray()
         self.send_acks = self.send_arm = self.send_disarm = True
+        self.send_motor = True
+        self.motor_left = self.motor_right = self.motor_mode = 0
+        self.left_limit = self.right_limit = 2500
         self.banner = b"VH2 READY 1600 300\n"
 
     def accept(self):
@@ -49,15 +52,36 @@ class FakeBoard:
             if line == "ARM" and self.send_arm:
                 self.send("ARMED\n")
             elif line.startswith("ARM_CRUISE ") and self.send_arm:
+                fields = list(map(int, line.split()[1:]))
+                self.left_limit, self.right_limit = fields[3:5]
+                self.motor_mode = 2
                 self.send("CRUISE_ARMED " + " ".join(line.split()[1:]) + "\n")
+            elif line.startswith("ARM_MANUAL ") and self.send_arm:
+                self.left_limit, self.right_limit = map(int, line.split()[1:])
+                self.motor_mode = 1
+                self.send("MANUAL_ARMED " + " ".join(line.split()[1:]) + "\n")
             elif line.startswith("ARM "):
                 self.send("ERROR syntax\n")
             elif line == "DISARM" and self.send_disarm:
+                self.motor_mode = self.motor_left = self.motor_right = 0
                 self.send("DISARMED\n")
             elif line.startswith("DRIVE ") and self.send_acks:
+                _, _, left, right = line.split()
+                self.motor_left = max(-self.left_limit, min(self.left_limit, int(left)))
+                self.motor_right = max(-self.right_limit, min(self.right_limit, int(right)))
                 self.send("ACK " + line.split()[1] + "\n")
             elif line.startswith("CRUISE ") and self.send_acks:
                 self.send("ACK " + line.split()[1] + "\n")
+            elif line.startswith("GET_MOTOR ") and self.send_motor:
+                seq = line.split()[1]
+                powered = not self.banner.rstrip().endswith(b"CHECK")
+                cap = int(self.banner.split()[2])
+                left, right = (self.motor_left, self.motor_right) if powered else (0, 0)
+                self.send(f"MOTOR {seq} {left} {right} {min(self.left_limit, cap)} {min(self.right_limit, cap)} "
+                          f"{self.motor_mode} {int(powered)} 0\n")
+
+    def commands(self):
+        return [line for line in self.lines if not line.startswith("GET_MOTOR ")]
 
     def drives(self):
         return [tuple(map(int, line.split()[1:])) for line in self.lines if line.startswith("DRIVE ")]
@@ -153,7 +177,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(self.board.lines)
 
     def test_cruise_start_requires_confirmation_and_stop_ends_heartbeats(self):
-        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE_CHECK\n"
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD_CHECK\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
         self.assertTrue(self.panel.cruise_start_button.isEnabled())
@@ -163,54 +187,138 @@ class TeleopPanelTests(unittest.TestCase):
         self.panel.cruise_start_button.click()
         self.wait_for(lambda: self.panel._armed)
         self.wait_for(lambda: any(line.startswith("CRUISE ") for line in self.board.lines))
-        self.assertIn("ARM_CRUISE 1400 200 240", self.board.lines)
+        self.assertIn("ARM_CRUISE 1400 150 5000 2500 2500 0", self.board.lines)
         self.assertFalse(self.board.drives())
         self.assertIn("PWM=0", self.panel.status_label.text())
         self.panel.cruise_start_button.click()
         self.wait_for(lambda: "DISARM" in self.board.lines and not self.panel._disarming)
-        count = len(self.board.lines)
+        count = len(self.board.commands())
         QTest.qWait(100)
-        self.assertEqual(len(self.board.lines), count)
+        self.assertEqual(len(self.board.commands()), count)
         self.assertFalse(self.panel._armed)
 
     def test_custom_cruise_pwm_requires_board_echo_before_heartbeat(self):
-        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE_CHECK\n"
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD_CHECK\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.panel.cruise_pwm_spin.setValue(1500)
         self.panel.turn_pwm_spin.setValue(400)
         self.panel.turn_kp_spin.setValue(6.5)
+        self.panel.turn_kd_spin.setValue(0.05)
         self.board.send_arm = False
         self.connect()
         self.panel.cruise_start_button.click()
-        self.wait_for(lambda: "ARM_CRUISE 1500 400 650" in self.board.lines)
+        self.wait_for(lambda: "ARM_CRUISE 1500 400 650 2500 2500 50" in self.board.lines)
         self.assertFalse(self.panel.cruise_pwm_spin.isEnabled())
         self.assertFalse(self.panel.turn_pwm_spin.isEnabled())
         self.assertFalse(self.panel.turn_kp_spin.isEnabled())
+        self.assertFalse(self.panel.turn_kd_spin.isEnabled())
         self.assertFalse(any(line.startswith("CRUISE ") for line in self.board.lines))
-        self.board.send("CRUISE_ARMED 1500 400 650\n")
+        self.board.send("CRUISE_ARMED 1500 400 650 2500 2500 50\n")
         self.wait_for(lambda: self.panel._armed)
         self.assertIn("已确认目标PWM1500", self.panel.status_label.text())
         self.assertIn("转向上限±400", self.panel.status_label.text())
         self.assertIn("KP6.5", self.panel.status_label.text())
+        self.assertIn("KD0.05", self.panel.status_label.text())
         self.panel.stop_button.click()
         self.wait_for(lambda: not self.panel._disarming)
         self.assertTrue(self.panel.cruise_pwm_spin.isEnabled())
         self.assertTrue(self.panel.turn_pwm_spin.isEnabled())
         self.assertTrue(self.panel.turn_kp_spin.isEnabled())
+        self.assertTrue(self.panel.turn_kd_spin.isEnabled())
 
     def test_custom_cruise_wrong_echo_disconnects_without_heartbeat(self):
-        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE\n"
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD\n"
         self.board.send_arm = False
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
         self.panel.cruise_start_button.click()
-        self.wait_for(lambda: "ARM_CRUISE 1400 200 240" in self.board.lines)
-        self.board.send("CRUISE_ARMED 1400 200 650\n")
+        self.wait_for(lambda: "ARM_CRUISE 1400 150 5000 2500 2500 0" in self.board.lines)
+        self.board.send("CRUISE_ARMED 1400 200 650 2500 2500 0\n")
         self.wait_for(lambda: not self.panel._ready)
         self.assertFalse(any(line.startswith("CRUISE ") for line in self.board.lines))
 
+    def test_combined_manual_limits_telemetry_and_explicit_switch(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD\n"
+        self.panel.left_limit_spin.setValue(1800)
+        self.panel.right_limit_spin.setValue(900)
+        self.panel.power_spin.setValue(2500)
+        self.arm()
+        self.assertIn("ARM_MANUAL 1800 900", self.board.lines)
+        self.assertFalse(self.panel.left_limit_spin.isEnabled())
+        self.assertFalse(self.panel.right_limit_spin.isEnabled())
+        self.press(Qt.Key_D)
+        self.wait_for(lambda: "左 +1800 / 右 -900" in self.panel.motor_label.text())
+        self.release(Qt.Key_D)
+        self.wait_for(lambda: "左 +0 / 右 +0" in self.panel.motor_label.text())
+        self.panel.mode_combo.setCurrentIndex(1)
+        self.wait_for(lambda: not self.panel._disarming)
+        self.assertFalse(self.panel._armed)
+        self.assertFalse(any(line.startswith("ARM_CRUISE") for line in self.board.lines))
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: self.panel._armed)
+        self.assertIn("ARM_CRUISE 1400 150 5000 1800 900 0", self.board.lines)
+        before = len(self.board.drives())
+        self.press(Qt.Key_W)
+        self.release(Qt.Key_W)
+        self.assertEqual(len(self.board.drives()), before)
+        self.panel.mode_combo.setCurrentIndex(0)
+        self.wait_for(lambda: not self.panel._disarming)
+        self.assertFalse(self.panel._armed)
+        self.arm()
+        self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+
+    def test_motor_data_stale_and_old_reply_does_not_refresh(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD\n"
+        self.connect()
+        self.wait_for(lambda: self.panel._motor_stamp > 0)
+        previous_seq = self.panel._motor_seq
+        self.board.send_motor = False
+        self.wait_for(lambda: "数据过期" in self.panel.motor_label.text(), timeout=1100)
+        stamp = self.panel._motor_stamp
+        self.board.send(f"MOTOR {previous_seq} 0 0 2500 2500 0 1 0\n")
+        QTest.qWait(30)
+        self.assertEqual(self.panel._motor_stamp, stamp)
+        self.assertIn("数据过期", self.panel.motor_label.text())
+
+    def test_check_motor_nonzero_reply_disconnects(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD_CHECK\n"
+        self.board.send_motor = False
+        self.connect()
+        self.wait_for(lambda: self.panel._motor_pending > 0)
+        self.board.send(f"MOTOR {self.panel._motor_seq} 1 0 2500 2500 0 0 0\n")
+        self.wait_for(lambda: not self.panel._ready)
+        self.assertIn("回传异常", self.panel.status_label.text())
+
+    def test_manual_cap_echo_mismatch_cannot_enable_motion(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD\n"
+        self.board.send_arm = False
+        self.panel.right_limit_spin.setValue(900)
+        self.connect()
+        self.panel.arm_button.click()
+        self.wait_for(lambda: "ARM_MANUAL 2500 900" in self.board.lines)
+        self.board.send("MANUAL_ARMED 2500 2500\n")
+        self.wait_for(lambda: not self.panel._ready)
+        self.assertFalse(self.board.drives())
+
+    def test_motor_future_query_reply_cannot_refresh_display(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD\n"
+        self.board.send_motor = False
+        self.connect()
+        self.wait_for(lambda: self.panel._motor_pending > 0)
+        self.board.send(f"MOTOR {self.panel._motor_seq + 1} 0 0 2500 2500 0 1 0\n")
+        self.wait_for(lambda: not self.panel._ready)
+        self.assertIn("回传异常", self.panel.status_label.text())
+
+    def test_missing_first_motor_reply_is_not_reported_as_zero(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD\n"
+        self.board.send_motor = False
+        self.connect()
+        self.wait_for(lambda: "尚未收到" in self.panel.motor_label.text(), timeout=1100)
+        self.assertIn("数据过期", self.panel.motor_label.text())
+        self.assertNotIn("左 +0", self.panel.motor_label.text())
+
     def test_custom_cruise_edit_stops_and_never_rearms_itself(self):
-        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE\n"
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
         self.panel.cruise_start_button.click()
@@ -218,12 +326,12 @@ class TeleopPanelTests(unittest.TestCase):
         self.panel.turn_pwm_spin.setValue(350)  # 模拟程序修改，禁用编辑框也不能旁路停车。
         self.wait_for(lambda: "DISARM" in self.board.lines and not self.panel._disarming)
         self.assertFalse(self.panel._armed)
-        count = len(self.board.lines)
+        count = len(self.board.commands())
         QTest.qWait(100)
-        self.assertEqual(len(self.board.lines), count)
+        self.assertEqual(len(self.board.commands()), count)
         self.panel.cruise_start_button.click()
         self.wait_for(lambda: self.panel._armed)
-        self.assertIn("ARM_CRUISE 1400 350 240", self.board.lines)
+        self.assertIn("ARM_CRUISE 1400 350 5000 2500 2500 0", self.board.lines)
 
     def test_old_cruise_firmware_rejected_and_custom_values_bounded(self):
         self.panel.cruise_pwm_spin.setValue(9000)
@@ -235,7 +343,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.board.banner = b"VH2 READY 1600 300 CRUISE\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.panel.connect_button.click()
-        self.wait_for(lambda: "不支持反向/KP调参" in self.panel.status_label.text())
+        self.wait_for(lambda: "不支持手动/巡航切换及PWM回传" in self.panel.status_label.text())
         self.assertFalse(self.panel.cruise_start_button.isEnabled())
         self.assertFalse(self.board.lines)
 
@@ -243,11 +351,11 @@ class TeleopPanelTests(unittest.TestCase):
         self.board.banner = b"VH2 READY 1600 300 CRUISE_PWM_CHECK\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.panel.connect_button.click()
-        self.wait_for(lambda: "不支持反向/KP调参" in self.panel.status_label.text())
+        self.wait_for(lambda: "不支持手动/巡航切换及PWM回传" in self.panel.status_label.text())
         self.assertFalse(self.board.lines)
 
     def test_cruise_limits_follow_smaller_firmware_banner(self):
-        self.board.banner = b"VH2 READY 1600 300 CRUISE_TUNE\n"
+        self.board.banner = b"VH2 READY 1600 300 CONTROL_PD\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.panel.cruise_pwm_spin.setValue(2500)
         self.panel.turn_pwm_spin.setValue(5000)
@@ -258,7 +366,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertIn("单轮限幅±1600", self.panel.cruise_note.text())
 
     def test_kp_edit_stops_and_requires_new_explicit_confirmation(self):
-        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE_CHECK\n"
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD_CHECK\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
         self.panel.cruise_start_button.click()
@@ -268,11 +376,44 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(self.panel._armed)
         self.panel.cruise_start_button.click()
         self.wait_for(lambda: self.panel._armed)
-        self.assertIn("ARM_CRUISE 1400 200 310", self.board.lines)
+        self.assertIn("ARM_CRUISE 1400 150 310 2500 2500 0", self.board.lines)
         self.assertIn("KP3.1", self.panel.status_label.text())
 
+    def test_kd_edit_requires_stop_and_new_confirmation(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD_CHECK\n"
+        self.panel.mode_combo.setCurrentIndex(1)
+        self.assertEqual(self.panel.turn_pwm_spin.value(), 150)
+        self.assertEqual(self.panel.turn_kd_spin.value(), 0)
+        self.connect()
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: self.panel._armed)
+        self.panel.turn_kd_spin.setValue(0.025)
+        self.wait_for(lambda: not self.panel._disarming and not self.panel._armed)
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: self.panel._armed)
+        self.assertIn("ARM_CRUISE 1400 150 5000 2500 2500 25", self.board.lines)
+        self.assertIn("KD0.025", self.panel.status_label.text())
+
+    def test_old_control_without_kd_is_rejected(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_CHECK\n"
+        self.panel.connect_button.click()
+        self.wait_for(lambda: not self.panel._ready and "KD调参" in self.panel.status_label.text())
+        self.assertFalse(self.board.lines)
+
+    def test_wrong_kd_echo_does_not_enable_cruise(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD_CHECK\n"
+        self.board.send_arm = False
+        self.panel.mode_combo.setCurrentIndex(1)
+        self.panel.turn_kd_spin.setValue(0.05)
+        self.connect()
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: "ARM_CRUISE 1400 150 5000 2500 2500 50" in self.board.lines)
+        self.board.send("CRUISE_ARMED 1400 150 5000 2500 2500 0\n")
+        self.wait_for(lambda: not self.panel._ready)
+        self.assertFalse(any(line.startswith("CRUISE ") for line in self.board.lines))
+
     def test_cruise_fault_stops_heartbeats_and_requires_explicit_restart(self):
-        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE\n"
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
         self.panel.cruise_start_button.click()
@@ -281,26 +422,26 @@ class TeleopPanelTests(unittest.TestCase):
         self.board.send("STOPPED vision\n")
         self.wait_for(lambda: not self.panel._armed)
         self.assertIn("视觉", self.panel.status_label.text())
-        count = len(self.board.lines)
+        count = len(self.board.commands())
         QTest.qWait(120)
-        self.assertEqual(len(self.board.lines), count)
+        self.assertEqual(len(self.board.commands()), count)
         self.panel.cruise_start_button.click()
         self.wait_for(lambda: self.panel._armed)
         self.panel.mode_combo.setCurrentIndex(0)
         self.wait_for(lambda: not self.panel._disarming)
-        self.assertFalse(self.panel.arm_button.isEnabled())
+        self.assertTrue(self.panel.arm_button.isEnabled())
         self.assertFalse(self.board.drives())
 
     def test_cancel_pending_cruise_ignores_late_arm_and_never_sends_heartbeat(self):
-        self.board.banner = b"VH2 READY 2500 300 CRUISE_TUNE_CHECK\n"
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_PD_CHECK\n"
         self.board.send_arm = self.board.send_disarm = False
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
         self.panel.cruise_start_button.click()
-        self.wait_for(lambda: "ARM_CRUISE 1400 200 240" in self.board.lines)
+        self.wait_for(lambda: "ARM_CRUISE 1400 150 5000 2500 2500 0" in self.board.lines)
         self.panel.stop_button.click()
         self.wait_for(lambda: "DISARM" in self.board.lines)
-        self.board.send("CRUISE_ARMED 1400 200 240\nDISARMED\n")
+        self.board.send("CRUISE_ARMED 1400 150 5000 2500 2500 0\nDISARMED\n")
         self.wait_for(lambda: not self.panel._disarming)
         self.assertFalse(self.panel._armed)
         self.assertFalse(any(line.startswith("CRUISE ") for line in self.board.lines))
@@ -317,10 +458,10 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(self.panel._keys | self.panel._mouse_keys)
         self.assertTrue(all(not button.isEnabled()
                             for button in self.panel.direction_buttons.values()))
-        count = len(self.board.lines)
+        count = len(self.board.commands())
         self.panel.mode_combo.setCurrentIndex(0)
         QTest.qWait(80)
-        self.assertEqual(len(self.board.lines), count)
+        self.assertEqual(len(self.board.commands()), count)
         self.assertFalse(self.panel._armed)
         self.assertTrue(self.panel.power_spin.isEnabled())
         self.arm()

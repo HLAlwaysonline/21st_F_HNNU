@@ -26,6 +26,10 @@ int main()
     using namespace cruise;
     constexpr std::uint64_t start = 1000000000;
     Config config;
+    assert(config.turn.kp == 50.0); // 用户明确要求当前KP设为现有最大值。
+    assert(config.max_turn_pwm == 150 && config.turn.kd == 0.0);
+    config.turn.kp = 2.4; // 下列历史算例固定输入参数，不依赖默认值。
+    config.max_turn_pwm = 200;
     auto input = good_input(start);
     Controller unknown(config);
     assert(unknown.step(input, start).status == Status::UnknownDirection);
@@ -33,6 +37,38 @@ int main()
     config.gyro_z_sign = 1;
     assert(valid_config(config));
     assert(config.max_pwm == 2500); // 用户指定的新单轮绝对值上限。
+    Controller pd(config);
+    assert(pd.configure_pwm(1400, 150, 2.4, 2500, 2500, 0.05));
+    auto pd_input = good_input(start);
+    pd_input.deviation_px = 5;
+    auto pd_out = pd.step(pd_input, start);
+    assert(pd_out.left_pwm == 1424 && pd_out.right_pwm == 1376); // 首拍D为0。
+    pd_input = good_input(start + 10000000);
+    pd_input.deviation_px = 10;
+    pd_out = pd.step(pd_input, start + 10000000);
+    assert(pd_out.left_pwm == 1498 && pd_out.right_pwm == 1302); // P48 + D50。
+    assert(pd_out.turn_kd == 0.05);
+    pd_input = good_input(start + 20000000);
+    pd_out = pd.step(pd_input, start + 20000000);
+    assert(pd_out.left_pwm == 1300 && pd_out.right_pwm == 1500); // 误差下降，D为负。
+    pd_input = good_input(start + 30000000);
+    pd_input.deviation_px = 100;
+    pd_out = pd.step(pd_input, start + 30000000);
+    assert(pd_out.left_pwm == 1550 && pd_out.right_pwm == 1250); // P+D合计仍限幅150。
+    pd.reset();
+    pd_input = good_input(start + 40000000);
+    pd_input.deviation_px = 10;
+    pd_out = pd.step(pd_input, start + 40000000);
+    assert(pd_out.left_pwm == 1448 && pd_out.right_pwm == 1352); // 重启后不复用D历史。
+    for (double kd : {-0.001, 50.001, std::numeric_limits<double>::infinity(),
+                      std::numeric_limits<double>::quiet_NaN()})
+        assert(!pd.configure_pwm(1400, 150, 2.4, 2500, 2500, kd));
+    Controller independent(config);
+    assert(independent.configure_pwm(1400, 5000, 50, 1800, 900));
+    auto corner = good_input(start);
+    corner.deviation_px = 100;
+    const auto independent_out = independent.step(corner, start);
+    assert(independent_out.left_pwm == 1800 && independent_out.right_pwm == -900);
 
     // 足够大的角速度误差允许内轮反向，不能在0处截断；外轮仍受绝对PWM上限保护。
     Config signed_config = config;
@@ -67,12 +103,12 @@ int main()
     right_turn.deviation_px = 10;
     const auto cap_out = cap_turn.step(right_turn, start);
     assert(cap_out.left_pwm == 2500 && cap_out.right_pwm == 2452);
-    assert(cap_turn.configure_pwm(1500, 400));
+    assert(cap_turn.configure_pwm(1500, 400, 2.4));
     right_turn.deviation_px = 100;
     const auto custom_turn = cap_turn.step(right_turn, start);
     assert(custom_turn.target_pwm == 1500 && custom_turn.max_turn_pwm == 400);
     assert(custom_turn.left_pwm == 1716 && custom_turn.right_pwm == 1284);
-    assert(cap_turn.configure_pwm(1500, 100));
+    assert(cap_turn.configure_pwm(1500, 100, 2.4));
     const auto small_turn = cap_turn.step(right_turn, start);
     assert(small_turn.left_pwm == 1600 && small_turn.right_pwm == 1400);
     assert(!cap_turn.configure_pwm(2501, 100));
@@ -247,5 +283,49 @@ int main()
     check_only.step(good_input(now + 10000000), now + 10000000);
     assert(check_only.arm(now + 10000000) != nullptr && check_only.heartbeat() != nullptr);
     assert(actual_left == 0 && actual_right == 0);
+    // 同一门控独占手动/巡航；手动不依赖视觉配对，控制线程不能覆盖其输出。
+    RemoteSession combined(config, true, [&](int left, int right) {
+        actual_left = left; actual_right = right;
+    });
+    assert(combined.arm_manual(1800, 900) == nullptr);
+    assert(combined.manual_drive(2500, -2500, now) == nullptr);
+    auto state = combined.motor_state(now);
+    assert(state.mode == MotorMode::Manual && state.powered);
+    assert(state.left_pwm == 1800 && state.right_pwm == -900);
+    assert(state.left_limit == 1800 && state.right_limit == 900 && state.age_ms == 0);
+    combined.step(Input{}, now + 5000000);
+    assert(actual_left == 1800 && actual_right == -900);
+    assert(combined.fault(now + 1000000000) == nullptr); // 手动由TCP/相机看门狗保护。
+    assert(combined.heartbeat() != nullptr); // 自动心跳不能夺取手动控制权。
+    combined.stop();
+    assert(actual_left == 0 && actual_right == 0);
+    assert(combined.manual_drive(1400, 1400, now) != nullptr);
+    combined.step(good_input(now), now);
+    assert(combined.arm(now, 1400, 5000, 50, 1800, 900) == nullptr);
+    assert(actual_left == 0 && actual_right == 0);
+    assert(combined.manual_drive(2500, 2500, now) != nullptr);
+    assert(combined.heartbeat() == nullptr);
+    combined.step(good_input(now + 5000000), now + 5000000);
+    state = combined.motor_state(now + 5000000);
+    assert(state.mode == MotorMode::Cruise && state.left_pwm == 1400 && state.right_pwm == 900);
+    assert(combined.arm_manual(1200, 1500) == nullptr);
+    assert(actual_left == 0 && actual_right == 0);
+    for (int invalid_cap : {0, -1, 2501})
+    {
+        assert(combined.arm_manual(invalid_cap, 900) != nullptr);
+        assert(combined.arm_manual(900, invalid_cap) != nullptr);
+        assert(!independent.configure_pwm(1400, 5000, 50, invalid_cap, 900));
+        assert(!independent.configure_pwm(1400, 5000, 50, 900, invalid_cap));
+    }
+    assert(actual_left == 0 && actual_right == 0);
+    assert(check_only.arm_manual(1800, 900) != nullptr); // fatal硬件故障不能用手动绕开。
+    RemoteSession manual_check(config, false, [&](int left, int right) {
+        actual_left = left; actual_right = right;
+    });
+    assert(manual_check.arm_manual(1800, 900) == nullptr);
+    assert(manual_check.manual_drive(1500, -1500, now) == nullptr);
+    state = manual_check.motor_state(now);
+    assert(!state.powered && state.mode == MotorMode::Manual);
+    assert(state.left_pwm == 0 && state.right_pwm == 0 && actual_left == 0 && actual_right == 0);
     std::cout << "巡航控制及远程输出门控检查通过。\n";
 }
