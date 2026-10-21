@@ -11,7 +11,8 @@ bool valid_debug_config(const DebugConfig& c, int image_height)
             c.bottom_skip >= 0 && c.bottom_skip < image_height &&
             c.min_width >= 1 && c.min_width <= 320 &&
             c.max_shift >= 1 && c.max_shift <= 320 &&
-            c.lookahead >= 1 && c.lookahead < image_height - c.bottom_skip &&
+            c.lookahead >= 1 && c.lookahead < kScanRows &&
+            c.lookahead < image_height - c.bottom_skip &&
             c.cross_expand >= 1 && c.cross_expand <= 320 &&
             c.ring_expand >= 1 && c.ring_expand <= 320 &&
             c.stable_limit >= 0 && c.stable_limit <= 320;

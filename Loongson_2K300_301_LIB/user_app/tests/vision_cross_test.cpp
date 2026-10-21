@@ -37,6 +37,7 @@ struct Pipeline
     Pipeline(const cv::Mat& image, int offset = 0, RingPhase phase = RingPhase::Normal,
              CrossTracker* tracker = nullptr, std::uint64_t frame = 1)
     {
+        config.lookahead = 65; // 原有189→124的独立场景，不依赖正式默认行数。
         start = {true, 189, edge(189, true, offset), edge(189, false, offset)};
         if (tracker)
         {
@@ -73,13 +74,44 @@ int main()
               << " lower=" << centered.lower_left << ',' << centered.lower_right
               << " upper=" << centered.cross.corners.upper_left << ',' << centered.cross.corners.upper_right << '\n';
     assert(centered.cross.reason == CrossReason::Ready);
+    // 新默认179→99：前瞻越过上角后，接出口实测边，不在上角处截断。
+    auto window_image = binary.clone();
+    window_image.row(60).copyTo(window_image.row(50));
+    for (int y = 51; y < 60; ++y) window_image.row(50).copyTo(window_image.row(y));
+    const StartLine window_start{true, 179, edge(179, true), edge(179, false)};
+    BorderTrace window_l, window_r;
+    trace_borders(window_image, window_start, window_l, window_r, 50);
+    const auto wlp = process_border(window_l), wrp = process_border(window_r);
+    const auto wlc = find_corner_candidates(calculate_border_turns(wlp), true);
+    const auto wrc = find_corner_candidates(calculate_border_turns(wrp), false);
+    const DebugConfig window_config;
+    const auto window_cross = recover_cross_straight(window_image, window_start, wlp, wrp,
+        cross_entry_corner(wlp, wlc, classify_corners(wlp, wlc)),
+        cross_entry_corner(wrp, wrc, classify_corners(wrp, wrc)), window_config, RingPhase::Normal, 50);
+    const auto window_result = select_cross_result(window_cross, {}, window_start, window_config, 320, 1, 1);
+    assert(window_cross.reason == CrossReason::Ready && window_result.valid);
+    assert(window_result.target_y == 99 && window_result.source == PathSource::CrossStraight);
+    assert(window_cross.trace.center.size() == 130 && window_cross.trace.center.back().y == 50);
+    for (int outside : {0, 125, 255})
+    {
+        auto changed = window_image.clone();
+        changed.rowRange(0, 50).setTo(outside);
+        changed.rowRange(180, 240).setTo(outside);
+        const auto recovered = recover_cross_straight(changed, window_start, wlp, wrp,
+            window_cross.corners.lower_left, window_cross.corners.lower_right,
+            window_config, RingPhase::Normal, 50);
+        assert(recovered.reason == window_cross.reason &&
+               recovered.trace.left == window_cross.trace.left &&
+               recovered.trace.right == window_cross.trace.right &&
+               recovered.trace.center == window_cross.trace.center);
+    }
     assert(centered.cross.candidate && centered.cross.exit_y < centered.cross.entry_y);
     auto result = centered.result();
     assert(result.valid && result.source == PathSource::CrossStraight);
     assert(result.frame == 42 && result.timestamp_ms == 123456 && result.target_y == 124);
     assert(!result.left_visible && !result.right_visible && std::abs(result.deviation_x2) <= 2);
     for (const auto& p : centered.cross.trace.left)
-        if (p.y < centered.lower_left.y)
+        if (p.y < centered.lower_left.y && p.y >= centered.cross.corners.upper_left.y)
         {
             const auto& c = centered.cross.corners;
             const float x = c.lower_left.x + (c.lower_left.y - p.y) /
@@ -182,7 +214,7 @@ int main()
         centered.cross.corners, bad_config).reason == CrossReason::BadInput);
     assert(cross_entry_corner({{100, 130}}, {{99, -100}}, {CornerType::Lower}) == cv::Point2f(-1, -1));
     assert(cross_entry_corner({{100, 130}}, {{0, -100}}, {CornerType::Unknown}) == cv::Point2f(-1, -1));
-    // 接近十字后，下角仍在完整视野内，但已贴近/越过189行；车头不得作为内侧路边。
+    // 下角越过ROI后不能偷看底部；车头也不得作为内侧路边。
     for (int lower_y : {184, 204})
     {
         cv::Mat close(240, 320, CV_8UC1, cv::Scalar(0));
@@ -214,12 +246,10 @@ int main()
                     centered.config, RingPhase::Normal);
             };
             const auto fixed = recover(image);
-            assert(fixed.reason == CrossReason::Ready);
+            // 未经历史四角确认，不能从起扫行下方寻找缺失下角。
+            assert(fixed.reason != CrossReason::Ready);
             const auto selected = select_cross_result(fixed, {}, start, centered.config, 320, 42, 123456);
-            assert(selected.valid && selected.source == PathSource::CrossStraight);
-            assert(fixed.corners.lower_left.x < fixed.corners.lower_right.x);
-            // 必须是外侧真实下角，不是车头140/180附近的角。
-            assert(fixed.corners.lower_left.x < 110 && fixed.corners.lower_right.x > 209);
+            assert(!selected.valid);
             if (lower_y == 204 && !mirrored)
             {
                 CrossTracker near_tracker;
@@ -227,10 +257,9 @@ int main()
                 auto right_missing = image.clone();
                 right_missing(cv::Rect(238, 217, 82, 23)).setTo(255);
                 Pipeline kept_near(right_missing, 0, RingPhase::Normal, &near_tracker, 2);
-                assert(kept_near.guidance.result.valid);
-                assert(kept_near.cross.corners.lower_left.y > 189);
-                const auto& target = kept_near.cross.trace.left[189 - 124];
-                assert(target.x >= 105 && target.x <= 116);
+                assert(primed.cross.reason != CrossReason::Ready);
+                assert(kept_near.cross.reason != CrossReason::Ready &&
+                       kept_near.guidance.result.source != PathSource::CrossStraight);
             }
             auto missing = image.clone();
             missing.rowRange(60, 110).setTo(0);
@@ -248,7 +277,7 @@ int main()
                     centered.config, phase).reason == CrossReason::RingActive);
         }
     }
-    // 不把有限补线延伸到上角之外，也不借上一帧READY填缺角。
+    // 前瞻不能超过130行窗口，也不借上一帧READY填缺角。
     centered.config.lookahead = 180;
     assert(!centered.result().valid);
     no_upper.config.lookahead = 65;
@@ -279,9 +308,9 @@ int main()
     CrossTracker unconfirmed;
     Pipeline no_history(entered, 0, RingPhase::Normal, &unconfirmed, 1);
     assert(no_history.guidance.result.source != PathSource::CrossStraight);
-    // 上角进入190~239行仍是可观测上角；不把旧起点189误当成离场。
+    // 上角只在ROI内重新观测；不再用起扫行下方的像素延长十字身份。
     std::uint64_t moving_frame = 2;
-    for (int upper_y : {135, 165, 195, 225})
+    for (int upper_y : {135, 165})
     {
         auto advancing = scene(0, 0, false);
         advancing.rowRange(upper_y, 240).setTo(255);

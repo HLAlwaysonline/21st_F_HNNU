@@ -9,6 +9,7 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <iostream>
+#include <algorithm>
 #include <cmath>
 #include <chrono>
 
@@ -173,7 +174,6 @@ bool stream_gray_http(void (*on_frame)(),
             CrossTracker cross_tracker;
             DebugConfig previous_config = debug_control.config();
             std::uint64_t frame_number = 0, last_log_ms = 0;
-            constexpr int kBorderTopY = 60;
 
             // 固定安装姿态的已有点标定；只初始化一次，不逐帧逆透视整幅图。
             const cv::Mat ground_H = make_ground_homography({
@@ -203,7 +203,8 @@ bool stream_gray_http(void (*on_frame)(),
                 if (config.threshold != previous_config.threshold ||
                     config.auto_threshold != previous_config.auto_threshold ||
                     config.bottom_skip != previous_config.bottom_skip ||
-                    config.min_width != previous_config.min_width)
+                    config.min_width != previous_config.min_width ||
+                    config.lookahead != previous_config.lookahead)
                     cross_tracker = CrossTracker{};
                 previous_config = config;
 
@@ -212,8 +213,9 @@ bool stream_gray_http(void (*on_frame)(),
                     upright, binary, config.auto_threshold ? 0.0 : config.threshold,
                     255, cv::THRESH_BINARY | (config.auto_threshold ? cv::THRESH_OTSU : 0));
                 const auto start = find_start_line(binary, config.bottom_skip, config.min_width);
+                const int border_top_y = std::max(0, start.y - kScanRows + 1);
                 BorderTrace left_border, right_border;
-                trace_borders(binary, start, left_border, right_border, kBorderTopY);
+                trace_borders(binary, start, left_border, right_border, border_top_y);
                 const auto left_path = process_border(left_border);
                 const auto right_path = process_border(right_border);
                 const auto left_corners = find_corner_candidates(calculate_border_turns(left_path), true);
@@ -226,12 +228,12 @@ bool stream_gray_http(void (*on_frame)(),
                     binary, start, left_path, right_path,
                     cross_entry_corner(left_path, left_corners, left_types),
                     cross_entry_corner(right_path, right_corners, right_types),
-                    config, RingPhase::Normal, frame_number + 1, timestamp_ms, kBorderTopY);
+                    config, RingPhase::Normal, frame_number + 1, timestamp_ms, border_top_y);
                 const auto guidance = select_guidance_path(
                     binary, start, trace, cross,
                     {left_border, left_path, left_corners, left_types},
                     {right_border, right_path, right_corners, right_types},
-                    ground_H, ground_inverse, config, frame_number + 1, timestamp_ms, kBorderTopY);
+                    ground_H, ground_inverse, config, frame_number + 1, timestamp_ms, border_top_y);
                 const auto& path = guidance.result;
                 if (on_result) on_result(path);
 

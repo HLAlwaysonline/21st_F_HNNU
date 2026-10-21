@@ -33,6 +33,8 @@ int main()
     const std::vector<cv::Point2f> shown_left{{2, 30}, {2, 10}};
     const std::vector<cv::Point2f> shown_right{{38, 30}, {38, 10}};
     RoadTrace shown_pair;
+    shown_pair.left = {{2, 30}, {2, 10}};
+    shown_pair.right = {{38, 30}, {38, 10}};
     shown_pair.center = {{10, 30}, {10, 10}};
     CrossStraightPath shown_cross;
     shown_cross.trace.left = {{15, 30}, {15, 10}};
@@ -78,6 +80,7 @@ int main()
     binary.colRange(80, 181).setTo(255);
     const StartLine start{true, 189, 80, 180};
     DebugConfig config;
+    config.lookahead = 65; // 本场景显式使用189→124，默认行数另有整链检查。
     RoadTrace observed;
     for (int y = 189; y >= 60; --y)
     {
@@ -93,6 +96,10 @@ int main()
     assert(p.result.frame == 42 && p.result.timestamp_ms == 123456 && p.result.target_y == 124);
     assert(p.result.center_x2 == 260 && p.result.deviation_x2 == -60);
     assert(p.result.left_visible && p.result.right_visible && p.result.road_width == 101);
+    // 双边存在不等于中线可走：前瞻点落在黑色岛心时必须拒绝控制。
+    binary.at<unsigned char>(124, 130) = 0;
+    assert(!select().result.valid);
+    binary.at<unsigned char>(124, 130) = 255;
     cross.candidate = true; cross.entry_y = 140; cross.trace = observed;
     for (auto reason : {CrossReason::Ready, CrossReason::UpperExtension})
     {

@@ -71,6 +71,11 @@ void draw_guidance_path(cv::Mat& image,
         draw(cross.trace.left, cv::Scalar(255, 0, 255));
         draw(cross.trace.right, cv::Scalar(255, 255, 0));
     }
+    else if (guidance.result.valid && guidance.result.source == PathSource::ObservedPair)
+    {
+        draw(observed.left, cv::Scalar(255, 0, 255));
+        draw(observed.right, cv::Scalar(255, 255, 0));
+    }
     else
     {
         draw(left, cv::Scalar(255, 0, 255));
@@ -199,6 +204,17 @@ GuidancePath select_guidance_path(
         start.y < top_y || start.y >= binary.rows || start.y - config.lookahead < top_y)
     { output.reason = "BAD_INPUT"; return output; }
     output.result = select_cross_result(cross, observed, start, config, binary.cols, frame, timestamp);
+    if (output.result.valid)
+    {
+        const int x = (output.result.center_x2 + 1) / 2;
+        if (road_pixel_at(binary, x, output.result.target_y) != kRoadWhite)
+        {
+            output.result.valid = false;
+            output.result.source = PathSource::None;
+            output.reason = "CENTER_BLOCKED";
+            return output;
+        }
+    }
     if (output.result.source == PathSource::CrossStraight)
         output.reason = cross.reason == CrossReason::UpperExtension ? "CROSS_EXIT" : "CROSS_4PT";
     else if (cross.reason == CrossReason::BadInput || cross.reason == CrossReason::BadGeometry ||

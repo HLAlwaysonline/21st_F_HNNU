@@ -346,53 +346,55 @@ RoadTrace make_road_trace(
     const BorderTrace& raw_left, const BorderTrace& raw_right,
     const std::vector<cv::Point2f>& left, const std::vector<cv::Point2f>& right,
     const StartLine& start, int image_width, const DebugConfig& config)
-    {
-        // ponytail: 同行中点只兼容当前输出；标定后改为单侧法线中线/选线，不做丢线恢复。
-        RoadTrace trace;
-        if (!start.valid || start.y < 0 || image_width <= 0 ||
-            start.left_x < 0 || start.right_x >= image_width || start.left_x >= start.right_x ||
-            config.min_width < 1 || config.max_shift < 0 ||
-            raw_left.stop_reason == BorderStopReason::InvalidSeed ||
-            raw_right.stop_reason == BorderStopReason::InvalidSeed ||
-            raw_left.points.empty() || raw_right.points.empty() || left.empty() || right.empty())
-            return trace;
-
-        // 禁止缺失起始行却跳到远处继续输出；旧接口按 start.y-y 作为行下标。
-        if (raw_left.points.front() != cv::Point(start.left_x, start.y) ||
-            raw_right.points.front() != cv::Point(start.right_x, start.y) ||
-            std::abs(left.front().x - start.left_x) > 1e-4f ||
-            std::abs(right.front().x - start.right_x) > 1e-4f ||
-            std::abs(left.front().y - start.y) > 1e-4f ||
-            std::abs(right.front().y - start.y) > 1e-4f)
-            return trace;
-
-        std::size_t li = 0, ri = 0, raw_li = 0, raw_ri = 0;
-        double previous_center = (start.left_x + start.right_x) / 2.0;
-        for (int y = start.y; y >= 0; --y)
-        {
-            float lx, rx, raw_lx, raw_rx;
-            if (!sample_row(left, li, y, lx) || !sample_row(right, ri, y, rx) ||
-                !sample_row(raw_left.points, raw_li, y, raw_lx) ||
-                !sample_row(raw_right.points, raw_ri, y, raw_rx) ||
-                !std::isfinite(lx) || !std::isfinite(rx) ||
-                lx < 0 || rx < 0 || lx > image_width - 1 || rx > image_width - 1 ||
-                raw_lx < 0 || raw_rx < 0 ||
-                raw_lx >= image_width || raw_rx >= image_width)
-                break;
-
-            // 平滑不能把碰边的原始观测变成“边界可见”；现有失效保护继续保留。
-            const int l = raw_lx <= 0 ? 0 : static_cast<int>(std::lround(lx));
-            const int r = raw_rx >= image_width - 1 ? image_width - 1 :
-                        static_cast<int>(std::lround(rx));
-            const double center = (l + r) / 2.0;
-            if (r - l + 1 < config.min_width ||
-                std::abs(center - previous_center) > config.max_shift)
-                break;
-            trace.left.emplace_back(l, y);
-            trace.right.emplace_back(r, y);
-            trace.center.emplace_back((l + r) / 2, y);
-            previous_center = center;
-        }
+{
+    RoadTrace trace;
+    if (!start.valid || start.y < 0 || image_width <= 0 ||
+        start.left_x < 0 || start.right_x >= image_width || start.left_x >= start.right_x ||
+        config.min_width < 1 || config.max_shift < 0 ||
+        raw_left.stop_reason == BorderStopReason::InvalidSeed ||
+        raw_right.stop_reason == BorderStopReason::InvalidSeed ||
+        raw_left.points.empty() || raw_right.points.empty() || left.empty() || right.empty())
         return trace;
+
+    if (raw_left.points.front() != cv::Point(start.left_x, start.y) ||
+        raw_right.points.front() != cv::Point(start.right_x, start.y) ||
+        std::abs(left.front().x - start.left_x) > 1e-4f ||
+        std::abs(right.front().x - start.right_x) > 1e-4f ||
+        std::abs(left.front().y - start.y) > 1e-4f ||
+        std::abs(right.front().y - start.y) > 1e-4f)
+        return trace;
+
+    for (const auto* path : {&left, &right})
+        for (const auto p : *path)
+            if (!std::isfinite(p.x) || !std::isfinite(p.y)) return trace;
+    const int top_y = std::max(0, start.y - kScanRows + 1);
+    // 按轮廓行走顺序取每行首次出现的边点；回折支路不能覆盖近端边界。
+    // 缺失保留-1，不将默认图像边框或短时外推冒充实测边线。
+    const auto rows = [&](const BorderTrace& border) {
+    return trace;
+}
+        std::vector<int> x(start.y + 1, -1);
+        for (std::size_t i = 0; i < observed_border_size(border); ++i)
+        {
+            const auto p = border.points[i];
+            if (p.y < top_y || p.y > start.y || p.x < 0 || p.x >= image_width) break;
+            if (x[p.y] < 0) x[p.y] = p.x;
+        }
+        return x;
+    };
+    const auto left_rows = rows(raw_left), right_rows = rows(raw_right);
+    double previous_center = (start.left_x + start.right_x) / 2.0;
+    for (int y = start.y; y >= top_y; --y)
+    {
+        const int l = left_rows[y], r = right_rows[y];
+        if (l < 0 || r < 0) break;
+        const double center = (l + r) / 2.0;
+        if (r - l + 1 < config.min_width ||
+            std::abs(center - previous_center) > config.max_shift)
+            break;
+        trace.left.emplace_back(l, y);
+        trace.right.emplace_back(r, y);
+        trace.center.emplace_back((l + r) / 2, y);
+        previous_center = center;
     }
 }

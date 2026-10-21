@@ -107,7 +107,7 @@ int main()
     assert(make_road_trace(left, right, bad_origin, rp, start, 12, config).center.empty());
     auto bad_point = lp;
     bad_point[1].y = std::numeric_limits<float>::quiet_NaN();
-    assert(make_road_trace(left, right, bad_point, rp, start, 12, config).center.size() == 1);
+    assert(make_road_trace(left, right, bad_point, rp, start, 12, config).center.empty());
     auto invalid = left;
     invalid.stop_reason = BorderStopReason::InvalidSeed;
     assert(process_border(invalid).empty());

@@ -14,6 +14,7 @@ namespace vision
     constexpr int kRoadBlack = 0;
     constexpr int kRoadWhite = 255;
     constexpr int kRoadInvalid = 125;
+    constexpr int kScanRows = 130; // 含起扫行；320×240、跳过60行时为179…50。
 
     // 安全读取道路像素。
     // valid_mask 为空时，只检查图像类型、坐标和像素值。
@@ -30,7 +31,7 @@ namespace vision
             InvalidSeed, // 0：输入或起点不合法
             ReachedTop,  // 1：到达图像顶部
             BelowStart,  // 2：试图进入起始行下方
-            TurnLimit,   // 3：净转向累计达到保护上限
+            TurnLimit,   // 3：同一轮廓有向状态重复，防止闭环死循环
             StepLimit,   // 4：迭代次数达到保护上限
             MetOther,    // 5：两侧相遇、相邻或碰到对方路径
             ReachedLimit // 6：到达有效区域上边界
@@ -192,10 +193,10 @@ namespace vision
         {
             int threshold = 135;// 二值化阈值
             bool auto_threshold = true;// 是否自动阈值
-            int bottom_skip = 50;// 底部跳过行数
+            int bottom_skip = 60;// 底部跳过行数
             int min_width = 12;// 起点白段/轮廓同行配对的最小宽度
             int max_shift = 35;// 轮廓同行中点的最大相邻行偏移
-            int lookahead = 65;// 前向搜索距离
+            int lookahead = 80;// 从起扫行向上80行，默认目标y=99
             int cross_expand = 30;// 车道线扩展距离
             int ring_expand = 25;// 环岛扩展距离
             int stable_limit = 8;// 稳定元素数量阈值

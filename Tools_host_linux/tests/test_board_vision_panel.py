@@ -79,6 +79,11 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.board.close()
         QTest.qWait(5)
 
+    def test_scan_window_defaults(self):
+        self.assertEqual(self.dialog.bottom.value(), 60)
+        self.assertEqual(self.dialog.lookahead.value(), 80)
+        self.assertEqual(self.dialog.lookahead.maximum(), 129)
+
     def wait_for(self, predicate, timeout=800):
         deadline = time.monotonic() + timeout / 1000
         while not predicate() and time.monotonic() < deadline:

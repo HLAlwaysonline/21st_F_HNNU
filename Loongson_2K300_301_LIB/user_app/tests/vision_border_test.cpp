@@ -99,5 +99,33 @@ int main()
     for (std::size_t i = 1; i < left.points.size(); ++i)
         folded_back = folded_back || left.points[i].y > left.points[i - 1].y;
     assert(folded_back);
+
+    // 320×240：跳过60行，起扫179；向上130行含起始行，终点50、前瞻99。
+    const DebugConfig config;
+    assert(config.bottom_skip == 60 && config.lookahead == 80);
+    cv::Mat full(240, 320, CV_8UC1, cv::Scalar(0));
+    cv::rectangle(full, {80, 0}, {240, 239}, cv::Scalar(255), -1);
+    const StartLine window{true, 179, 80, 240};
+    trace_borders(full, window, left, right, 50);
+    assert(left.points.size() == 130 && right.points.size() == 130);
+    for (const auto* edge : {&left, &right})
+        for (const auto p : edge->points) assert(p.y >= 50 && p.y <= 179);
+    const auto rows = make_road_trace(left, right, process_border(left),
+        process_border(right), window, 320, config);
+    const auto result = make_vision_result(rows, window, config.lookahead, 320, 1, 1);
+    assert(rows.center.size() == 130 && rows.center.back().y == 50);
+    assert(result.valid && result.target_y == 99 && result.deviation_x2 == 0);
+    // ROI之外即使全白、全黑或无效，也不能改变边界/丢失位置。
+    for (int outside : {0, 125, 255})
+    {
+        auto changed = full.clone();
+        changed.rowRange(0, 50).setTo(outside);
+        changed.rowRange(180, 240).setTo(outside);
+        BorderTrace l, r;
+        trace_borders(changed, window, l, r, 50);
+        assert(l.points == left.points && r.points == right.points);
+        assert(l.invalid_side_indices == left.invalid_side_indices &&
+               r.invalid_side_indices == right.invalid_side_indices);
+    }
     std::cout << "PASS: paired borders, ROI, meeting, clipping and input guards\n";
 }
