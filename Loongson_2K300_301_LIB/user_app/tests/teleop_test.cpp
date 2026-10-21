@@ -251,7 +251,8 @@ int main(int argc, char** argv)
     serving.store(true); camera.store(teleop::now_ms());
     std::atomic<bool> cruise_output{false};
     teleop::ControlServer cruise_server(cruise_listener, serving, camera, [](int, int) {},
-        [&](teleop::CruiseAction action) -> const char* {
+        [&](teleop::CruiseAction action, int pwm, int turn) -> const char* {
+            if (action == teleop::CruiseAction::Arm) assert(pwm == 1500 && turn == 400);
             if (action == teleop::CruiseAction::Stop) cruise_output.store(false);
             if (action == teleop::CruiseAction::Heartbeat) cruise_output.store(true);
             return nullptr;
@@ -259,10 +260,10 @@ int main(int argc, char** argv)
     std::thread cruise_worker([&] { cruise_server.run(); });
     {
         Client client(cruise_port);
-        assert(client.line() == "VH2 READY 1600 300 CRUISE_CHECK");
+        assert(client.line() == "VH2 READY 1600 300 CRUISE_PWM_CHECK");
         assert(!cruise_output.load());
-        client.send_text("ARM_CRUISE\n");
-        assert(client.line() == "CRUISE_ARMED" && !cruise_output.load());
+        client.send_text("ARM_CRUISE 1500 400\n");
+        assert(client.line() == "CRUISE_ARMED 1500 400" && !cruise_output.load());
         client.send_text("CRUISE 1\n");
         assert(client.line() == "ACK 1" && cruise_output.load());
         client.send_text("DISARM\n");

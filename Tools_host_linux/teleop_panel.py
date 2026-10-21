@@ -46,6 +46,7 @@ class TeleopPanel(QGroupBox):
         self._closed = False
         self._service = ""
         self._active_cruise = False
+        self._requested_pwm = (1400, 200)
         self._rx = bytearray()
         self._keys: set[str] = set()
         self._mouse_keys: set[str] = set()
@@ -90,7 +91,7 @@ class TeleopPanel(QGroupBox):
         self.stop_button.clicked.connect(lambda: self.disarm("已急停，请重新启用"))
         for widget in (
             QLabel("板子 IP"), self.host_edit, QLabel("端口"), self.port_spin,
-            self.connect_button, self.arm_button, QLabel("动力 PWM"),
+            self.connect_button, self.arm_button, QLabel("手动 PWM"),
             self.power_spin,
         ):
             connection_row.addWidget(widget)
@@ -111,16 +112,30 @@ class TeleopPanel(QGroupBox):
         self.gear_combo = QComboBox()
         self.gear_combo.addItems([f"{gear} 档（待标定）" for gear in range(1, 6)])
         self.gear_combo.setFixedWidth(160)
+        self.cruise_pwm_spin = QSpinBox()
+        self.cruise_pwm_spin.setRange(1, 1600)
+        self.cruise_pwm_spin.setValue(1400)
+        self.cruise_pwm_spin.setSingleStep(50)
+        self.cruise_pwm_spin.setFixedWidth(86)
+        self.cruise_pwm_spin.setToolTip("直行基础PWM；停车修改，点击启动后由板端确认；不保证恒速")
+        self.turn_pwm_spin = QSpinBox()
+        self.turn_pwm_spin.setRange(1, 1600)
+        self.turn_pwm_spin.setValue(200)
+        self.turn_pwm_spin.setSingleStep(50)
+        self.turn_pwm_spin.setFixedWidth(86)
+        self.turn_pwm_spin.setToolTip("每侧转向修正的最大绝对值，不是固定差速或转向增益；最终单轮限幅")
         self.cruise_start_button = QPushButton("启动巡航（暂不可用）")
         self.cruise_start_button.setEnabled(False)
         self.cruise_start_button.clicked.connect(lambda: self._toggle_arm(True))
         self.cruise_note = QLabel("巡航控制流程尚未接入；各档速度待标定。")
         self.cruise_note.setWordWrap(True)
         for widget in (QLabel("速度档位"), self.gear_combo,
-                       self.cruise_start_button, self.cruise_note):
+                       QLabel("巡航目标PWM"), self.cruise_pwm_spin,
+                       QLabel("转向上限±PWM"), self.turn_pwm_spin,
+                       self.cruise_start_button):
             cruise_row.addWidget(widget)
-        mode_row.addWidget(self.cruise_controls)
-        mode_row.addStretch(1)
+        cruise_row.addWidget(self.cruise_note, 1)
+        mode_row.addWidget(self.cruise_controls, 1)
         layout.addLayout(mode_row)
 
         drive_row = QHBoxLayout()
@@ -153,7 +168,12 @@ class TeleopPanel(QGroupBox):
         self.timer.start()
         QApplication.instance().installEventFilter(self)
         self.mode_combo.currentIndexChanged.connect(self._mode_changed)
+        self.cruise_pwm_spin.valueChanged.connect(self._pwm_edited)
+        self.turn_pwm_spin.valueChanged.connect(self._pwm_edited)
         self._refresh_controls()
+
+    def _pwm_edited(self) -> None:
+        self.disarm("巡航参数已修改，已停用；重新点击启动才应用")
 
     def _mode_changed(self, index: int) -> None:
         self.disarm("已切回手动遥控，请重新启用 WASD" if index == 0
@@ -183,13 +203,18 @@ class TeleopPanel(QGroupBox):
         self.arm_button.setText("停用 WASD" if self._armed or self._arming else "启用 WASD")
         for button in self.direction_buttons.values():
             button.setEnabled(manual and self._armed and not self._active_cruise)
-        self.gear_combo.setEnabled(False)  # 当前目标PWM固定，不开放未标定档位。
+        self.gear_combo.setEnabled(False)  # 不开放未标定的速度档位。
+        editable = not manual and not (self._armed or self._arming or self._disarming)
+        self.cruise_pwm_spin.setEnabled(editable)
+        self.turn_pwm_spin.setEnabled(editable)
         self.cruise_start_button.setEnabled(
             not manual and bool(self._service) and self._ready and not self._disarming)
         self.cruise_start_button.setText("停止巡航" if self._active_cruise and (self._armed or self._arming)
                                          else "启动巡航")
-        self.cruise_note.setText("只联调：实际PWM=0；目标PWM1400" if self._service == "CRUISE_CHECK"
-            else "动力巡航：目标PWM1400，上限1600；首次必须架空车轮" if self._service == "CRUISE"
+        values = ("已确认" if self._armed else "待应用") + (
+            f"目标PWM{self.cruise_pwm_spin.value()}，转向上限±{self.turn_pwm_spin.value()}")
+        self.cruise_note.setText("只联调：实际PWM=0；" + values if self._service == "CRUISE_PWM_CHECK"
+            else "动力巡航：" + values + "；单轮上限1600，先架空验收" if self._service == "CRUISE_PWM"
             else "当前服务仅支持手动遥控；板端须以巡航模式启动。")
 
     def _clear_inputs(self) -> None:
@@ -300,7 +325,9 @@ class TeleopPanel(QGroupBox):
         self._clear_inputs()
         self._arming = True
         self._deadline = time.monotonic() + self.HANDSHAKE_SECONDS
-        if self._write("ARM_CRUISE\n" if cruise else "ARM\n"):
+        self._requested_pwm = (self.cruise_pwm_spin.value(), self.turn_pwm_spin.value())
+        pwm, turn = self._requested_pwm
+        if self._write(f"ARM_CRUISE {pwm} {turn}\n" if cruise else "ARM\n"):
             self.status_label.setText("正在启用，等待板端确认…")
         self._refresh_controls()
 
@@ -334,8 +361,10 @@ class TeleopPanel(QGroupBox):
             if len(self._pending_drives) > 128:
                 self._drop_connection("遥控待确认指令过多，已断开停车")
                 return
-            self.status_label.setText(("巡航只联调 · 实际PWM=0" if self._service == "CRUISE_CHECK"
-                else "巡航已启用 · 目标PWM1400 · 点击停止或空格急停") if self._active_cruise
+            pwm, turn = self._requested_pwm
+            confirmation = f"已确认目标PWM{pwm} · 转向上限±{turn}"
+            self.status_label.setText((("巡航只联调 · 实际PWM=0 · " if self._service == "CRUISE_PWM_CHECK"
+                else "巡航已启用 · ") + confirmation) if self._active_cruise
                 else f"遥控已启用 · 左轮 {left} / 右轮 {right} · 松键停车")
 
     def _mouse_direction(self, key: str, pressed: bool) -> None:
@@ -379,12 +408,19 @@ class TeleopPanel(QGroupBox):
             if line.startswith("VH1 READY "):
                 self._drop_connection("板端仍是配对码版本，请更新板端 main 后再连接")
                 return
-            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CRUISE|CRUISE_CHECK))?", line)
+            if re.fullmatch(r"VH2 READY [0-9]+ [0-9]+ CRUISE(?:_CHECK)?", line):
+                self._drop_connection("板端巡航不支持自定义PWM，请更新main后重连")
+                return
+            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CRUISE_PWM|CRUISE_PWM_CHECK))?", line)
             if not match or not 1 <= int(match[1]) <= 10000 or not 100 <= int(match[2]) <= 300:
                 self._drop_connection("不是兼容的遥控服务，请检查板端程序和端口")
                 return
             self.power_spin.setMaximum(int(match[1]))
             self._service = match[3] or ""
+            if self._service:
+                maximum = min(int(match[1]), 1600)
+                self.cruise_pwm_spin.setMaximum(maximum)
+                self.turn_pwm_spin.setMaximum(maximum)
             self._ready = True
             self._deadline = 0.0
             self.status_label.setText("遥控已连接 · 未启用，点击“启用 WASD”后按住 WASD 行驶"
@@ -392,10 +428,12 @@ class TeleopPanel(QGroupBox):
                                       "已连接 · 请确认模式，点击启动巡航")
             self._refresh_controls()
             return
-        if line in ("ARMED", "CRUISE_ARMED"):
+        cruise_arm = re.fullmatch(r"CRUISE_ARMED ([0-9]{1,5}) ([0-9]{1,5})", line)
+        if line == "ARMED" or cruise_arm:
             if self._disarming:
                 return  # DISARM is already queued behind an in-flight ARM.
-            if not self._arming or (line == "CRUISE_ARMED") != self._active_cruise:
+            if (not self._arming or bool(cruise_arm) != self._active_cruise or
+                    (cruise_arm and (int(cruise_arm[1]), int(cruise_arm[2])) != self._requested_pwm)):
                 self._drop_connection("板端意外启用遥控，已断开停车")
                 return
             if not self._context_ok():

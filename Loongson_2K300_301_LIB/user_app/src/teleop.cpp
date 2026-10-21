@@ -148,7 +148,7 @@ class ControlServer
 
         void neutral()
         {
-            if (cruise_) cruise_(CruiseAction::Stop);
+            if (cruise_) cruise_(CruiseAction::Stop, 0, 0);
             output_(0, 0);
             armed_ = false;
         }
@@ -179,7 +179,7 @@ class ControlServer
             const char* reason = nullptr;
             if (!camera_ready()) reason = "camera";
             else if (now_ms() - last_command_ms_ >= kCommandTimeoutMs) reason = "timeout";
-            else if (cruise_) reason = cruise_(CruiseAction::Check);
+            else if (cruise_) reason = cruise_(CruiseAction::Check, 0, 0);
             if (reason)
             {
                 neutral();
@@ -208,7 +208,7 @@ class ControlServer
             client_ = fd;
             incoming_.clear();
             outgoing_ = "VH2 READY " + std::to_string(cruise_ ? 1600 : kMaxPwm) + " 300" +
-                (cruise_ ? (drive_ ? " CRUISE\n" : " CRUISE_CHECK\n") : "\n");
+                (cruise_ ? (drive_ ? " CRUISE_PWM\n" : " CRUISE_PWM_CHECK\n") : "\n");
             last_sequence_ = 0;
             neutral();
         }
@@ -248,12 +248,21 @@ class ControlServer
                 outgoing_ += "DISARMED\n";
                 return;
             }
-            if (line == "ARM_CRUISE")
+            if (line.compare(0, 10, "ARM_CRUISE") == 0)
             {
+                const bool was_armed = armed_;
                 neutral();
                 if (!cruise_) { fail("mode"); return; }
+                if (was_armed) { fail("must_disarm"); return; }
+                std::istringstream request(line);
+                std::string verb, pwm_token, turn_token, extra;
+                std::uint64_t pwm = 0, turn = 0;
+                if (!(request >> verb >> pwm_token >> turn_token) || verb != "ARM_CRUISE" ||
+                    (request >> extra) || !parse_sequence(pwm_token, pwm) || pwm > 1600 ||
+                    !parse_sequence(turn_token, turn) || turn > 1600)
+                { fail("pwm_parameters"); return; }
                 if (!camera_ready()) { fail("camera_unavailable"); return; }
-                if (const char* reason = cruise_(CruiseAction::Arm))
+                if (const char* reason = cruise_(CruiseAction::Arm, static_cast<int>(pwm), static_cast<int>(turn)))
                 {
                     stopped_reason_ = reason;
                     outgoing_ += std::string("STOPPED ") + reason + "\n";
@@ -262,7 +271,7 @@ class ControlServer
                 stopped_reason_ = nullptr;
                 armed_ = true;
                 last_command_ms_ = now_ms();
-                outgoing_ += "CRUISE_ARMED\n";
+                outgoing_ += "CRUISE_ARMED " + std::to_string(pwm) + " " + std::to_string(turn) + "\n";
                 return;
             }
             if (line.compare(0, 3, "ARM") == 0)
@@ -310,7 +319,7 @@ class ControlServer
             last_command_ms_ = now_ms();
             if (cruise_)
             {
-                if (const char* reason = cruise_(CruiseAction::Heartbeat))
+                if (const char* reason = cruise_(CruiseAction::Heartbeat, 0, 0))
                 {
                     neutral();
                     stopped_reason_ = reason;

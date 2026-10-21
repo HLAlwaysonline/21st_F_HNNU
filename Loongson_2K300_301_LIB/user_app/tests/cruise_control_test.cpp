@@ -38,6 +38,28 @@ int main()
     const auto straight_out = straight.step(input, start);
     assert(straight_out.left_pwm == 1400 && straight_out.right_pwm == 1400);
 
+    // 自定义基础PWM碰到上限时不能把差速额度也压成0。
+    Config at_cap = config;
+    at_cap.target_pwm = at_cap.max_pwm;
+    Controller cap_turn(at_cap);
+    auto right_turn = good_input(start);
+    right_turn.deviation_px = 10;
+    const auto cap_out = cap_turn.step(right_turn, start);
+    assert(cap_out.left_pwm == 1600 && cap_out.right_pwm == 1552);
+    assert(cap_turn.configure_pwm(1500, 400));
+    right_turn.deviation_px = 100;
+    const auto custom_turn = cap_turn.step(right_turn, start);
+    assert(custom_turn.target_pwm == 1500 && custom_turn.max_turn_pwm == 400);
+    assert(custom_turn.left_pwm == 1600 && custom_turn.right_pwm == 1284);
+    assert(cap_turn.configure_pwm(1500, 100));
+    const auto small_turn = cap_turn.step(right_turn, start);
+    assert(small_turn.left_pwm == 1600 && small_turn.right_pwm == 1400);
+    assert(!cap_turn.configure_pwm(1601, 100));
+    assert(!cap_turn.configure_pwm(1500, 0));
+    assert(!cap_turn.configure_pwm(1500, 1601));
+    const auto unchanged = cap_turn.step(good_input(start + 5000000), start + 5000000);
+    assert(unchanged.target_pwm == 1500 && unchanged.max_turn_pwm == 100);
+
     // 1024线的物理一转/秒在512线SDK中显示为2；两侧前进统一为正。
     const double expected = 3.14159265358979323846 * 0.064 / 2.26;
     assert(std::abs(wheel_speed_mps(2, 512, 1) - expected) < 1e-12);
@@ -159,13 +181,15 @@ int main()
     assert(remote.heartbeat() == nullptr);
     remote.step(good_input(now + 10000000), now + 10000000);
     assert(actual_left == 1400 && actual_right == 1400);
+    assert(remote.arm(now + 10000000, 1601, 200) != nullptr);
+    assert(actual_left == 0 && actual_right == 0 && remote.heartbeat() != nullptr);
     remote.stop();
     assert(actual_left == 0 && actual_right == 0);
     assert(remote.heartbeat() != nullptr); // 停车后迟到的心跳不可重新启用。
     remote.step(good_input(now + 15000000), now + 15000000);
-    assert(remote.arm(now + 15000000) == nullptr && remote.heartbeat() == nullptr);
+    assert(remote.arm(now + 15000000, 1500, 400) == nullptr && remote.heartbeat() == nullptr);
     remote.step(good_input(now + 20000000), now + 20000000);
-    assert(actual_left > 0);
+    assert(actual_left == 1500 && actual_right == 1500);
     // 控制采集线程卡住时，网络检查也能清零，不必等采集返回。
     assert(remote.fault(now + 45000001) != nullptr);
     assert(actual_left == 0 && actual_right == 0);

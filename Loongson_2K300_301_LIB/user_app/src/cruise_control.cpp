@@ -33,6 +33,7 @@ bool valid_config(const Config& c)
         return c.gyro_z_sign >= -1 && c.gyro_z_sign <= 1 &&
             c.target_pwm > 0 && c.target_pwm <= c.max_pwm &&
             c.max_pwm > 0 && c.max_pwm <= 7000 &&
+            c.max_turn_pwm > 0 && c.max_turn_pwm <= c.max_pwm &&
             std::isfinite(c.vision_gain) && c.vision_gain > 0 && c.vision_gain <= 100 &&
             std::isfinite(c.max_yaw_dps) && c.max_yaw_dps > 0 && c.max_yaw_dps <= 1000 &&
             valid_gains(c.turn);
@@ -67,10 +68,22 @@ void Controller::reset()
         turn_error_ = turn_integral_ = 0;
         turn_initialized_ = false;
     }
+bool Controller::configure_pwm(int target_pwm, int max_turn_pwm)
+{
+    Config updated = config_;
+    updated.target_pwm = target_pwm;
+    updated.max_turn_pwm = max_turn_pwm;
+    if (!valid_config(updated)) return false;
+    config_ = updated;
+    reset();
+    return true;
+}
 // 控制器步进函数，根据输入计算输出。
 Output Controller::step(const Input& in, std::uint64_t now)
 {
     Output out;
+    out.target_pwm = config_.target_pwm;
+    out.max_turn_pwm = config_.max_turn_pwm;
     Status status = Status::Ready;
     if (!valid_config(config_)) status = Status::BadConfig;
     else if (!in.vision_valid || !fresh(in.vision_ns, now, 100000000) ||
@@ -99,8 +112,8 @@ Output Controller::step(const Input& in, std::uint64_t now)
     out.measured_yaw_dps = in.gyro_z_dps * config_.gyro_z_sign;
     const double error = out.target_yaw_dps - out.measured_yaw_dps;
     const double derivative = turn_initialized_ ? (error - turn_error_) / dt : 0;
-    // 对称限幅保留基础PWM均值；只前进，不为转向反转电机或突破单轮上限。
-    const double turn_limit = std::min(config_.target_pwm, config_.max_pwm - config_.target_pwm);
+    // 基础输出靠近上限时仍可降低内轮转向；不能把转向额度压成0。
+    const double turn_limit = std::min(config_.target_pwm, config_.max_turn_pwm);
     const double integral = turn_integral_ + config_.turn.ki * error * dt;
     const double pd = config_.turn.kp * error + config_.turn.kd * derivative;
     const double candidate = pd + integral;
@@ -112,8 +125,8 @@ Output Controller::step(const Input& in, std::uint64_t now)
     turn_error_ = error;
     turn_initialized_ = true;
     const int turn_pwm = static_cast<int>(std::lround(out.turn_pwm));
-    out.left_pwm = config_.target_pwm + turn_pwm;
-    out.right_pwm = config_.target_pwm - turn_pwm;
+    out.left_pwm = static_cast<int>(limit(config_.target_pwm + turn_pwm, 0, config_.max_pwm));
+    out.right_pwm = static_cast<int>(limit(config_.target_pwm - turn_pwm, 0, config_.max_pwm));
     return out;
 }
 namespace
@@ -133,16 +146,20 @@ const char* fault_code(Status status)
     return "control";
 }
 }
-const char* RemoteSession::arm(std::uint64_t now)
+const char* RemoteSession::arm(std::uint64_t now, int target_pwm, int max_turn_pwm)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    // 包括非法参数/重复启动在内的所有启用请求，都先保证旧输出已停止。
+    armed_ = permitted_ = false;
+    controller_.reset();
+    write_(0, 0);
     if (fatal_) return fault_;
     if (!fresh(updated_ns_, now, 20000000)) return "control_not_ready";
     if (const char* reason = fault_code(latest_.status)) return reason;
     if (!fresh(input_.vision_ns, now, 100000000)) return "vision";
     if (!fresh(input_.imu_ns, now, 20000000)) return "imu";
+    if (!controller_.configure_pwm(target_pwm, max_turn_pwm)) return "config";
     armed_ = true; permitted_ = false; fault_ = nullptr;
-    controller_.reset();
     return nullptr;
 }
 const char* RemoteSession::heartbeat()
@@ -190,14 +207,18 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
     std::lock_guard<std::mutex> lock(mutex_);
     if (!permitted_) controller_.reset();
     auto output = controller_.step(input, now);
-    if (!period_ok) { output = {}; output.status = Status::BadPeriod; }
+    if (!period_ok) output.status = Status::BadPeriod;
     if (output.status != Status::Ready)
     {
         if (armed_) fault_ = fault_code(output.status);
         armed_ = permitted_ = false;
         controller_.reset();
     }
-    if (!permitted_) { const auto status = output.status; output = {}; output.status = status; }
+    if (!permitted_)
+    {
+        output.left_pwm = output.right_pwm = 0;
+        output.turn_pwm = 0;
+    }
     write_(drive_ && permitted_ ? output.left_pwm : 0, drive_ && permitted_ ? output.right_pwm : 0);
     latest_ = output; input_ = input; updated_ns_ = now;
     return output;

@@ -84,7 +84,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
               << "；编码器1024线；Z方向系数=" << gyro_z_sign << '\n';
     if (drive)
         std::cout << "[巡航] 动力待命：必须上位机启动并持续心跳，目标PWM=" << config.target_pwm
-                  << "，PWM上限=" << config.max_pwm
+                  << "，转向修正上限=±" << config.max_turn_pwm << "，PWM上限=" << config.max_pwm
                   << "。首次测试请架起驱动轮；停止/失效不会自动恢复。\n" << std::flush;
     else
         std::cout << "[巡航] 只联调：实际PWM始终为0，可手动左右转动车体和向前转动车轮。\n" << std::flush;
@@ -112,7 +112,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                   << " DEV(px)=" << path.deviation_x2 / 2.0 << " valid=" << path.valid
                   << " Z原轴(dps)=" << snapshot.z_dps
                   << " 角速度目标/反馈=" << out.target_yaw_dps << '/' << out.measured_yaw_dps
-                  << " 目标PWM=" << config.target_pwm << " 转向修正(PWM)=" << out.turn_pwm
+                  << " 目标PWM=" << out.target_pwm << " 转向上限=" << out.max_turn_pwm
+                  << " 转向修正(PWM)=" << out.turn_pwm
                   << " 实测L/R=" << snapshot.left_mps << '/' << snapshot.right_mps
                   << " 编码器库值L/R=" << snapshot.left_sdk << '/' << snapshot.right_sdk
                   << " 计算PWM=" << out.left_pwm << '/' << out.right_pwm
@@ -204,10 +205,10 @@ bool run_with_vision(bool drive, int gyro_z_sign)
         network = std::thread([&] {
             try
             {
-                const auto command = [&](teleop::CruiseAction action) -> const char* {
+                const auto command = [&](teleop::CruiseAction action, int pwm, int turn) -> const char* {
                     switch (action)
                     {
-                    case teleop::CruiseAction::Arm: return session.arm(now_ns());
+                    case teleop::CruiseAction::Arm: return session.arm(now_ns(), pwm, turn);
                     case teleop::CruiseAction::Heartbeat: return session.heartbeat();
                     case teleop::CruiseAction::Check: return session.fault(now_ns());
                     case teleop::CruiseAction::Stop: session.stop(); return nullptr;

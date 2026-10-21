@@ -30,6 +30,8 @@ class CruiseRealServerTests(unittest.TestCase):
             panel.host_edit.setText("127.0.0.1")
             panel.port_spin.setValue(int(line.split()[1]))
             panel.mode_combo.setCurrentIndex(1)
+            panel.cruise_pwm_spin.setValue(1500)
+            panel.turn_pwm_spin.setValue(400)
             window.show(); window.activateWindow(); panel.setFocus()
             QTest.qWait(20)
             panel.connect_button.click()
@@ -40,6 +42,8 @@ class CruiseRealServerTests(unittest.TestCase):
             wait(panel.cruise_start_button.isEnabled)
             panel.cruise_start_button.click()
             wait(lambda: "PWM=0" in panel.status_label.text())
+            self.assertIn("已确认目标PWM1500", panel.status_label.text())
+            self.assertIn("转向上限±400", panel.status_label.text())
             QTest.qWait(450)  # 超过300ms板端看门狗，必须有持续心跳及实际应答。
             self.assertEqual(panel.cruise_start_button.text(), "停止巡航")
             self.assertFalse(panel.arm_button.isEnabled())
@@ -54,6 +58,7 @@ class CruiseRealServerTests(unittest.TestCase):
             output, errors = process.communicate(timeout=3)
             self.assertEqual(process.returncode, 0, errors)
             self.assertNotIn("OUTPUT ", output, "只联调模式发生了非零PWM")
+            self.assertIn("APPLIED 1500 400", output, "自定义PWM未送达真实C++控制门控")
             app.processEvents()
 
 
