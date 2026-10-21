@@ -13,8 +13,8 @@ bool run_with_vision();
 
 enum class CruiseAction { Stop, Arm, Heartbeat, Check };
 // 回调返回稳定的ASCII拒绝原因；空指针表示接受。不会在网络线程运行PID。
-// 仅Arm携带目标PWM与转向修正上限；其他动作两参数为0。
-using CruiseCommand = std::function<const char*(CruiseAction, int, int)>;
+// 仅Arm携带目标PWM、修正上限、KP×100；其他动作三参数均为0。
+using CruiseCommand = std::function<const char*(CruiseAction, int, int, int)>;
 int open_control_listener(); // 成功返回监听fd，由调用者关闭；先占端口，再初始化电机。
 bool run_cruise_server(int listener, std::atomic<bool>& running,
     const std::atomic<std::int64_t>& camera_frame, CruiseCommand command, bool drive);

@@ -33,6 +33,26 @@ int main()
     config.gyro_z_sign = 1;
     assert(valid_config(config));
 
+    // 足够大的角速度误差允许内轮反向，不能在0处截断；外轮仍受绝对PWM上限保护。
+    Config signed_config = config;
+    signed_config.max_turn_pwm = 1600;
+    Controller signed_turn(signed_config);
+    auto reverse_input = good_input(start);
+    reverse_input.deviation_px = 100;
+    reverse_input.gyro_z_dps = -1000;
+    const auto reverse_out = signed_turn.step(reverse_input, start);
+    assert(reverse_out.left_pwm == 1600 && reverse_out.right_pwm == -200);
+    assert(signed_turn.configure_pwm(1400, 3000, 40)); // 只用于验证反向边界，不是建议实车参数。
+    reverse_input.gyro_z_dps = 0;
+    auto signed_out = signed_turn.step(reverse_input, start);
+    assert(signed_out.left_pwm == 1600 && signed_out.right_pwm == -1600);
+    reverse_input.deviation_px = -100;
+    reverse_input.vision_ns = reverse_input.imu_ns = start + 5000000;
+    signed_out = signed_turn.step(reverse_input, start + 5000000);
+    assert(signed_out.left_pwm == -1600 && signed_out.right_pwm == 1600);
+    reverse_input.vision_valid = false;
+    assert_zero(signed_turn.step(reverse_input, start + 10000000));
+
     // 直行请求的是目标PWM，不是低速速度环产生的约200PWM；第一拍即为1400。
     Controller straight(config);
     const auto straight_out = straight.step(input, start);
@@ -56,9 +76,17 @@ int main()
     assert(small_turn.left_pwm == 1600 && small_turn.right_pwm == 1400);
     assert(!cap_turn.configure_pwm(1601, 100));
     assert(!cap_turn.configure_pwm(1500, 0));
-    assert(!cap_turn.configure_pwm(1500, 1601));
+    assert(!cap_turn.configure_pwm(1500, 3201));
+    for (double kp : {0.0, 0.09, 50.01, std::numeric_limits<double>::infinity(),
+                      std::numeric_limits<double>::quiet_NaN()})
+        assert(!cap_turn.configure_pwm(1500, 100, kp));
     const auto unchanged = cap_turn.step(good_input(start + 5000000), start + 5000000);
     assert(unchanged.target_pwm == 1500 && unchanged.max_turn_pwm == 100);
+    assert(unchanged.turn_kp == 2.4);
+    assert(cap_turn.configure_pwm(1400, 400, 6.5));
+    right_turn.deviation_px = 10;
+    const auto amplified = cap_turn.step(right_turn, start);
+    assert(amplified.left_pwm == 1530 && amplified.right_pwm == 1270 && amplified.turn_kp == 6.5);
 
     // 1024线的物理一转/秒在512线SDK中显示为2；两侧前进统一为正。
     const double expected = 3.14159265358979323846 * 0.064 / 2.26;
@@ -175,6 +203,17 @@ int main()
     now += 100000000;
     remote.step(good_input(now), now);
     assert(actual_left == 0 && actual_right == 0);
+    RemoteSession signed_remote(config, true, [&](int left, int right) {
+        actual_left = left; actual_right = right;
+    });
+    signed_remote.step(good_input(now), now);
+    assert(signed_remote.arm(now, 1400, 3000, 40) == nullptr && signed_remote.heartbeat() == nullptr);
+    auto signed_input = good_input(now + 5000000);
+    signed_input.deviation_px = 100;
+    signed_remote.step(signed_input, now + 5000000);
+    assert(actual_left == 1600 && actual_right == -1600);
+    signed_remote.stop();
+    assert(actual_left == 0 && actual_right == 0 && signed_remote.heartbeat() != nullptr);
     assert(remote.arm(now) == nullptr);
     remote.step(good_input(now + 5000000), now + 5000000);
     assert(actual_left == 0 && actual_right == 0);
@@ -197,9 +236,12 @@ int main()
         actual_left = left; actual_right = right;
     });
     check_only.step(good_input(now), now);
-    assert(check_only.arm(now) == nullptr && check_only.heartbeat() == nullptr);
-    const auto calculated = check_only.step(good_input(now + 5000000), now + 5000000);
-    assert(calculated.left_pwm > 0 && actual_left == 0 && actual_right == 0);
+    assert(check_only.arm(now, 1400, 3000, 40) == nullptr && check_only.heartbeat() == nullptr);
+    auto check_input = good_input(now + 5000000);
+    check_input.deviation_px = 100;
+    const auto calculated = check_only.step(check_input, now + 5000000);
+    assert(calculated.left_pwm == 1600 && calculated.right_pwm == -1600);
+    assert(actual_left == 0 && actual_right == 0);
     check_only.fail("control_io");
     check_only.step(good_input(now + 10000000), now + 10000000);
     assert(check_only.arm(now + 10000000) != nullptr && check_only.heartbeat() != nullptr);

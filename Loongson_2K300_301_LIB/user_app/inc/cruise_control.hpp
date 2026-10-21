@@ -20,7 +20,7 @@ struct Config
     int gyro_z_sign = 0; // 原始 Z 乘此符号后右转为正；0 表示尚未确认，禁止控制输出。
     int target_pwm = 1400; // 直行基础输出，不是速度目标或起转死区补偿。
     int max_pwm = 1600;
-    int max_turn_pwm = 200; // 每侧转向修正上限；最终左右轮分别限幅，不能挤掉转向额度。
+    int max_turn_pwm = 200; // 每侧修正上限，可超过基础PWM使内轮反转，单轮仍限幅±max_pwm。
     double vision_gain = 2.0; // 每像素偏差对应的期望角速度。
     double max_yaw_dps = 90.0;
     PidGains turn{2.4, 0.0, 0.0}; // PWM/(度/秒)，原0.003×速度环KP800；仍需实车标定。
@@ -47,6 +47,7 @@ struct Output
 {
     Status status = Status::BadVision;
     int target_pwm = 0, max_turn_pwm = 0; // 当前控制器实际采用的值，不是上位机待应用输入。
+    double turn_kp = 0.0;
     double target_yaw_dps = 0.0;
     double measured_yaw_dps = 0.0;
     double turn_pwm = 0.0; // 正值右转：左轮加PWM、右轮减PWM。
@@ -64,7 +65,7 @@ public:
     explicit Controller(const Config& config) : config_(config) {}
     Output step(const Input& input, std::uint64_t now_ns);
     void reset();
-    bool configure_pwm(int target_pwm, int max_turn_pwm); // 仅由停车门控在显式启动时调用。
+    bool configure_pwm(int target_pwm, int max_turn_pwm, double turn_kp = 2.4);
 
 private:
     Config config_;
@@ -79,7 +80,7 @@ class RemoteSession
 public:
     RemoteSession(const Config& config, bool drive, std::function<void(int, int)> write)
         : controller_(config), drive_(drive), write_(std::move(write)) {}
-    const char* arm(std::uint64_t now, int target_pwm = 1400, int max_turn_pwm = 200);
+    const char* arm(std::uint64_t now, int target_pwm = 1400, int max_turn_pwm = 200, double turn_kp = 2.4);
     const char* heartbeat();
     const char* fault(std::uint64_t now);
     void stop();

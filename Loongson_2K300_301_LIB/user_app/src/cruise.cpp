@@ -113,6 +113,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                   << " Z原轴(dps)=" << snapshot.z_dps
                   << " 角速度目标/反馈=" << out.target_yaw_dps << '/' << out.measured_yaw_dps
                   << " 目标PWM=" << out.target_pwm << " 转向上限=" << out.max_turn_pwm
+                  << " 转向KP=" << out.turn_kp
                   << " 转向修正(PWM)=" << out.turn_pwm
                   << " 实测L/R=" << snapshot.left_mps << '/' << snapshot.right_mps
                   << " 编码器库值L/R=" << snapshot.left_sdk << '/' << snapshot.right_sdk
@@ -205,10 +206,10 @@ bool run_with_vision(bool drive, int gyro_z_sign)
         network = std::thread([&] {
             try
             {
-                const auto command = [&](teleop::CruiseAction action, int pwm, int turn) -> const char* {
+                const auto command = [&](teleop::CruiseAction action, int pwm, int turn, int kp100) -> const char* {
                     switch (action)
                     {
-                    case teleop::CruiseAction::Arm: return session.arm(now_ns(), pwm, turn);
+                    case teleop::CruiseAction::Arm: return session.arm(now_ns(), pwm, turn, kp100 / 100.0);
                     case teleop::CruiseAction::Heartbeat: return session.heartbeat();
                     case teleop::CruiseAction::Check: return session.fault(now_ns());
                     case teleop::CruiseAction::Stop: session.stop(); return nullptr;

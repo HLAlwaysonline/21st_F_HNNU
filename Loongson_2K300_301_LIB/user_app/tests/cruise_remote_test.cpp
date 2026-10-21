@@ -26,7 +26,7 @@ public:
         assert(fd >= 0 && connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
         timeval timeout{2, 0};
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        assert(line() == "VH2 READY 1600 300 CRUISE_PWM");
+        assert(line() == "VH2 READY 1600 300 CRUISE_TUNE");
     }
     ~Client() { close(fd); }
     void send_text(const std::string& text)
@@ -39,12 +39,14 @@ public:
         while (recv(fd, &c, 1, 0) == 1) { if (c == '\n') return text; text += c; }
         return text;
     }
-    void start(int pwm = 1400, int turn = 200)
+    void start(int pwm = 1400, int turn = 200, int kp100 = 240)
     {
-        send_text("ARM_CRUISE " + std::to_string(pwm) + " " + std::to_string(turn) + "\nCRUISE 1\n");
+        send_text("ARM_CRUISE " + std::to_string(pwm) + " " + std::to_string(turn) + " " +
+                  std::to_string(kp100) + "\nCRUISE 1\n");
         const auto armed = line();
         const auto ack = line();
-        const auto expected = "CRUISE_ARMED " + std::to_string(pwm) + " " + std::to_string(turn);
+        const auto expected = "CRUISE_ARMED " + std::to_string(pwm) + " " + std::to_string(turn) +
+                              " " + std::to_string(kp100);
         if (armed != expected || ack != "ACK 1")
             std::cerr << "start replies: " << armed << " / " << ack << '\n';
         assert(armed == expected && ack == "ACK 1");
@@ -69,13 +71,13 @@ int main(int argc, char** argv)
             std::cout << "OUTPUT " << l << ' ' << r << std::endl;
         left.store(l); right.store(r);
     });
-    const auto command = [&](teleop::CruiseAction action, int pwm, int turn) -> const char* {
+    const auto command = [&](teleop::CruiseAction action, int pwm, int turn, int kp100) -> const char* {
         switch (action)
         {
         case teleop::CruiseAction::Arm:
         {
-            const char* reason = session.arm(clock_ns(), pwm, turn);
-            if (serve && !reason) std::cout << "APPLIED " << pwm << ' ' << turn << std::endl;
+            const char* reason = session.arm(clock_ns(), pwm, turn, kp100 / 100.0);
+            if (serve && !reason) std::cout << "APPLIED " << pwm << ' ' << turn << ' ' << kp100 << std::endl;
             return reason;
         }
         case teleop::CruiseAction::Heartbeat: return session.heartbeat();
@@ -129,8 +131,8 @@ int main(int argc, char** argv)
             client.send_text("CRUISE 2\n");
             assert(client.line().compare(0, 8, "STOPPED ") == 0);
             wait(false); // 输入恢复和迟到心跳不重启。
-            client.send_text("ARM_CRUISE 1400 200\nCRUISE 3\n");
-            assert(client.line() == "CRUISE_ARMED 1400 200" && client.line() == "ACK 3");
+            client.send_text("ARM_CRUISE 1400 200 240\nCRUISE 3\n");
+            assert(client.line() == "CRUISE_ARMED 1400 200 240" && client.line() == "ACK 3");
             wait(true);
             client.send_text("DISARM\n");
             assert(client.line() == "DISARMED"); wait(false);
@@ -144,15 +146,16 @@ int main(int argc, char** argv)
         { Client client(port); client.send_text("ARM\n"); assert(client.line() == "ERROR mode"); }
         wait(false);
         {
-            Client client(port); client.start(1500, 400); wait(true);
+            Client client(port); client.start(1500, 400, 650); wait(true);
             assert(left.load() == 1500 && right.load() == 1500);
-            client.send_text("ARM_CRUISE 1300 300\n");
+            client.send_text("ARM_CRUISE 1300 300 650\n");
             assert(client.line() == "ERROR must_disarm"); wait(false);
         }
-        for (const auto& bad : {"ARM_CRUISE", "ARM_CRUISE 0 200", "ARM_CRUISE 1601 200",
-                "ARM_CRUISE 1400 -1", "ARM_CRUISE 1400 0", "ARM_CRUISE 1400 1601",
-                "ARM_CRUISE 1500 1.5", "ARM_CRUISE +1500 200", "ARM_CRUISE 1500 200 junk",
-                "ARM_CRUISE 9999999999999999999999 200"})
+        for (const auto& bad : {"ARM_CRUISE", "ARM_CRUISE 1500 200", "ARM_CRUISE 0 200 240", "ARM_CRUISE 1601 200 240",
+                "ARM_CRUISE 1400 -1 240", "ARM_CRUISE 1400 0 240", "ARM_CRUISE 1400 3201 240",
+                "ARM_CRUISE 1500 1.5 240", "ARM_CRUISE +1500 200 240", "ARM_CRUISE 1500 200 240 junk",
+                "ARM_CRUISE 9999999999999999999999 200 240", "ARM_CRUISE 1500 200 9",
+                "ARM_CRUISE 1500 200 5001", "ARM_CRUISE 1500 200 NaN", "ARM_CRUISE 1500 200 2.4"})
         {
             Client client(port); client.send_text(std::string(bad) + "\n");
             assert(client.line() == "ERROR pwm_parameters"); wait(false);

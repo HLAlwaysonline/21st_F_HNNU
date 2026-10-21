@@ -40,8 +40,9 @@ class MotorOutput
             if (right != 0) right_dir_.gpio_level_set(right > 0 ? GPIO_HIGH : GPIO_LOW);
             left_pwm_.atim_pwm_set_duty(static_cast<unsigned>(std::abs(left)));
             right_pwm_.atim_pwm_set_duty(static_cast<unsigned>(std::abs(right)));
-            previous_left_ = left;
-            previous_right_ = right;
+            // 经过0也保留上次非零方向，避免下一拍反向时漏掉断PWM等待。
+            if (left != 0) previous_left_ = left;
+            if (right != 0) previous_right_ = right;
         }
 
     private:

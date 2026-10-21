@@ -33,10 +33,10 @@ bool valid_config(const Config& c)
         return c.gyro_z_sign >= -1 && c.gyro_z_sign <= 1 &&
             c.target_pwm > 0 && c.target_pwm <= c.max_pwm &&
             c.max_pwm > 0 && c.max_pwm <= 7000 &&
-            c.max_turn_pwm > 0 && c.max_turn_pwm <= c.max_pwm &&
+            c.max_turn_pwm > 0 && c.max_turn_pwm <= 2 * c.max_pwm &&
             std::isfinite(c.vision_gain) && c.vision_gain > 0 && c.vision_gain <= 100 &&
             std::isfinite(c.max_yaw_dps) && c.max_yaw_dps > 0 && c.max_yaw_dps <= 1000 &&
-            valid_gains(c.turn);
+            valid_gains(c.turn) && c.turn.kp >= 0.10 && c.turn.kp <= 50.0;
     }
 // 将状态枚举转换为中文字符串。
 const char* status_name(Status status)
@@ -68,11 +68,12 @@ void Controller::reset()
         turn_error_ = turn_integral_ = 0;
         turn_initialized_ = false;
     }
-bool Controller::configure_pwm(int target_pwm, int max_turn_pwm)
+bool Controller::configure_pwm(int target_pwm, int max_turn_pwm, double turn_kp)
 {
     Config updated = config_;
     updated.target_pwm = target_pwm;
     updated.max_turn_pwm = max_turn_pwm;
+    updated.turn.kp = turn_kp;
     if (!valid_config(updated)) return false;
     config_ = updated;
     reset();
@@ -84,6 +85,7 @@ Output Controller::step(const Input& in, std::uint64_t now)
     Output out;
     out.target_pwm = config_.target_pwm;
     out.max_turn_pwm = config_.max_turn_pwm;
+    out.turn_kp = config_.turn.kp;
     Status status = Status::Ready;
     if (!valid_config(config_)) status = Status::BadConfig;
     else if (!in.vision_valid || !fresh(in.vision_ns, now, 100000000) ||
@@ -112,8 +114,8 @@ Output Controller::step(const Input& in, std::uint64_t now)
     out.measured_yaw_dps = in.gyro_z_dps * config_.gyro_z_sign;
     const double error = out.target_yaw_dps - out.measured_yaw_dps;
     const double derivative = turn_initialized_ ? (error - turn_error_) / dt : 0;
-    // 基础输出靠近上限时仍可降低内轮转向；不能把转向额度压成0。
-    const double turn_limit = std::min(config_.target_pwm, config_.max_turn_pwm);
+    // 用户允许内轮反转；修正可越过基础PWM，但实际每轮仍限制在±max_pwm。
+    const double turn_limit = config_.max_turn_pwm;
     const double integral = turn_integral_ + config_.turn.ki * error * dt;
     const double pd = config_.turn.kp * error + config_.turn.kd * derivative;
     const double candidate = pd + integral;
@@ -125,8 +127,8 @@ Output Controller::step(const Input& in, std::uint64_t now)
     turn_error_ = error;
     turn_initialized_ = true;
     const int turn_pwm = static_cast<int>(std::lround(out.turn_pwm));
-    out.left_pwm = static_cast<int>(limit(config_.target_pwm + turn_pwm, 0, config_.max_pwm));
-    out.right_pwm = static_cast<int>(limit(config_.target_pwm - turn_pwm, 0, config_.max_pwm));
+    out.left_pwm = static_cast<int>(limit(config_.target_pwm + turn_pwm, -config_.max_pwm, config_.max_pwm));
+    out.right_pwm = static_cast<int>(limit(config_.target_pwm - turn_pwm, -config_.max_pwm, config_.max_pwm));
     return out;
 }
 namespace
@@ -146,7 +148,7 @@ const char* fault_code(Status status)
     return "control";
 }
 }
-const char* RemoteSession::arm(std::uint64_t now, int target_pwm, int max_turn_pwm)
+const char* RemoteSession::arm(std::uint64_t now, int target_pwm, int max_turn_pwm, double turn_kp)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     // 包括非法参数/重复启动在内的所有启用请求，都先保证旧输出已停止。
@@ -158,7 +160,7 @@ const char* RemoteSession::arm(std::uint64_t now, int target_pwm, int max_turn_p
     if (const char* reason = fault_code(latest_.status)) return reason;
     if (!fresh(input_.vision_ns, now, 100000000)) return "vision";
     if (!fresh(input_.imu_ns, now, 20000000)) return "imu";
-    if (!controller_.configure_pwm(target_pwm, max_turn_pwm)) return "config";
+    if (!controller_.configure_pwm(target_pwm, max_turn_pwm, turn_kp)) return "config";
     armed_ = true; permitted_ = false; fault_ = nullptr;
     return nullptr;
 }
