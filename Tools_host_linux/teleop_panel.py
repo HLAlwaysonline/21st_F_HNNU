@@ -183,13 +183,13 @@ class TeleopPanel(QGroupBox):
         self.arm_button.setText("停用 WASD" if self._armed or self._arming else "启用 WASD")
         for button in self.direction_buttons.values():
             button.setEnabled(manual and self._armed and not self._active_cruise)
-        self.gear_combo.setEnabled(False)  # 本轮只接已有0.20m/s低速，不开放未标定档位。
+        self.gear_combo.setEnabled(False)  # 当前目标PWM固定，不开放未标定档位。
         self.cruise_start_button.setEnabled(
             not manual and bool(self._service) and self._ready and not self._disarming)
         self.cruise_start_button.setText("停止巡航" if self._active_cruise and (self._armed or self._arming)
                                          else "启动巡航")
-        self.cruise_note.setText("只联调：实际PWM=0；目标速度0.20m/s" if self._service == "CRUISE_CHECK"
-            else "动力巡航：0.20m/s，PWM上限1600；首次必须架空车轮" if self._service == "CRUISE"
+        self.cruise_note.setText("只联调：实际PWM=0；目标PWM1400" if self._service == "CRUISE_CHECK"
+            else "动力巡航：目标PWM1400，上限1600；首次必须架空车轮" if self._service == "CRUISE"
             else "当前服务仅支持手动遥控；板端须以巡航模式启动。")
 
     def _clear_inputs(self) -> None:
@@ -335,7 +335,7 @@ class TeleopPanel(QGroupBox):
                 self._drop_connection("遥控待确认指令过多，已断开停车")
                 return
             self.status_label.setText(("巡航只联调 · 实际PWM=0" if self._service == "CRUISE_CHECK"
-                else "巡航已启用 · 0.20m/s · 点击停止或空格急停") if self._active_cruise
+                else "巡航已启用 · 目标PWM1400 · 点击停止或空格急停") if self._active_cruise
                 else f"遥控已启用 · 左轮 {left} / 右轮 {right} · 松键停车")
 
     def _mouse_direction(self, key: str, pressed: bool) -> None:

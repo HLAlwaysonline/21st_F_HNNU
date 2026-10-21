@@ -31,13 +31,11 @@ bool valid_gains(const PidGains& gains)
 bool valid_config(const Config& c)
     {
         return c.gyro_z_sign >= -1 && c.gyro_z_sign <= 1 &&
-            std::isfinite(c.base_speed_mps) && c.base_speed_mps > 0 &&
-            std::isfinite(c.max_speed_mps) && c.max_speed_mps >= c.base_speed_mps && c.max_speed_mps <= 7 &&
-            std::isfinite(c.acceleration_mps2) && c.acceleration_mps2 > 0 && c.acceleration_mps2 <= 5 &&
+            c.target_pwm > 0 && c.target_pwm <= c.max_pwm &&
             c.max_pwm > 0 && c.max_pwm <= 7000 &&
             std::isfinite(c.vision_gain) && c.vision_gain > 0 && c.vision_gain <= 100 &&
             std::isfinite(c.max_yaw_dps) && c.max_yaw_dps > 0 && c.max_yaw_dps <= 1000 &&
-            valid_gains(c.turn) && valid_gains(c.left) && valid_gains(c.right);
+            valid_gains(c.turn);
     }
 // 将状态枚举转换为中文字符串。
 const char* status_name(Status status)
@@ -62,34 +60,12 @@ double wheel_speed_mps(double sdk_rate, int sdk_lines, int forward_sign)
         constexpr double kPi = 3.14159265358979323846;
         return sdk_rate * (sdk_lines / 1024.0) * (kPi * 0.064 / 2.26) * forward_sign;
     }
-// 控制器构造函数，初始化配置和状态。
+// 停车后不保留转向积分和历史周期。
 void Controller::reset()
     {
-        left_ = SpeedState{};
-        right_ = SpeedState{};
         previous_ns_ = 0;
-        base_mps_ = turn_error_ = turn_integral_ = 0;
+        turn_error_ = turn_integral_ = 0;
         turn_initialized_ = false;
-    }
-// 控制器构造函数，初始化配置和状态。
-double Controller::speed_step(SpeedState& state, const PidGains& gains,
-                              double target, double measured, double dt)
-    {
-        // 首版只向前驱动：零目标直接清零，不用反转电机进行主动制动。
-        if (target <= 0)
-        {
-            state = SpeedState{};
-            return 0;
-        }
-        const double error = target - measured;
-        const double derivative = state.initialized ? (error - state.error) / dt : 0;
-        // 增量式 PID：上次实际限幅输出 + 本次 P/I/D 增量，防止饱和后继续累加隐藏输出。
-        state.pwm = limit(state.pwm + gains.kp * (error - state.error) +
-            gains.ki * error * dt + gains.kd * (derivative - state.derivative), 0, config_.max_pwm);
-        state.error = error;
-        state.derivative = derivative;
-        state.initialized = true;
-        return state.pwm;
     }
 // 控制器步进函数，根据输入计算输出。
 Output Controller::step(const Input& in, std::uint64_t now)
@@ -118,13 +94,13 @@ Output Controller::step(const Input& in, std::uint64_t now)
 
     const double dt = previous_ns_ ? (now - previous_ns_) * 1e-9 : 0.005;
     previous_ns_ = now;
-    base_mps_ = std::min(config_.base_speed_mps, base_mps_ + config_.acceleration_mps2 * dt);
     out.target_yaw_dps = limit(in.deviation_px * config_.vision_gain,
                               -config_.max_yaw_dps, config_.max_yaw_dps);
     out.measured_yaw_dps = in.gyro_z_dps * config_.gyro_z_sign;
     const double error = out.target_yaw_dps - out.measured_yaw_dps;
     const double derivative = turn_initialized_ ? (error - turn_error_) / dt : 0;
-    const double turn_limit = std::min(base_mps_, config_.max_speed_mps - base_mps_);
+    // 对称限幅保留基础PWM均值；只前进，不为转向反转电机或突破单轮上限。
+    const double turn_limit = std::min(config_.target_pwm, config_.max_pwm - config_.target_pwm);
     const double integral = turn_integral_ + config_.turn.ki * error * dt;
     const double pd = config_.turn.kp * error + config_.turn.kd * derivative;
     const double candidate = pd + integral;
@@ -132,15 +108,12 @@ Output Controller::step(const Input& in, std::uint64_t now)
     if ((candidate >= -turn_limit && candidate <= turn_limit) ||
         (candidate > turn_limit && error < 0) || (candidate < -turn_limit && error > 0))
         turn_integral_ = integral;
-    out.turn_mps = limit(pd + turn_integral_, -turn_limit, turn_limit);
+    out.turn_pwm = limit(pd + turn_integral_, -turn_limit, turn_limit);
     turn_error_ = error;
     turn_initialized_ = true;
-    out.left_target_mps = base_mps_ + out.turn_mps;
-    out.right_target_mps = base_mps_ - out.turn_mps;
-    out.left_pwm = static_cast<int>(std::lround(speed_step(left_, config_.left,
-        out.left_target_mps, in.left_mps, dt)));
-    out.right_pwm = static_cast<int>(std::lround(speed_step(right_, config_.right,
-        out.right_target_mps, in.right_mps, dt)));
+    const int turn_pwm = static_cast<int>(std::lround(out.turn_pwm));
+    out.left_pwm = config_.target_pwm + turn_pwm;
+    out.right_pwm = config_.target_pwm - turn_pwm;
     return out;
 }
 namespace

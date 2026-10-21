@@ -17,7 +17,7 @@ Input good_input(std::uint64_t now)
 void assert_zero(const Output& out)
 {
     assert(out.left_pwm == 0 && out.right_pwm == 0);
-    assert(out.left_target_mps == 0 && out.right_target_mps == 0);
+    assert(out.turn_pwm == 0);
 }
 }
 
@@ -33,6 +33,11 @@ int main()
     config.gyro_z_sign = 1;
     assert(valid_config(config));
 
+    // 直行请求的是目标PWM，不是低速速度环产生的约200PWM；第一拍即为1400。
+    Controller straight(config);
+    const auto straight_out = straight.step(input, start);
+    assert(straight_out.left_pwm == 1400 && straight_out.right_pwm == 1400);
+
     // 1024线的物理一转/秒在512线SDK中显示为2；两侧前进统一为正。
     const double expected = 3.14159265358979323846 * 0.064 / 2.26;
     assert(std::abs(wheel_speed_mps(2, 512, 1) - expected) < 1e-12);
@@ -44,16 +49,16 @@ int main()
     input.deviation_px = 10;
     auto out = controller.step(input, start);
     assert(out.status == Status::Ready && out.target_yaw_dps == 20);
-    assert(out.left_target_mps > out.right_target_mps);
+    assert(out.left_pwm == 1448 && out.right_pwm == 1352);
     input = good_input(start + 5000000);
     input.gyro_z_dps = 30;
     out = controller.step(input, start + 5000000);
-    assert(out.turn_mps < 0 && out.left_target_mps < out.right_target_mps);
+    assert(out.turn_pwm < 0 && out.left_pwm < out.right_pwm);
     config.gyro_z_sign = -1;
     Controller reversed(config);
     input.gyro_z_dps = -30;
     out = reversed.step(input, start + 5000000);
-    assert(out.measured_yaw_dps == 30 && out.turn_mps < 0);
+    assert(out.measured_yaw_dps == 30 && out.turn_pwm < 0);
     config.gyro_z_sign = 1;
 
     // 旧视觉、旧IMU、未来时间、非数速度和异常周期必须清零，不复用上一拍输出。
@@ -76,41 +81,63 @@ int main()
         assert_zero(failed);
         // 无动力联调允许重新观察；运行层负责动力模式故障锁停。
         const auto reset = c.step(good_input(now + 5000000), now + 5000000);
-        assert(reset.status == Status::Ready && reset.left_target_mps <= 0.001501);
+        assert(reset.status == Status::Ready && reset.left_pwm == 1400 && reset.right_pwm == 1400);
     }
 
-    // 输出饱和后测得超速，PWM应及时下降，不能保留隐藏的积分积累。
-    Config limited = config;
-    limited.max_pwm = 50;
-    Controller saturation(limited);
-    for (int n = 0; n < 2000; ++n)
+    // 目标PWM不是速度闭环：有限编码器读数不改基础输出；仍检查非数/异常速度。
+    Controller fixed_pwm(config);
+    for (int n = 0; n < 200; ++n)
     {
         const auto now = start + n * 5000000ULL;
-        out = saturation.step(good_input(now), now);
-        assert(out.left_pwm <= 50 && out.left_pwm >= 0);
+        auto moving = good_input(now);
+        moving.left_mps = moving.right_mps = n * 0.005;
+        out = fixed_pwm.step(moving, now);
+        assert(out.left_pwm == 1400 && out.right_pwm == 1400);
     }
-    input = good_input(start + 10000000000ULL);
-    input.left_mps = input.right_mps = 0.5;
-    out = saturation.step(input, input.vision_ns);
-    assert(out.left_pwm == 0 && out.right_pwm == 0);
-
-    // 简化一阶电机模型只验证闭环计算，不作为实车PID标定。
-    Controller simulation(config);
-    double speed = 0;
+    // 极端偏差、陀螺仪反馈与小数舍入后也不能越界；饱和不累积隐藏转向积分。
+    Config limited = config;
+    limited.turn.ki = 10;
+    Controller saturation(limited);
     std::uint64_t now = start;
-    for (int n = 0; n < 3000; ++n)
+    for (int n = 0; n < 2000; ++n)
     {
-        const double dt = (n % 2 == 0) ? 0.004 : 0.006;
-        now += static_cast<std::uint64_t>(dt * 1e9);
+        now += 5000000;
         input = good_input(now);
-        input.left_mps = input.right_mps = speed;
-        out = simulation.step(input, now);
-        assert(out.status == Status::Ready);
-        assert(out.left_pwm == out.right_pwm && out.left_pwm >= 0 && out.left_pwm <= config.max_pwm);
-        speed += (out.left_pwm / 1000.0 - speed) * (1 - std::exp(-dt / 0.08));
-        assert(speed >= 0 && speed < 0.5);
+        input.deviation_px = 320;
+        out = saturation.step(input, now);
+        assert(out.left_pwm == 1600 && out.right_pwm == 1200);
     }
-    assert(std::abs(speed - config.base_speed_mps) < 0.01);
+    now += 5000000;
+    out = saturation.step(good_input(now), now);
+    assert(out.left_pwm == 1400 && out.right_pwm == 1400);
+    input = good_input(now + 5000000);
+    input.deviation_px = -320;
+    out = saturation.step(input, input.vision_ns);
+    assert(out.left_pwm == 1200 && out.right_pwm == 1600);
+    Controller bounds(config);
+    for (int n = -320; n <= 320; ++n)
+    {
+        now += 5000000;
+        input = good_input(now);
+        input.deviation_px = n + 0.25;
+        if (input.deviation_px > 320) input.deviation_px = 320;
+        input.gyro_z_dps = n * 0.17;
+        out = bounds.step(input, now);
+        assert(out.status == Status::Ready);
+        assert(out.left_pwm >= 0 && out.left_pwm <= config.max_pwm);
+        assert(out.right_pwm >= 0 && out.right_pwm <= config.max_pwm);
+        assert(out.left_pwm + out.right_pwm == 2 * config.target_pwm);
+    }
+
+    for (int target : {0, -1, 1601})
+    {
+        Config invalid_target = config;
+        invalid_target.target_pwm = target;
+        Controller c(invalid_target);
+        const auto rejected = c.step(good_input(now), now);
+        assert(rejected.status == Status::BadConfig);
+        assert_zero(rejected);
+    }
 
     Config bad = config;
     bad.turn.kp = std::numeric_limits<double>::infinity();
@@ -131,7 +158,7 @@ int main()
     assert(actual_left == 0 && actual_right == 0);
     assert(remote.heartbeat() == nullptr);
     remote.step(good_input(now + 10000000), now + 10000000);
-    assert(actual_left > 0 && actual_right > 0);
+    assert(actual_left == 1400 && actual_right == 1400);
     remote.stop();
     assert(actual_left == 0 && actual_right == 0);
     assert(remote.heartbeat() != nullptr); // 停车后迟到的心跳不可重新启用。

@@ -42,7 +42,11 @@ public:
     void start()
     {
         send_text("ARM_CRUISE\nCRUISE 1\n");
-        assert(line() == "CRUISE_ARMED" && line() == "ACK 1");
+        const auto armed = line();
+        const auto ack = line();
+        if (armed != "CRUISE_ARMED" || ack != "ACK 1")
+            std::cerr << "start replies: " << armed << " / " << ack << '\n';
+        assert(armed == "CRUISE_ARMED" && ack == "ACK 1");
     }
 private:
     int fd;
@@ -110,6 +114,7 @@ int main(int argc, char** argv)
         {
             Client client(port);
             client.start(); wait(true);
+            assert(left.load() == 1400 && right.load() == 1400);
             fault_case.store(mode);
             assert(client.line().compare(0, 8, "STOPPED ") == 0);
             wait(false);

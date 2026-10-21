@@ -18,15 +18,11 @@ struct PidGains
 struct Config
 {
     int gyro_z_sign = 0; // 原始 Z 乘此符号后右转为正；0 表示尚未确认，禁止控制输出。
-    double base_speed_mps = 0.20;
-    double max_speed_mps = 0.40;
-    double acceleration_mps2 = 0.30;
+    int target_pwm = 1400; // 直行基础输出，不是速度目标或起转死区补偿。
     int max_pwm = 1600;
     double vision_gain = 2.0; // 每像素偏差对应的期望角速度。
     double max_yaw_dps = 90.0;
-    PidGains turn{0.003, 0.0, 0.0}; // 输出为每侧的速度修正量，首轮先调比例。
-    PidGains left{800.0, 400.0, 0.0};
-    PidGains right{800.0, 400.0, 0.0};
+    PidGains turn{2.4, 0.0, 0.0}; // PWM/(度/秒)，原0.003×速度环KP800；仍需实车标定。
 };
 
 // 控制层不依赖相机或具体 IMU 芯片；运行层把最新结果复制到此处。
@@ -51,9 +47,7 @@ struct Output
     Status status = Status::BadVision;
     double target_yaw_dps = 0.0;
     double measured_yaw_dps = 0.0;
-    double turn_mps = 0.0; // 正值右转：左轮加速、右轮减速。
-    double left_target_mps = 0.0;
-    double right_target_mps = 0.0;
+    double turn_pwm = 0.0; // 正值右转：左轮加PWM、右轮减PWM。
     int left_pwm = 0;
     int right_pwm = 0;
 };
@@ -70,17 +64,8 @@ public:
     void reset();
 
 private:
-    struct SpeedState
-    {
-        double error = 0.0, derivative = 0.0, pwm = 0.0;
-        bool initialized = false;
-    };
-    double speed_step(SpeedState& state, const PidGains& gains,
-                      double target, double measured, double dt);
     Config config_;
-    SpeedState left_, right_;
     std::uint64_t previous_ns_ = 0;
-    double base_mps_ = 0.0;
     double turn_error_ = 0.0, turn_integral_ = 0.0;
     bool turn_initialized_ = false;
 };
