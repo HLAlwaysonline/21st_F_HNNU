@@ -253,7 +253,7 @@ int main(int argc, char** argv)
     teleop::ControlServer cruise_server(cruise_listener, serving, camera, [](int, int) {},
         [&](const teleop::ControlRequest& request) -> const char* {
             if (request.action == teleop::CruiseAction::Arm)
-                assert(request.pwm == 1500 && request.turn == 400 && request.kp100 == 650 && request.kd1000 == 50 &&
+                assert(request.speed_mmps == 1500 && request.turn_mmps == 400 && request.kp100 == 650 && request.kd1000 == 50 &&
                        request.left_limit == 1700 && request.right_limit == 1800);
             if (request.action == teleop::CruiseAction::Stop) cruise_output.store(false);
             if (request.action == teleop::CruiseAction::Heartbeat) cruise_output.store(true);
@@ -262,10 +262,10 @@ int main(int argc, char** argv)
     std::thread cruise_worker([&] { cruise_server.run(); });
     {
         Client client(cruise_port);
-        assert(client.line() == "VH2 READY 2500 300 CONTROL_PD_CHECK");
+        assert(client.line() == "VH2 READY 4000 300 CONTROL_SPEED_PD_CHECK");
         assert(!cruise_output.load());
-        client.send_text("ARM_CRUISE 1500 400 650 1700 1800 50\n");
-        assert(client.line() == "CRUISE_ARMED 1500 400 650 1700 1800 50" && !cruise_output.load());
+        client.send_text("ARM_SPEED 1500 400 650 1700 1800 50 2000 4000 0\n");
+        assert(client.line() == "SPEED_ARMED 1500 400 650 1700 1800 50 2000 4000 0" && !cruise_output.load());
         client.send_text("CRUISE 1\n");
         assert(client.line() == "ACK 1" && cruise_output.load());
         client.send_text("DISARM\n");

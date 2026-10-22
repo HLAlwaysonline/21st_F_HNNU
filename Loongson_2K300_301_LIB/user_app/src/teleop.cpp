@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -222,7 +223,7 @@ class ControlServer
             client_ = fd;
             incoming_.clear();
             outgoing_ = "VH2 READY " + std::to_string(kMaxPwm) + " 300" +
-                (cruise_ ? (drive_ ? " CONTROL_PD\n" : " CONTROL_PD_CHECK\n") : "\n");
+                (cruise_ ? (drive_ ? " CONTROL_SPEED_PD\n" : " CONTROL_SPEED_PD_CHECK\n") : "\n");
             last_sequence_ = 0;
             neutral();
         }
@@ -263,10 +264,16 @@ class ControlServer
                 if (!(query >> verb >> sequence) || verb != "GET_MOTOR" || (query >> extra) ||
                     !parse_sequence(sequence, seq)) { fail("motor_query"); return; }
                 const auto state = read_motor_();
+                if (!std::isfinite(state.left_mps) || !std::isfinite(state.right_mps))
+                { fail("motor_feedback"); return; }
                 outgoing_ += "MOTOR " + std::to_string(seq) + " " + std::to_string(state.left_pwm) + " " + std::to_string(state.right_pwm) +
                     " " + std::to_string(state.left_limit) + " " + std::to_string(state.right_limit) +
                     " " + std::to_string(static_cast<int>(state.mode)) + " " + std::to_string(state.powered ? 1 : 0) +
-                    " " + std::to_string(state.age_ms) + "\n";
+                    " " + std::to_string(state.age_ms) +
+                    " " + std::to_string(std::lround(state.left_target_mps * 1000)) +
+                    " " + std::to_string(std::lround(state.right_target_mps * 1000)) +
+                    " " + std::to_string(std::lround(state.left_mps * 1000)) +
+                    " " + std::to_string(std::lround(state.right_mps * 1000)) + "\n";
                 return;
             }
             if (line == "DISARM")
@@ -276,7 +283,7 @@ class ControlServer
                 outgoing_ += "DISARMED\n";
                 return;
             }
-            if (line.compare(0, 10, "ARM_CRUISE") == 0 || line.compare(0, 10, "ARM_MANUAL") == 0)
+            if (line.compare(0, 9, "ARM_SPEED") == 0 || line.compare(0, 10, "ARM_MANUAL") == 0)
             {
                 const bool was_armed = armed_;
                 neutral();
@@ -285,22 +292,31 @@ class ControlServer
                 std::istringstream request(line);
                 const bool manual = line.compare(0, 10, "ARM_MANUAL") == 0;
                 std::string verb, pwm_token, turn_token, kp_token, kd_token, left_token, right_token, extra;
-                std::uint64_t pwm = 0, turn = 0, kd1000 = 0, left_limit = 0, right_limit = 0;
+                std::uint64_t speed_mmps = 0, turn_mmps = 0, kd1000 = 0, left_limit = 0, right_limit = 0;
+                std::string gain_tokens[3];
+                std::uint64_t gains[3]{};
                 int kp100 = 0;
                 request >> verb;
                 const bool parameters = manual ? bool(request >> left_token >> right_token) :
-                    bool(request >> pwm_token >> turn_token >> kp_token >> left_token >> right_token >> kd_token);
-                if (!parameters || verb != (manual ? "ARM_MANUAL" : "ARM_CRUISE") || (request >> extra) ||
+                    bool(request >> pwm_token >> turn_token >> kp_token >> left_token >> right_token >> kd_token
+                         >> gain_tokens[0] >> gain_tokens[1] >> gain_tokens[2]);
+                bool gains_ok = true;
+                if (!manual)
+                    for (int i = 0; i < 3; ++i)
+                        if ((gain_tokens[i] != "0" && !parse_sequence(gain_tokens[i], gains[i])) ||
+                            gains[i] > (i == 2 ? 10000U : 100000U)) gains_ok = false;
+                if (!parameters || verb != (manual ? "ARM_MANUAL" : "ARM_SPEED") || (request >> extra) ||
                     !parse_sequence(left_token, left_limit) || left_limit > kMaxPwm ||
                     !parse_sequence(right_token, right_limit) || right_limit > kMaxPwm ||
-                    (!manual && (!parse_sequence(pwm_token, pwm) || pwm > kMaxPwm ||
-                    !parse_sequence(turn_token, turn) || turn > 5000 ||
+                    (!manual && (!parse_sequence(pwm_token, speed_mmps) || speed_mmps > 7000 ||
+                    !parse_sequence(turn_token, turn_mmps) || turn_mmps > 7000 ||
                     !parse_kp(kp_token, kp100) ||
-                    (kd_token != "0" && !parse_sequence(kd_token, kd1000)) || kd1000 > 50000)))
+                    (kd_token != "0" && !parse_sequence(kd_token, kd1000)) || kd1000 > 50000 || !gains_ok || (!gains[0] && !gains[1]))))
                 { fail("pwm_parameters"); return; }
                 if (!camera_ready()) { fail("camera_unavailable"); return; }
                 ControlRequest setting(manual ? CruiseAction::ArmManual : CruiseAction::Arm);
-                setting.pwm = static_cast<int>(pwm); setting.turn = static_cast<int>(turn);
+                setting.speed_mmps = static_cast<int>(speed_mmps); setting.turn_mmps = static_cast<int>(turn_mmps);
+                setting.speed_gains = {static_cast<double>(gains[0]), static_cast<double>(gains[1]), static_cast<double>(gains[2])};
                 setting.kp100 = kp100;
                 setting.kd1000 = static_cast<int>(kd1000);
                 setting.left_limit = static_cast<int>(left_limit); setting.right_limit = static_cast<int>(right_limit);
@@ -314,10 +330,11 @@ class ControlServer
                 armed_ = true;
                 cruise_active_ = !manual;
                 last_command_ms_ = now_ms();
-                outgoing_ += (manual ? "MANUAL_ARMED " : "CRUISE_ARMED " + std::to_string(pwm) +
-                    " " + std::to_string(turn) + " " + std::to_string(kp100) + " ") +
+                outgoing_ += (manual ? "MANUAL_ARMED " : "SPEED_ARMED " + std::to_string(speed_mmps) +
+                    " " + std::to_string(turn_mmps) + " " + std::to_string(kp100) + " ") +
                     std::to_string(left_limit) + " " + std::to_string(right_limit) +
-                    (manual ? "" : " " + std::to_string(kd1000)) + "\n";
+                    (manual ? "" : " " + std::to_string(kd1000) + " " + std::to_string(gains[0]) +
+                     " " + std::to_string(gains[1]) + " " + std::to_string(gains[2])) + "\n";
                 return;
             }
             if (line.compare(0, 3, "ARM") == 0)

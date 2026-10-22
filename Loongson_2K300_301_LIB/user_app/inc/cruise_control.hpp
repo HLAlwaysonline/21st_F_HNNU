@@ -18,13 +18,14 @@ struct PidGains
 struct Config
 {
     int gyro_z_sign = 0; // 原始 Z 乘此符号后右转为正；0 表示尚未确认，禁止控制输出。
-    int target_pwm = 1400; // 直行基础输出，不是速度目标或起转死区补偿。
+    double target_mps = 0.30; // 直行目标车速，不通过PWM猜测速度。
     int max_pwm = 4000;
     int left_limit = 4000, right_limit = 4000;
-    int max_turn_pwm = 2000; // 每侧修正上限，可超过基础PWM使内轮反转，单轮仍限幅±max_pwm。
+    double max_turn_mps = 0.30; // 每侧速度修正上限；允许内轮反转。
     double vision_gain = 2.0; // 每像素偏差对应的期望角速度。
     double max_yaw_dps = 90.0;
-    PidGains turn{50.0, 0.0, 0.0}; // KP默认50、可调−150～150；负值反转P项，未实车标定。
+    PidGains turn{3.0, 0.0, 0.0}; // 外环先算毫米/秒修正，再换算为米/秒；不能照搬旧PWM增益。
+    PidGains speed{2000.0, 4000.0, 0.0}; // 左右共用待调增益，分别保存误差和PWM状态。
 };
 
 // 控制层不依赖相机或具体 IMU 芯片；运行层把最新结果复制到此处。
@@ -48,12 +49,13 @@ struct Output
 {
     Status status = Status::BadVision;
     std::uint64_t vision_loss_deadline_ns = 0; // 仅识别丢线缓降期间有效，不放宽图像时效。
-    int target_pwm = 0, max_turn_pwm = 0; // 当前控制器实际采用的值，不是上位机待应用输入。
+    double target_mps = 0.0, max_turn_mps = 0.0; // 当前实际采用的速度配置。
     double turn_kp = 0.0;
     double turn_kd = 0.0;
     double target_yaw_dps = 0.0;
     double measured_yaw_dps = 0.0;
-    double turn_pwm = 0.0; // 正值右转：左轮加PWM、右轮减PWM。
+    double turn_mps = 0.0; // 正值右转：左轮目标速度增加，右轮减少。
+    double left_target_mps = 0.0, right_target_mps = 0.0;
     int left_pwm = 0;
     int right_pwm = 0;
 };
@@ -66,6 +68,8 @@ struct MotorState
     MotorMode mode = MotorMode::Stopped;
     bool powered = false;
     std::uint64_t age_ms = 0;
+    double left_target_mps = 0.0, right_target_mps = 0.0;
+    double left_mps = 0.0, right_mps = 0.0;
 };
 
 // SDK 读数按其线数计算转/秒；本车为 1024 线、编码器/车轮 2.26、轮径 64 mm。
@@ -78,10 +82,18 @@ public:
     explicit Controller(const Config& config) : config_(config) {}
     Output step(const Input& input, std::uint64_t now_ns);
     void reset();
-    bool configure_pwm(int target_pwm, int max_turn_pwm, double turn_kp = 50.0,
-                       int left_limit = 4000, int right_limit = 4000, double turn_kd = 0.0);
+    bool configure_speed(double target_mps, double max_turn_mps, double turn_kp = 3.0,
+                         int left_limit = 4000, int right_limit = 4000, double turn_kd = 0.0,
+                         PidGains speed = {2000.0, 4000.0, 0.0});
 
 private:
+    struct SpeedState
+    {
+        double error = 0.0, derivative = 0.0, pwm = 0.0, target = 0.0;
+        bool initialized = false;
+    };
+    double speed_step(SpeedState& state, double target, double measured, double dt, int pwm_limit);
+    SpeedState left_speed_, right_speed_;
     Config config_;
     std::uint64_t previous_ns_ = 0;
     double turn_error_ = 0.0, turn_integral_ = 0.0;
@@ -97,8 +109,9 @@ public:
     RemoteSession(const Config& config, bool drive, std::function<void(int, int)> write)
         : controller_(config), drive_(drive), write_(std::move(write)),
           max_pwm_(config.max_pwm), left_limit_(config.left_limit), right_limit_(config.right_limit) {}
-    const char* arm(std::uint64_t now, int target_pwm = 1400, int max_turn_pwm = 2000, double turn_kp = 50.0,
-                    int left_limit = 4000, int right_limit = 4000, double turn_kd = 0.0);
+    const char* arm(std::uint64_t now, double target_mps = 0.30, double max_turn_mps = 0.30, double turn_kp = 3.0,
+                    int left_limit = 4000, int right_limit = 4000, double turn_kd = 0.0,
+                    PidGains speed = {2000.0, 4000.0, 0.0});
     const char* arm_manual(int left_limit, int right_limit);
     const char* manual_drive(int left, int right, std::uint64_t now);
     MotorState motor_state(std::uint64_t now);

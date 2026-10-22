@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 from teleop_panel import TeleopPanel
 
 
-@unittest.skipUnless(os.environ.get("CRUISE_TEST_SERVER"), "先构建原生cruise_remote_test并设置CRUISE_TEST_SERVER")
+@unittest.skipUnless(os.environ.get("CRUISE_TEST_SERVER"), "先构建原生cruise_speed_remote_test并设置CRUISE_TEST_SERVER")
 class CruiseRealServerTests(unittest.TestCase):
     def test_start_stop_against_real_cpp_controller(self):
         app = QApplication.instance() or QApplication([])
@@ -30,8 +30,8 @@ class CruiseRealServerTests(unittest.TestCase):
             panel.host_edit.setText("127.0.0.1")
             panel.port_spin.setValue(int(line.split()[1]))
             panel.mode_combo.setCurrentIndex(1)
-            panel.cruise_pwm_spin.setValue(1500)
-            panel.turn_pwm_spin.setValue(400)
+            panel.cruise_speed_spin.setValue(1.500)
+            panel.turn_speed_spin.setValue(0.400)
             panel.turn_kp_spin.setValue(-150)
             panel.turn_kd_spin.setValue(0.05)
             panel.left_limit_spin.setValue(1800)
@@ -46,12 +46,14 @@ class CruiseRealServerTests(unittest.TestCase):
             wait(panel.cruise_start_button.isEnabled)
             panel.cruise_start_button.click()
             wait(lambda: "PWM=0" in panel.status_label.text())
-            self.assertIn("已确认目标PWM1500", panel.status_label.text())
-            self.assertIn("转向上限±400", panel.status_label.text())
+            self.assertIn("已确认车速1.500m/s", panel.status_label.text())
+            self.assertIn("转向速度差±0.400m/s", panel.status_label.text())
             self.assertIn("KP-150", panel.status_label.text())
             self.assertIn("KD0.05", panel.status_label.text())
             QTest.qWait(450)  # 超过300ms板端看门狗，必须有持续心跳及实际应答。
             self.assertEqual(panel.cruise_start_button.text(), "停止巡航")
+            self.assertIn("目标左+1.500/右+1.500", panel.motor_label.text())
+            self.assertIn("实测左+0.000/右+0.000", panel.motor_label.text())
             self.assertFalse(panel.arm_button.isEnabled())
             panel.stop_button.click()
             wait(lambda: panel.cruise_start_button.text() == "启动巡航" and
@@ -75,7 +77,7 @@ class CruiseRealServerTests(unittest.TestCase):
             output, errors = process.communicate(timeout=3)
             self.assertEqual(process.returncode, 0, errors)
             self.assertNotIn("OUTPUT ", output, "只联调模式发生了非零PWM")
-            self.assertIn("APPLIED 1500 400 -15000 1800 900 50", output, "自定义PWM/有符号KP/KD/限幅未送达真实C++控制门控")
+            self.assertIn("SPEED_APPLIED 1500 400 -15000 1800 900 50 2000 4000 0", output, "目标车速/转向PD/速度PID/限幅未送达真实C++控制门控")
             app.processEvents()
 
 

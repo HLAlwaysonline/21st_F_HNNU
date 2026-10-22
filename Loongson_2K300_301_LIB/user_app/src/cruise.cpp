@@ -83,8 +83,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
     std::cout << "[巡航] 零偏(度/秒)：" << bias[0] << ',' << bias[1] << ',' << bias[2]
               << "；编码器1024线；Z方向系数=" << gyro_z_sign << '\n';
     if (drive)
-        std::cout << "[巡航] 动力待命：必须上位机启动并持续心跳，目标PWM=" << config.target_pwm
-                  << "，转向修正上限=±" << config.max_turn_pwm << "，PWM上限=" << config.max_pwm
+        std::cout << "[巡航] 动力待命：必须上位机启动并持续心跳，目标车速(m/s)=" << config.target_mps
+                  << "，转向速度修正上限(m/s)=±" << config.max_turn_mps << "，PWM上限=" << config.max_pwm
                   << "。首次测试请架起驱动轮；停止/失效不会自动恢复。\n" << std::flush;
     else
         std::cout << "[巡航] 只联调：实际PWM始终为0，可手动左右转动车体和向前转动车轮。\n" << std::flush;
@@ -114,10 +114,11 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                   << " DEV(px)=" << path.deviation_x2 / 2.0 << " valid=" << path.valid
                   << " Z原轴(dps)=" << snapshot.z_dps
                   << " 角速度目标/反馈=" << out.target_yaw_dps << '/' << out.measured_yaw_dps
-                  << " 目标PWM=" << out.target_pwm << " 转向上限=" << out.max_turn_pwm
+                  << " 目标车速(m/s)=" << out.target_mps << " 转向速度上限(m/s)=" << out.max_turn_mps
                   << " 转向KP=" << out.turn_kp
                   << " 转向KD=" << out.turn_kd
-                  << " 转向修正(PWM)=" << out.turn_pwm
+                  << " 转向修正(m/s)=" << out.turn_mps
+                  << " 目标轮速L/R=" << out.left_target_mps << '/' << out.right_target_mps
                   << " 实测L/R=" << snapshot.left_mps << '/' << snapshot.right_mps
                   << " 编码器库值L/R=" << snapshot.left_sdk << '/' << snapshot.right_sdk
                   << " 计算PWM=" << out.left_pwm << '/' << out.right_pwm
@@ -213,8 +214,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                 const auto command = [&](const teleop::ControlRequest& request) -> const char* {
                     switch (request.action)
                     {
-                    case teleop::CruiseAction::Arm: return session.arm(now_ns(), request.pwm, request.turn,
-                        request.kp100 / 100.0, request.left_limit, request.right_limit, request.kd1000 / 1000.0);
+                    case teleop::CruiseAction::Arm: return session.arm(now_ns(), request.speed_mmps / 1000.0, request.turn_mmps / 1000.0,
+                        request.kp100 / 100.0, request.left_limit, request.right_limit, request.kd1000 / 1000.0, request.speed_gains);
                     case teleop::CruiseAction::ArmManual: return session.arm_manual(request.left_limit, request.right_limit);
                     case teleop::CruiseAction::ManualDrive: return session.manual_drive(request.left, request.right, now_ns());
                     case teleop::CruiseAction::Heartbeat: return session.heartbeat();

@@ -32,14 +32,16 @@ bool valid_gains(const PidGains& gains)
 bool valid_config(const Config& c)
     {
         return c.gyro_z_sign >= -1 && c.gyro_z_sign <= 1 &&
-            c.target_pwm > 0 && c.target_pwm <= c.max_pwm &&
-            c.max_pwm > 0 && c.max_pwm <= 7000 &&
+            std::isfinite(c.target_mps) && c.target_mps > 0 && c.target_mps <= 7.0 &&
+            c.max_pwm > 0 && c.max_pwm <= 4000 &&
             c.left_limit > 0 && c.left_limit <= c.max_pwm &&
             c.right_limit > 0 && c.right_limit <= c.max_pwm &&
-            c.max_turn_pwm > 0 && c.max_turn_pwm <= 2 * c.max_pwm &&
+            std::isfinite(c.max_turn_mps) && c.max_turn_mps > 0 && c.max_turn_mps <= 7.0 &&
             std::isfinite(c.vision_gain) && c.vision_gain > 0 && c.vision_gain <= 100 &&
             std::isfinite(c.max_yaw_dps) && c.max_yaw_dps > 0 && c.max_yaw_dps <= 1000 &&
-            valid_gains(c.turn) && std::abs(c.turn.kp) <= 150.0 && c.turn.kd <= 50.0;
+            valid_gains(c.turn) && std::abs(c.turn.kp) <= 150.0 && c.turn.kd <= 50.0 &&
+            valid_gains(c.speed) && c.speed.kp >= 0 && c.speed.kp <= 100000 &&
+            c.speed.ki <= 100000 && c.speed.kd <= 10000 && (c.speed.kp > 0 || c.speed.ki > 0);
     }
 // 将状态枚举转换为中文字符串。
 const char* status_name(Status status)
@@ -53,7 +55,7 @@ const char* status_name(Status status)
         case Status::BadImu: return "IMU无效或超过20毫秒";
         case Status::BadEncoder: return "编码器速度异常";
         case Status::BadPeriod: return "控制间隔异常或超过20毫秒";
-        case Status::VisionGrace: return "视觉丢失，300毫秒内PWM缓降";
+        case Status::VisionGrace: return "视觉丢失，300毫秒内目标速度缓降";
         }
         return "未知状态";
     }
@@ -68,17 +70,20 @@ double wheel_speed_mps(double sdk_rate, int sdk_lines, int forward_sign)
 // 停车后不保留转向积分和历史周期。
 void Controller::reset()
     {
+        left_speed_ = SpeedState{};
+        right_speed_ = SpeedState{};
         previous_ns_ = 0;
         turn_error_ = turn_integral_ = 0;
         turn_initialized_ = false;
         last_deviation_px_ = 0.0;
         vision_loss_ns_ = 0;
     }
-bool Controller::configure_pwm(int target_pwm, int max_turn_pwm, double turn_kp, int left_limit, int right_limit, double turn_kd)
+bool Controller::configure_speed(double target_mps, double max_turn_mps, double turn_kp, int left_limit, int right_limit, double turn_kd, PidGains speed)
 {
     Config updated = config_;
-    updated.target_pwm = target_pwm;
-    updated.max_turn_pwm = max_turn_pwm;
+    updated.target_mps = target_mps;
+    updated.max_turn_mps = max_turn_mps;
+    updated.speed = speed;
     updated.turn.kp = turn_kp;
     updated.turn.kd = turn_kd;
     updated.left_limit = left_limit;
@@ -88,12 +93,33 @@ bool Controller::configure_pwm(int target_pwm, int max_turn_pwm, double turn_kp,
     reset();
     return true;
 }
+// 两轮独立增量式PID，增益共用，误差/PWM历史互不影响。
+double Controller::speed_step(SpeedState& state, double target, double measured, double dt, int pwm_limit)
+{
+    if (std::abs(target) < 1e-9)
+    {
+        state = SpeedState{};
+        return 0;
+    }
+    if (state.target * target < 0) state = SpeedState{};
+    const double error = target - measured;
+    const double derivative = state.initialized ? (error - state.error) / dt : 0;
+    const auto& gain = config_.speed;
+    // 保存限幅后的真实输出，防止饱和时累加不可见的积分。
+    const double requested = state.pwm + gain.kp * (error - state.error) +
+        gain.ki * error * dt + gain.kd * (derivative - state.derivative);
+    // 目标正转时只减小到0，不因瞬时超速反复主动倒转；负目标对称处理。
+    state.pwm = limit(requested, target > 0 ? 0 : -pwm_limit, target > 0 ? pwm_limit : 0);
+    state.error = error; state.derivative = derivative;
+    state.target = target; state.initialized = true;
+    return state.pwm;
+}
 // 控制器步进函数，根据输入计算输出。
 Output Controller::step(const Input& in, std::uint64_t now)
 {
     Output out;
-    out.target_pwm = config_.target_pwm;
-    out.max_turn_pwm = config_.max_turn_pwm;
+    out.target_mps = config_.target_mps;
+    out.max_turn_mps = config_.max_turn_mps;
     out.turn_kp = config_.turn.kp;
     out.turn_kd = config_.turn.kd;
     Status status = Status::Ready;
@@ -110,8 +136,7 @@ Output Controller::step(const Input& in, std::uint64_t now)
     else if (config_.gyro_z_sign == 0) status = Status::UnknownDirection;
     else if (previous_ns_ && (now <= previous_ns_ || now - previous_ns_ > 20000000))
         status = Status::BadPeriod;
-    // Only fresh frames with a missing track get a grace period. Camera/IMU,
-    // timestamp, encoder and control-period failures still stop immediately.
+    // 仅新画面识别丢线享有缓降；相机、IMU、编码器和控制周期故障仍立即停车。
     if (status == Status::Ready && !in.vision_valid)
     {
         if (!previous_ns_) status = Status::BadVision;
@@ -138,7 +163,7 @@ Output Controller::step(const Input& in, std::uint64_t now)
     {
         if (vision_loss_ns_)
         {
-            turn_initialized_ = false; // Recovery must not create a D-term target-jump spike.
+            turn_initialized_ = false; // 恢复首拍不制造D项跳变。
             turn_integral_ = 0;
         }
         last_deviation_px_ = deviation = in.deviation_px;
@@ -147,8 +172,8 @@ Output Controller::step(const Input& in, std::uint64_t now)
     else
     {
         const double scale = 1.0 - double(now - vision_loss_ns_) / kVisionLossGraceNs;
-        out.target_pwm = static_cast<int>(std::lround(config_.target_pwm * scale));
-        out.max_turn_pwm = static_cast<int>(std::lround(config_.max_turn_pwm * scale));
+        out.target_mps = config_.target_mps * scale;
+        out.max_turn_mps = config_.max_turn_mps * scale;
         out.vision_loss_deadline_ns = vision_loss_ns_ + kVisionLossGraceNs;
     }
 
@@ -159,22 +184,23 @@ Output Controller::step(const Input& in, std::uint64_t now)
     out.measured_yaw_dps = in.gyro_z_dps * config_.gyro_z_sign;
     const double error = out.target_yaw_dps - out.measured_yaw_dps;
     const double derivative = turn_initialized_ ? (error - turn_error_) / dt : 0;
-    // 用户允许内轮反转；修正可越过基础PWM，但实际每轮仍限制在±max_pwm。
-    const double turn_limit = out.max_turn_pwm;
-    const double integral = turn_integral_ + config_.turn.ki * error * dt;
-    const double pd = config_.turn.kp * error + config_.turn.kd * derivative;
+    // 外环增益单位沿用毫米/秒，进入目标速度计算前统一换算为米/秒。
+    const double turn_limit = out.max_turn_mps;
+    const double integral = turn_integral_ + 0.001 * config_.turn.ki * error * dt;
+    const double pd = 0.001 * (config_.turn.kp * error + config_.turn.kd * derivative);
     const double candidate = pd + integral;
     // 位置式转向 PID：饱和且误差继续推向饱和方向时暂停积分。
     if (status == Status::Ready &&
         ((candidate >= -turn_limit && candidate <= turn_limit) ||
          (candidate > turn_limit && error < 0) || (candidate < -turn_limit && error > 0)))
         turn_integral_ = integral;
-    out.turn_pwm = limit(pd + turn_integral_, -turn_limit, turn_limit);
+    out.turn_mps = limit(pd + turn_integral_, -turn_limit, turn_limit);
     turn_error_ = error;
     turn_initialized_ = true;
-    const int turn_pwm = static_cast<int>(std::lround(out.turn_pwm));
-    out.left_pwm = static_cast<int>(limit(out.target_pwm + turn_pwm, -config_.left_limit, config_.left_limit));
-    out.right_pwm = static_cast<int>(limit(out.target_pwm - turn_pwm, -config_.right_limit, config_.right_limit));
+    out.left_target_mps = limit(out.target_mps + out.turn_mps, -7.0, 7.0);
+    out.right_target_mps = limit(out.target_mps - out.turn_mps, -7.0, 7.0);
+    out.left_pwm = static_cast<int>(std::lround(speed_step(left_speed_, out.left_target_mps, in.left_mps, dt, config_.left_limit)));
+    out.right_pwm = static_cast<int>(std::lround(speed_step(right_speed_, out.right_target_mps, in.right_mps, dt, config_.right_limit)));
     return out;
 }
 namespace
@@ -201,8 +227,8 @@ void RemoteSession::write_pwm(int left, int right)
     write_(l, r);
     actual_left_ = l; actual_right_ = r;
 }
-const char* RemoteSession::arm(std::uint64_t now, int target_pwm, int max_turn_pwm, double turn_kp,
-                               int left_limit, int right_limit, double turn_kd)
+const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_turn_mps, double turn_kp,
+                               int left_limit, int right_limit, double turn_kd, PidGains speed)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     // 包括非法参数/重复启动在内的所有启用请求，都先保证旧输出已停止。
@@ -215,7 +241,7 @@ const char* RemoteSession::arm(std::uint64_t now, int target_pwm, int max_turn_p
     if (!input_.vision_valid || latest_.status == Status::VisionGrace) return "vision";
     if (!fresh(input_.vision_ns, now, 100000000)) return "vision";
     if (!fresh(input_.imu_ns, now, 20000000)) return "imu";
-    if (!controller_.configure_pwm(target_pwm, max_turn_pwm, turn_kp, left_limit, right_limit, turn_kd)) return "config";
+    if (!controller_.configure_speed(target_mps, max_turn_mps, turn_kp, left_limit, right_limit, turn_kd, speed)) return "config";
     left_limit_ = left_limit; right_limit_ = right_limit;
     armed_ = true; permitted_ = false; fault_ = nullptr;
     return nullptr;
@@ -249,9 +275,15 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
     state.left_limit = left_limit_; state.right_limit = right_limit_;
     state.mode = manual_ ? MotorMode::Manual : armed_ ? MotorMode::Cruise : MotorMode::Stopped;
     state.powered = drive_;
+    state.left_mps = input_.left_mps; state.right_mps = input_.right_mps;
+    if (armed_ && permitted_)
+    {
+        state.left_target_mps = latest_.left_target_mps;
+        state.right_target_mps = latest_.right_target_mps;
+    }
     const auto sample = manual_ ? manual_ns_ : updated_ns_;
-    state.age_ms = state.mode == MotorMode::Stopped ? 0 :
-        (sample && sample <= now ? (now - sample) / 1000000 : 999999);
+    // 停车后也报告控制样本年龄，避免采集线程停止后把旧轮速标成实时值。
+    state.age_ms = sample && sample <= now ? (now - sample) / 1000000 : 999999;
     return state;
 }
 const char* RemoteSession::heartbeat()
@@ -310,7 +342,8 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
     if (!permitted_)
     {
         output.left_pwm = output.right_pwm = 0;
-        output.turn_pwm = 0;
+        output.turn_mps = 0;
+        output.left_target_mps = output.right_target_mps = 0;
     }
     if (!manual_) write_pwm(permitted_ ? output.left_pwm : 0, permitted_ ? output.right_pwm : 0);
     latest_ = output; input_ = input; updated_ns_ = now;
