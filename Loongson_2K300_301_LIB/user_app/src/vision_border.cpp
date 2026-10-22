@@ -99,6 +99,8 @@ void trace_borders(const cv::Mat& binary, const StartLine& start,
             {
                 ++trace.invalid_samples;
                 trace.invalid_side_indices.push_back(trace.points.size() - 1);
+                if ((outside.x < 0 || outside.x >= binary.cols) &&
+                    outside.y >= top_y && outside.y <= start.y) ++trace.frame_edge_samples;
             }
             trace.points.push_back(next);
             met = (states & (side == 0 ? 0xff00u : 0x00ffu)) != 0;

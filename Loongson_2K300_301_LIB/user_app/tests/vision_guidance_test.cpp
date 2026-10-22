@@ -9,6 +9,63 @@ int main()
 {
     using namespace vision;
     assert(DebugConfig{}.bottom_skip == 55 && DebugConfig{}.lookahead == 54);
+    // F428轮廓最小化：右边贴画框后回到真实边界，与左侧在封口相遇。
+    {
+        cv::Mat image(240,320,CV_8UC1,cv::Scalar(0));
+        const std::vector<cv::Point> polygon{{97,184},{133,146},{153,130},{166,122},
+            {196,110},{219,106},{234,106},{235,106},{250,106},{277,110},{319,122},{319,184}};
+        cv::fillPoly(image,std::vector<std::vector<cv::Point>>{polygon},cv::Scalar(255));
+        const auto H = make_ground_homography({{134.49f,125.89f},{177.63f,124.57f},
+            {184.23f,148.47f},{129.40f,151.15f}},200,125);
+        const auto run = [&](const cv::Mat& binary, const cv::Mat& transform,
+                             bool missing_meeting = false, bool interior_invalid = false,
+                             bool cross_wait = false) {
+            DebugConfig cfg;
+            const auto seed = find_start_line(binary,cfg.bottom_skip,cfg.min_width);
+            BorderTrace l,r; trace_borders(binary,seed,l,r,50);
+            if (missing_meeting) r.stop_reason = BorderStopReason::StepLimit;
+            if (interior_invalid) ++r.invalid_samples; // 真正I不可与画外采样一并豁免。
+            const auto lp=process_border(l),rp=process_border(r);
+            const auto lc=find_corner_candidates(calculate_border_turns(lp),true);
+            const auto rc=find_corner_candidates(calculate_border_turns(rp),false);
+            const auto lt=classify_corners(lp,lc),rt=classify_corners(rp,rc);
+            const auto observed=make_road_trace(l,r,lp,rp,seed,320,cfg,50);
+            CrossStraightPath cross;
+            if (cross_wait) { cross.candidate=true; cross.entry_y=150; cross.reason=CrossReason::NoUpper; }
+            const cv::Mat inverse=transform.inv();
+            return select_guidance_path(binary,seed,observed,cross,
+                {l,lp,lc,lt},{r,rp,rc,rt},transform,inverse,cfg,429,10000,50);
+        };
+        const auto saved=image.clone();
+        const auto connected=run(image,H);
+        assert(connected.result.valid && connected.result.target_y==130);
+        assert(connected.result.source==PathSource::EdgeMeeting && connected.center.back().y==106);
+        assert(!connected.result.left_visible && !connected.result.right_visible && connected.result.road_width==0);
+        assert(cv::norm(image,saved,cv::NORM_INF)==0);
+        assert(!run(image,H,true).result.valid);
+        assert(!run(image,H,false,true).result.valid);
+        assert(!run(image,H,false,false,true).result.valid);
+        for (int bad : {kRoadBlack,kRoadInvalid})
+        {
+            auto blocked=image.clone(); blocked(cv::Rect(230,128,50,5)).setTo(bad);
+            assert(!run(blocked,H).result.valid); // 连接线必须拒绝岛心/无效像素。
+        }
+        cv::Mat mirrored; cv::flip(image,mirrored,1);
+        const cv::Mat reflect=(cv::Mat_<double>(3,3)<<-1,0,319,0,1,0,0,0,1);
+        const cv::Mat world_reflect=(cv::Mat_<double>(3,3)<<-1,0,0,0,1,0,0,0,1);
+        const auto mirror_result=run(mirrored,world_reflect*H*reflect);
+        assert(mirror_result.result.valid && mirror_result.result.source==PathSource::EdgeMeeting);
+        assert(std::abs(connected.result.center_x2+mirror_result.result.center_x2-638)<=2);
+        const auto seed=find_start_line(image,55,12);
+        BorderTrace l,r; trace_borders(image,seed,l,r,50);
+        assert(r.frame_edge_samples>0 && r.invalid_samples==r.frame_edge_samples);
+        assert(observed_border_size(r)==0); // 画框不得冒充实测边界。
+        cv::Mat overlay; cv::cvtColor(image,overlay,cv::COLOR_GRAY2BGR);
+        draw_guidance_path(overlay,l,r,{}, {},connected);
+        assert(overlay.at<cv::Vec3b>(148,319)==cv::Vec3b(0,165,255)); // 画框辅助段单独标记。
+        const cv::Point endpoint(static_cast<int>(std::lround(connected.center.back().x)),106);
+        assert(overlay.at<cv::Vec3b>(endpoint)==cv::Vec3b(0,255,0));
+    }
     // 正式整链：184起扫→八邻域→拐点/十字→完整中线→固定130采样。
     {
         cv::Mat camera(240, 320, CV_8UC1, cv::Scalar(0));

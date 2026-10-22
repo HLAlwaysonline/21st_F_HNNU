@@ -98,6 +98,7 @@ int main()
     cv::Mat clipped(20, 30, CV_8UC1, cv::Scalar(255));
     trace_borders(clipped, make_start(18, 0, 29), left, right, 5);
     assert(left.invalid_samples == 13 && right.invalid_samples == 13);
+    assert(left.frame_edge_samples == 13 && right.frame_edge_samples == 13);
     assert(left.invalid_side_indices.size() == 13 && right.invalid_side_indices.size() == 13);
     assert(observed_border_size(left) == 0 && observed_border_size(right) == 0);
     for (std::size_t i = 0; i < left.invalid_side_indices.size(); ++i)

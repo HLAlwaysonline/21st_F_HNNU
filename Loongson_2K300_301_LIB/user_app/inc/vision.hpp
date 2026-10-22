@@ -49,6 +49,7 @@ namespace vision
             BorderStopReason stop_reason = BorderStopReason::InvalidSeed;
             // 发生上述采样的源点下标，按行走顺序递增；不改变原始轮廓。
             std::vector<std::size_t> invalid_side_indices;
+            int frame_edge_samples = 0; // 上述无效采样中，仅左右画外的次数；辅助，不是实测边界。
         };
 
     // 首次无效侧方采样之前的连续点数；后面的回绕段不再视为可靠观测。
@@ -224,7 +225,7 @@ namespace vision
             int candidate = 4;
         };
 
-    enum class PathSource : std::uint8_t { None, ObservedPair, CrossStraight, LeftNormal, RightNormal };
+    enum class PathSource : std::uint8_t { None, ObservedPair, CrossStraight, LeftNormal, RightNormal, EdgeMeeting };
     // 供后续控制模块读取的单帧路径结果。无效时不使用偏差值。
     struct VisionResult
         {

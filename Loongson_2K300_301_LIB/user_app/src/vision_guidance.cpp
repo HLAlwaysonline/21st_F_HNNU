@@ -8,6 +8,15 @@
 
 namespace vision
 {
+namespace
+{
+std::size_t drawable_border_size(const BorderTrace& border)
+{
+    // 只有失效全部来自左右画外才展示完整轮廓；真正无效区仍在首次I处截断。
+    return border.frame_edge_samples > 0 && border.frame_edge_samples == border.invalid_samples ?
+        border.points.size() : observed_border_size(border);
+}
+}
 void draw_detected_corners(cv::Mat& image, const std::vector<cv::Point2f>& points,
     const std::vector<BorderTurn>& corners, const std::vector<CornerType>& types,
     bool left_side)
@@ -65,10 +74,18 @@ void draw_guidance_path(cv::Mat& image,
     }
     else
     {
-        if (left.stop_reason != BorderStopReason::InvalidSeed)
-            draw(left.points, cv::Scalar(255, 0, 255), observed_border_size(left));
-        if (right.stop_reason != BorderStopReason::InvalidSeed)
-            draw(right.points, cv::Scalar(255, 255, 0), observed_border_size(right));
+        for (const auto* border : {&left, &right})
+        {
+            if (border->stop_reason == BorderStopReason::InvalidSeed) continue;
+            const auto count = drawable_border_size(*border);
+            draw(border->points, border == &left ? cv::Scalar(255, 0, 255) : cv::Scalar(255, 255, 0), count);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const auto p = border->points[i];
+                if (p.y >= 0 && p.y < image.rows && (p.x == 0 || p.x == image.cols - 1))
+                    image.at<cv::Vec3b>(p) = p.y % 4 < 2 ? cv::Vec3b(0,165,255) : cv::Vec3b(0,0,0);
+            }
+        }
     }
     const cv::Scalar green(0, 255, 0);
     if (!guidance.center.empty()) draw(guidance.center, green, guidance.center.size(), true);
@@ -98,15 +115,59 @@ bool center_occluded(cv::Point p)
            vehicle_occluded(p.x + 1, p.y);
 }
 
-bool white_connection(const cv::Mat& binary, cv::Point from, cv::Point to)
+bool white_connection(const cv::Mat& binary, cv::Point from, cv::Point to, bool check_width = true)
 {
     for (int dx = -1; dx <= 1; ++dx)
-        if (vehicle_occluded(to.x + dx, to.y) ||
-            road_pixel_at(binary, to.x + dx, to.y) != kRoadWhite) return false;
+        if (check_width && (vehicle_occluded(to.x + dx, to.y) ||
+            road_pixel_at(binary, to.x + dx, to.y) != kRoadWhite)) return false;
     cv::LineIterator pixels(binary, from, to, 8);
     for (int i = 0; i < pixels.count; ++i, ++pixels)
         if (vehicle_occluded(pixels.pos().x, pixels.pos().y) || **pixels != kRoadWhite) return false;
     return true;
+}
+
+void connect_meeting(const cv::Mat& binary, const BorderTrace& left, const BorderTrace& right,
+                     const DebugConfig& config, GuidancePath& path, int top_y)
+{
+    if (path.center.size() < 3 || left.stop_reason != BorderStopReason::MetOther ||
+        right.stop_reason != BorderStopReason::MetOther || left.points.empty() || right.points.empty() ||
+        (!left.frame_edge_samples && !right.frame_edge_samples) ||
+        drawable_border_size(left) != left.points.size() ||
+        drawable_border_size(right) != right.points.size()) return;
+    const auto l = left.points.back(), r = right.points.back();
+    if (std::abs(l.x-r.x) >= 2 || std::abs(l.y-r.y) >= 2) return;
+    const cv::Point2f end = (cv::Point2f(l) + cv::Point2f(r)) * 0.5f;
+    const auto from = path.center.back();
+    const int last_y = static_cast<int>(std::ceil(end.y));
+    if (last_y < top_y || last_y >= from.y || end.x < 1 || end.x > binary.cols - 2) return;
+    std::vector<cv::Point2f> extension;
+    cv::Point previous(static_cast<int>(std::lround(from.x)), static_cast<int>(from.y));
+    for (int y = previous.y - 1; y >= last_y; --y)
+    {
+        const float x = from.x + (from.y-y) / (from.y-end.y) * (end.x-from.x);
+        const cv::Point pixel(static_cast<int>(std::lround(x)), y);
+        // 封口相遇点本身可不足3像素宽，但130行始终要求三点白色核验。
+        if (x < 1 || x > binary.cols - 2 || std::abs(pixel.x-previous.x) > config.max_shift ||
+            !white_connection(binary, previous, pixel, y != last_y || y == kLookaheadY)) return;
+        extension.emplace_back(x, static_cast<float>(y));
+        previous = pixel;
+    }
+    path.center.insert(path.center.end(), extension.begin(), extension.end());
+    path.path_source = PathSource::EdgeMeeting;
+    path.reason = "EDGE_MEETING";
+    auto& result = path.result;
+    result.valid_rows = static_cast<int>(path.center.size());
+    for (const auto p : path.center)
+        if (p.y == kLookaheadY)
+        {
+            result.valid = result.target_found = true;
+            result.center_x2 = static_cast<int>(std::lround(2*p.x));
+            result.deviation_x2 = result.center_x2-binary.cols;
+            result.source = PathSource::EdgeMeeting;
+            result.left_visible = result.right_visible = false;
+            result.road_width = 0;
+            break;
+        }
 }
 
 GuidancePath paired_path(const cv::Mat& binary, const StartLine& start, const RoadTrace& trace,
@@ -348,9 +409,9 @@ GuidancePath select_guidance_path(
     if (use_left == use_right) return fallback();
     auto single = normal_path(binary, start, use_left ? l : r, use_left,
         H, inverse, bounded, frame, timestamp, top_y);
-    if (single.result.valid || (!single.center.empty() && (pair.center.empty() ||
-        single.center.back().y < pair.center.back().y)))
-        return single;
-    return fallback();
+    auto selected = single.result.valid || (!single.center.empty() && (pair.center.empty() ||
+        single.center.back().y < pair.center.back().y)) ? std::move(single) : fallback();
+    connect_meeting(binary, left.raw, right.raw, bounded, selected, top_y);
+    return selected;
 }
 }
