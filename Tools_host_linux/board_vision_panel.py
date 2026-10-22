@@ -137,20 +137,21 @@ class BoardVisionDialog(QDialog):
         self.threshold = self._spin(0, 255, 120)
         self.auto = QCheckBox("大津自动阈值")
         self.auto.setChecked(True)
-        self.bottom = self._spin(0, 188, 0)
+        self.bottom = self._spin(0, 188, 55)
         self.width = self._spin(1, 320, 12)
         self.shift = self._spin(1, 320, 35)
-        self.lookahead = self._spin(1, 159, 159)
+        self.lookahead = self._spin(130, 130, 130)
+        self.lookahead.setReadOnly(True)
         self.threshold.setToolTip("固定二值化阈值；开启大津法时使用板端自动计算值")
-        self.bottom.setToolTip("默认0，从底行239起扫；左138向左、右182向右找边，避开中间车头。更改跳过行数会移动起点，扫描终点仍为50")
+        self.bottom.setToolTip("默认跳过底部55行，从原图184行的最宽连续白段起扫；扫描终点为50，不再使用138/182双锚点")
         self.width.setToolTip("允许跟踪的连续白色区域最小宽度，单位为原始图像像素")
         self.shift.setToolTip("相邻扫描行的白色区域中心最大位移，单位为像素")
-        self.lookahead.setToolTip("最大前瞻距离；默认239−159=80行。实际目标只在原图80～139内选，红线/路径状态显示实际目标行；底行起扫时有效行距100～159，过短会拒绝。扫描239～50，共190行；固定车头区不可观测")
+        self.lookahead.setToolTip("固定前瞻为原图y=130，仅采样控制偏差。中线按完整可靠扫线长度生成，不受前瞻行截断；不足130行时控制无效，仍显示已有中线。协议仍发送起扫行到130的行距")
         self.auto.toggled.connect(lambda checked: self.threshold.setEnabled(not checked))
         self.threshold.setEnabled(not self.auto.isChecked())
         basic_items = (("固定阈值", self.threshold), ("底部跳过行数", self.bottom),
                        ("最小白色宽度", self.width), ("每行最大位移", self.shift),
-                       ("最大前瞻（行）", self.lookahead))
+                       ("固定前瞻 y", self.lookahead))
         for index, (title, widget) in enumerate(basic_items):
             pair = QHBoxLayout()
             pair.setSpacing(5)
@@ -320,7 +321,7 @@ class BoardVisionDialog(QDialog):
     def _values(self) -> tuple[int, ...]:
         return (self.threshold.value(), int(self.auto.isChecked()),
                 self.bottom.value(), self.width.value(), self.shift.value(),
-                self.lookahead.value(), self.cross.value(), self.ring.value(),
+                239 - self.bottom.value() - 130, self.cross.value(), self.ring.value(),
                 self.stable.value())
 
     def save_config(self) -> None:
@@ -359,6 +360,8 @@ class BoardVisionDialog(QDialog):
             values = tuple(parameters[name] for name in names)
             for value, widget in zip(values, widgets):
                 low, high = (0, 1) if widget is self.auto else (widget.minimum(), widget.maximum())
+                if widget is self.lookahead:
+                    low, high = 1, 239  # 旧协议/文件保存行距，界面显示固定的原图行号。
                 if type(value) is not int or not low <= value <= high:
                     raise ValueError("参数类型或范围不正确")
             if values[5] >= 240 - values[2]:
@@ -373,14 +376,14 @@ class BoardVisionDialog(QDialog):
                 else:
                     widget.setValue(value)
         self.threshold.setEnabled(not self.auto.isChecked())
-        self.status_label.setText("参数已读入表单；点击“应用参数到板端”后才生效。")
+        self.status_label.setText("参数已读入表单；前瞻固定为原图130行，旧行距不沿用。点击“应用参数到板端”后才生效。")
 
     def apply_config(self) -> None:
         if self.socket.state() != QAbstractSocket.ConnectedState:
             return
         values = self._values()
-        if values[5] >= 240 - values[2]:
-            self.status_label.setText("观察距离必须小于 240 减去底部跳过行数。")
+        if values[5] < 1 or values[5] >= 240 - values[2]:
+            self.status_label.setText("起扫行必须在固定前瞻130行下方。")
             return
         self._pending_apply = values
         self.socket.write(("SET " + " ".join(map(str, values)) + "\n").encode("ascii"))

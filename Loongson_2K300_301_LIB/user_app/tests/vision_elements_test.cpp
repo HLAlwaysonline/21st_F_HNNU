@@ -26,7 +26,8 @@ int main()
 {
     vision::DebugConfig config;
     assert(vision::valid_debug_config(config));
-    assert(config.bottom_skip == 0 && config.lookahead == 159);
+    assert(config.bottom_skip == 55 && config.lookahead == 54);
+    config.bottom_skip = 0; // 通用行距协议边界，非正式入口的固定目标策略。
     config.lookahead = 189;
     assert(vision::valid_debug_config(config));
     config.lookahead = 190;

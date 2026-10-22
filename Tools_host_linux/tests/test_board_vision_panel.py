@@ -80,11 +80,12 @@ class BoardVisionPanelTests(unittest.TestCase):
         QTest.qWait(5)
 
     def test_scan_window_defaults(self):
-        self.assertEqual(self.dialog.bottom.value(), 0)
-        self.assertEqual(self.dialog.lookahead.value(), 159)
-        self.assertEqual(self.dialog.lookahead.maximum(), 159)
-        self.assertIn("最大前瞻", self.dialog.lookahead.toolTip())
-        self.assertIn("实际目标行", self.dialog.lookahead.toolTip())
+        self.assertEqual(self.dialog.bottom.value(), 55)
+        self.assertEqual(self.dialog.lookahead.value(), 130)
+        self.assertEqual(self.dialog.lookahead.maximum(), 130)
+        self.assertTrue(self.dialog.lookahead.isReadOnly())
+        self.assertEqual(self.dialog._values()[5], 54)
+        self.assertIn("不受前瞻行截断", self.dialog.lookahead.toolTip())
 
     def wait_for(self, predicate, timeout=800):
         deadline = time.monotonic() + timeout / 1000
@@ -101,7 +102,7 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.dialog.bottom.setValue(55)
         self.dialog.cross.setValue(35)
         self.dialog.apply_config()
-        self.wait_for(lambda: any(line.startswith("SET 120 1 55 12 35 65 35 25 8")
+        self.wait_for(lambda: any(line.startswith("SET 120 1 55 12 35 54 35 25 8")
                                   for line in self.board.commands))
         self.wait_for(lambda: self.board.config[2] == 55 and
                       self.dialog._pending_apply is None)
@@ -129,7 +130,7 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.dialog.bottom.setValue(230)
         self.dialog.lookahead.setValue(65)
         self.dialog.apply_config()
-        self.assertIn("观察距离必须小于", self.dialog.status_label.text())
+        self.assertIn("起扫行必须在固定前瞻130行下方", self.dialog.status_label.text())
         self.assertFalse(any(line.startswith("SET ") for line in self.board.commands))
 
     def test_stalled_diagnostics_reconnect_without_reapplying_parameters(self):

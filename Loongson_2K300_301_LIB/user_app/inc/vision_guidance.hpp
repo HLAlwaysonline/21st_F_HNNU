@@ -16,6 +16,7 @@ struct GuidanceBorder
 struct GuidancePath
 {
     VisionResult result;
+    PathSource path_source = PathSource::None; // 当前可显示路径；不代表固定目标可用于控制。
     std::vector<cv::Point2f> center; // 已核验的选中双边/单边连续中线，不含近端车头遮挡。
     const char* reason = "NO_PATH";
 };
@@ -26,7 +27,7 @@ void draw_detected_corners(cv::Mat& image, const std::vector<cv::Point2f>& point
     bool left_side);
 
 // 1像素左右边界和有效选中中线；选中十字时画对应补线，不画旧法线候选。
-// 失效帧仍显示本帧观测边界，但不绘制中线或沿用历史路径。
+// 固定前瞻不可达时仍可显示本帧可靠中线，但不产生控制偏差；不沿用历史路径。
 // 显示本帧可靠轮廓的完整范围；前瞻行画红色横线，有效中线交点画紫点。
 void draw_guidance_path(cv::Mat& image,
                         const BorderTrace& left, const BorderTrace& right, const RoadTrace& observed,
@@ -39,8 +40,8 @@ GuidancePath select_guidance_path(
     std::uint64_t frame, std::uint64_t timestamp_ms,
     int top_y = 60);
 
-// 正式入口：原目标优先，普通缺线时复用可信双边/唯一单边的连续路径缩短前瞻。
-// 实际目标限定原图80～139；config.lookahead仍是最大行距，不强求扫到80。
+// 正式入口：完整构造可靠中线，固定在原图130行采样；前瞻不截断中线。
+// config.lookahead保留低层行距协议，正式控制入口不再自适应改变目标。
 // 仅裁掉已知近端车头遮挡；黑区在近侧终止、十字等待仍拒绝，不重扫图。
 GuidancePath select_guidance_path(
     const cv::Mat& binary, const StartLine& start, const RoadTrace& observed,

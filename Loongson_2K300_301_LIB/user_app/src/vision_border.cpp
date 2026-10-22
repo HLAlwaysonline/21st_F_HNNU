@@ -6,30 +6,24 @@ namespace vision
 StartLine find_start_line(const cv::Mat& binary, int bottom_skip, int min_width)
 {
     StartLine result;
-    // 锚点来自本车固定的320像素相机，不在其他分辨率上猜测车头位置。
     if (binary.empty() || binary.type() != CV_8UC1 || binary.cols != 320 ||
         bottom_skip < 0 || bottom_skip >= binary.rows || min_width < 1 || min_width > binary.cols)
         return result;
     result.y = binary.rows - 1 - bottom_skip;
-    int left = 138, right = 182;
-    // 锚点可刚好落在车头黑像素上：先沿指定方向到达白区，再找该白区外缘。
-    while (left > 0 && road_pixel_at(binary, left, result.y) == kRoadBlack) --left;
-    while (right < binary.cols - 1 && road_pixel_at(binary, right, result.y) == kRoadBlack) ++right;
-    const int left_pixel = road_pixel_at(binary, left, result.y);
-    const int right_pixel = road_pixel_at(binary, right, result.y);
-    if ((left_pixel != kRoadWhite && right_pixel != kRoadWhite) ||
-        (left_pixel != kRoadWhite && left_pixel != kRoadBlack) ||
-        (right_pixel != kRoadWhite && right_pixel != kRoadBlack)) return result;
-    // 若某侧一直到画边仍全黑，其边点保留在黑色画边，八邻域会标记InvalidSeed；
-    // 另一侧仍可独立跟踪。不是把画边当作实测白边。
-    while (left > 0 && road_pixel_at(binary, left - 1, result.y) == kRoadWhite) --left;
-    while (right < binary.cols - 1 && road_pixel_at(binary, right + 1, result.y) == kRoadWhite) ++right;
-    // 只接受白区外的黑色或画外；无效像素不能冒充真实黑边。
-    if ((left > 0 && road_pixel_at(binary, left - 1, result.y) != kRoadBlack) ||
-        (right < binary.cols - 1 && road_pixel_at(binary, right + 1, result.y) != kRoadBlack) ||
-        right - left + 1 < min_width) return result;
-    result.valid = true;
-    result.left_x = left; result.right_x = right;
+    int best_width = min_width - 1, best_offset = binary.cols * 2;
+    for (int x = 0; x < binary.cols; )
+    {
+        if (road_pixel_at(binary, x, result.y) != kRoadWhite) { ++x; continue; }
+        const int left = x;
+        while (x < binary.cols && road_pixel_at(binary, x, result.y) == kRoadWhite) ++x;
+        const int width = x - left, offset = std::abs(left + x - binary.cols);
+        if (width > best_width || (width == best_width && offset < best_offset))
+        {
+            best_width = width; best_offset = offset;
+            result.left_x = left; result.right_x = x - 1;
+        }
+    }
+    result.valid = best_width >= min_width;
     return result;
 }
 
@@ -69,7 +63,13 @@ void trace_borders(const cv::Mat& binary, const StartLine& start,
         walkers[side].active = start.y > top_y;
         if (!walkers[side].active) traces[side]->stop_reason = upper_reason;
     }
-    bool met = false;
+    const auto adjacent = [&]() {
+        if (left.points.empty() || right.points.empty()) return false;
+        const auto delta = left.points.back() - right.points.back();
+        return std::abs(delta.x) < 2 && std::abs(delta.y) < 2;
+    };
+    bool met = adjacent();
+    if (met) { left.stop_reason = right.stop_reason = BorderStopReason::MetOther; return; }
     const auto grow = [&](int side) {
         auto& walker = walkers[side];
         auto& trace = *traces[side];
@@ -112,15 +112,19 @@ void trace_borders(const cv::Mat& binary, const StartLine& start,
     };
     for (int round = 0; round < max_steps && (walkers[0].active || walkers[1].active); ++round)
     {
+        // y越小越高。用本轮开始时的高度安排两侧，领先侧等待；停扫侧不阻塞另一侧。
+        bool advance[2] = {walkers[0].active, walkers[1].active};
+        if (advance[0] && advance[1])
+        {
+            const int ly = left.points.back().y, ry = right.points.back().y;
+            advance[0] = ly >= ry;
+            advance[1] = ry >= ly;
+        }
         for (int side = 0; side < 2; ++side)
         {
-            if (!walkers[side].active) continue;
+            if (!advance[side]) continue;
             grow(side);
-            if (!met && !left.points.empty() && !right.points.empty())
-            {
-                const auto delta = left.points.back() - right.points.back();
-                met = std::abs(delta.x) <= 1 && std::abs(delta.y) <= 1;
-            }
+            met = met || adjacent();
             if (met)
             { left.stop_reason = right.stop_reason = BorderStopReason::MetOther; return; }
         }

@@ -22,22 +22,15 @@ vision::StartLine make_start(int y, int left, int right)
 int main()
 {
     using namespace vision;
-    // 底部车头将白色赛道分为两段；左右锚点必须各自向外找，不能选最宽一段。
+    // 起扫恢复为跳过55行，在184行选择最宽连续白段，不再使用双锚点。
     cv::Mat bonnet(240, 320, CV_8UC1, cv::Scalar(0));
     bonnet.colRange(35, 271).setTo(255);
     bonnet(cv::Rect(139, 194, 43, 46)).setTo(0);
-    const auto seed = find_start_line(bonnet, 0, 12);
-    assert(seed.valid && seed.y == 239 && seed.left_x == 35 && seed.right_x == 270);
-    // 锚点落在车头黑像素上时先向外找白区；非二值像素仍拒绝。
-    for (int x : {138, 182})
-    {
-        auto changed = bonnet.clone();
-        changed.at<unsigned char>(239, x) = 0;
-        const auto shifted = find_start_line(changed, 0, 12);
-        assert(shifted.valid && shifted.left_x == 35 && shifted.right_x == 270);
-        changed.at<unsigned char>(239, x) = kRoadInvalid;
-        assert(!find_start_line(changed, 0, 12).valid);
-    }
+    const auto seed = find_start_line(bonnet, 55, 12);
+    assert(seed.valid && seed.y == 184 && seed.left_x == 35 && seed.right_x == 270);
+    auto split = bonnet.clone(); split.at<unsigned char>(184, 100) = kRoadInvalid;
+    const auto wider = find_start_line(split, 55, 12);
+    assert(wider.valid && wider.left_x == 101 && wider.right_x == 270);
     assert(!find_start_line(cv::Mat{}, 0, 12).valid);
     assert(!find_start_line(bonnet, -1, 12).valid);
     assert(!find_start_line(bonnet, 240, 12).valid);
@@ -46,11 +39,16 @@ int main()
     cv::Mat one_side(240, 320, CV_8UC1, cv::Scalar(0));
     one_side.colRange(180, 271).setTo(255);
     const auto partial = find_start_line(one_side, 0, 12);
-    assert(partial.valid && partial.left_x == 0 && partial.right_x == 270);
+    assert(partial.valid && partial.left_x == 180 && partial.right_x == 270);
     BorderTrace partial_left, partial_right;
     trace_borders(one_side, partial, partial_left, partial_right, 50);
-    assert(partial_left.points.empty() && partial_left.stop_reason == BorderStopReason::InvalidSeed);
-    assert(!partial_right.points.empty()); // 没找到左种子，不能连右侧观测也清空。
+    assert(!partial_left.points.empty() && !partial_right.points.empty());
+    cv::Mat meeting(10, 10, CV_8UC1, cv::Scalar(0));
+    meeting.colRange(4, 6).setTo(255);
+    trace_borders(meeting, make_start(9,4,5), partial_left, partial_right, 0);
+    assert(partial_left.stop_reason == BorderStopReason::MetOther &&
+           partial_right.stop_reason == BorderStopReason::MetOther);
+    assert(partial_left.points.size() == 1 && partial_right.points.size() == 1);
     BorderTrace left, right;
     cv::Mat sample(8, 12, CV_8UC1, cv::Scalar(0));
     for (int y = 0; y < sample.rows; ++y)
@@ -72,6 +70,14 @@ int main()
     assert(left.stop_reason == BorderStopReason::ReachedLimit);
     assert(right.stop_reason == BorderStopReason::ReachedLimit);
     assert(left.points.back().y == 3 && right.points.back().y == 3);
+    // 右侧沿斜边需要更多步时，左侧不能一直抢先向上；等待仍受总轮数限制。
+    cv::Mat uneven(30, 90, CV_8UC1, cv::Scalar(0));
+    for (int y = 0; y < 30; ++y)
+        uneven.row(y).colRange(5, 25 + (29-y)*2).setTo(255);
+    trace_borders(uneven, make_start(29,5,24), left, right, 0, 8);
+    assert(std::abs(left.points.back().y - right.points.back().y) <= 1);
+    assert(left.points.size() < right.points.size());
+    assert(left.stop_reason == BorderStopReason::StepLimit && right.stop_reason == BorderStopReason::StepLimit);
 
     // 白色区域在远处闭合，两侧必须相遇停止，不能绕回起点。
     cv::Mat closed(20, 30, CV_8UC1, cv::Scalar(0));
@@ -129,27 +135,28 @@ int main()
         folded_back = folded_back || left.points[i].y > left.points[i - 1].y;
     assert(folded_back);
 
-    // 320×240：底行起扫239，扫描到50；最远目标80。
+    // 320×240：184起扫到50，固定目标130；不在被跳过的区域补搜。
     const DebugConfig config;
-    assert(config.bottom_skip == 0 && config.lookahead == 159);
+    assert(config.bottom_skip == 55 && config.lookahead == 54);
     cv::Mat full(240, 320, CV_8UC1, cv::Scalar(0));
     cv::rectangle(full, {80, 0}, {240, 239}, cv::Scalar(255), -1);
     const auto window = find_start_line(full, config.bottom_skip, config.min_width);
-    assert(window.valid && window.y == 239 && window.left_x == 80 && window.right_x == 240);
+    assert(window.valid && window.y == 184 && window.left_x == 80 && window.right_x == 240);
     trace_borders(full, window, left, right, 50);
-    assert(left.points.size() == 190 && right.points.size() == 190);
+    assert(left.points.size() == 135 && right.points.size() == 135);
     for (const auto* edge : {&left, &right})
-        for (const auto p : edge->points) assert(p.y >= 50 && p.y <= 239);
+        for (const auto p : edge->points) assert(p.y >= 50 && p.y <= 184);
     const auto rows = make_road_trace(left, right, process_border(left),
         process_border(right), window, 320, config, kScanTopY);
     const auto result = make_vision_result(rows, window, config.lookahead, 320, 1, 1);
-    assert(rows.center.size() == 190 && rows.center.back().y == 50);
-    assert(result.valid && result.target_y == 80 && result.deviation_x2 == 0);
+    assert(rows.center.size() == 135 && rows.center.back().y == 50);
+    assert(result.valid && result.target_y == 130 && result.deviation_x2 == 0);
     // ROI之外即使全白、全黑或无效，也不能改变边界/丢失位置。
     for (int outside : {0, 125, 255})
     {
         auto changed = full.clone();
         changed.rowRange(0, 50).setTo(outside);
+        changed.rowRange(185, 240).setTo(outside);
         BorderTrace l, r;
         trace_borders(changed, window, l, r, 50);
         assert(l.points == left.points && r.points == right.points);

@@ -14,9 +14,8 @@ namespace vision
     constexpr int kRoadBlack = 0;
     constexpr int kRoadWhite = 255;
     constexpr int kRoadInvalid = 125;
-    constexpr int kScanTopY = 50; // 原图上边界；默认由239行起扫，共190行。
-    constexpr int kTargetFarY = 80;
-    constexpr int kTargetNearY = 139;
+    constexpr int kScanTopY = 50; // 原图上边界；默认由184行起扫，共135行。
+    constexpr int kLookaheadY = 130; // 只采样控制偏差，不截断中线。
     constexpr int kVehicleTopY = 180;
     // 固定相机的车头遮挡：只表示不可观测，绝不把它改成白色道路。
     inline bool vehicle_occluded(int x, int y)
@@ -73,7 +72,7 @@ namespace vision
         int top_y,
         int max_steps = 1200);
 
-    // 320像素图：左从138向左、右从182向右找白区外缘，避开两锚点之间的车头。
+    // 在指定起扫行选择最宽连续白段；同宽优先靠近图像中心，不跨黑区拼接。
     StartLine find_start_line(
         const cv::Mat& binary,
         int bottom_skip,
@@ -199,10 +198,10 @@ namespace vision
         {
             int threshold = 135;// 二值化阈值
             bool auto_threshold = true;// 是否自动阈值
-            int bottom_skip = 0;// 默认从底行239起扫
+            int bottom_skip = 55;// 默认起扫原图184行
             int min_width = 12;// 起点白段/轮廓同行配对的最小宽度
             int max_shift = 35;// 轮廓同行中点的最大相邻行偏移
-            int lookahead = 159;// 最大前瞻行距；239→80，正式目标限定80～139。
+            int lookahead = 54;// 协议仍传行距；正式入口固定采样原图130行。
             int cross_expand = 30;// 车道线扩展距离
             int ring_expand = 25;// 环岛扩展距离
             int stable_limit = 8;// 稳定元素数量阈值

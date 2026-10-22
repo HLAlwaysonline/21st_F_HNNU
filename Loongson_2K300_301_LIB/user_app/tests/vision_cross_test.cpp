@@ -74,10 +74,10 @@ int main()
               << " lower=" << centered.lower_left << ',' << centered.lower_right
               << " upper=" << centered.cross.corners.upper_left << ',' << centered.cross.corners.upper_right << '\n';
     assert(centered.cross.reason == CrossReason::Ready);
-    // 新底边入口：固定车头不可观测，不阻断已确认四角的白色通道核验。
+    // 184起扫入口：实际车头位于起扫行下方，已知遮挡不算白色证据。
     {
         auto body = binary.clone();
-        body(cv::Rect(139, 180, 43, 60)).setTo(0);
+        body(cv::Rect(139, 194, 43, 46)).setTo(0);
         const auto saved = body.clone();
         DebugConfig cfg;
         const auto seed = find_start_line(body, cfg.bottom_skip, cfg.min_width);
@@ -92,14 +92,15 @@ int main()
         const auto selected = select_guidance_path(body, seed, {}, cr, {l,lp,lc,lt}, {r,rp,rc,rt},
             {}, {}, cfg, 20, 3000, 50);
         assert(selected.result.valid && selected.result.source == PathSource::CrossStraight &&
-               selected.result.target_y == 80);
+               selected.result.target_y == 130);
+        assert(!selected.center.empty() && selected.center.back().y < 130);
         auto short_cross = cr;
         for (auto* points : {&short_cross.trace.left,&short_cross.trace.right,&short_cross.trace.center})
-            while (!points->empty() && points->back().y < 99) points->pop_back();
+            while (!points->empty() && points->back().y < 139) points->pop_back();
         const auto short_selected = select_guidance_path(body, seed, {}, short_cross,
             {l,lp,lc,lt},{r,rp,rc,rt}, {},{},cfg,20,3000,50);
-        assert(short_selected.result.valid && short_selected.result.source == PathSource::CrossStraight &&
-               short_selected.result.target_y == 99); // 已确认路径不够到80时，不应误报等待。
+        assert(!short_selected.result.valid && !short_selected.center.empty() &&
+               short_selected.result.target_y == 130); // 中线保留到139，不以139替代固定130。
         short_cross.reason = CrossReason::NoUpper;
         assert(!select_guidance_path(body,seed,{},short_cross,{l,lp,lc,lt},{r,rp,rc,rt},
             {},{},cfg,20,3000,50).result.valid); // 仅改状态为缺角，不能复用旧点列放行。

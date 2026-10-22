@@ -178,7 +178,9 @@ bool stream_gray_http(void (*on_frame)(),
                 const auto& path = guidance.result;
                 if (on_result) on_result(path);
 
-                auto diagnostic = diagnose_elements(trace, start, config);
+                auto target_config = config;
+                target_config.lookahead = start.y - kLookaheadY;
+                auto diagnostic = diagnose_elements(trace, start, target_config);
                 diagnostic.frame = frame_number + 1;
                 diagnostic.threshold_used = static_cast<int>(std::lround(threshold));
                 if (diagnostic.candidate != 1) diagnostic.candidate = 0; // 本轮不运行环岛识别。
