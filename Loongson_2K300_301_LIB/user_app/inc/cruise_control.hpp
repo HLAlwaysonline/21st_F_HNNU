@@ -19,8 +19,8 @@ struct Config
 {
     int gyro_z_sign = 0; // 原始 Z 乘此符号后右转为正；0 表示尚未确认，禁止控制输出。
     int target_pwm = 1400; // 直行基础输出，不是速度目标或起转死区补偿。
-    int max_pwm = 2500;
-    int left_limit = 2500, right_limit = 2500;
+    int max_pwm = 4000;
+    int left_limit = 4000, right_limit = 4000;
     int max_turn_pwm = 2000; // 每侧修正上限，可超过基础PWM使内轮反转，单轮仍限幅±max_pwm。
     double vision_gain = 2.0; // 每像素偏差对应的期望角速度。
     double max_yaw_dps = 90.0;
@@ -62,7 +62,7 @@ enum class MotorMode { Stopped, Manual, Cruise };
 struct MotorState
 {
     int left_pwm = 0, right_pwm = 0; // 最后实际提交驱动的门控后指令，不是波形测量。
-    int left_limit = 2500, right_limit = 2500;
+    int left_limit = 4000, right_limit = 4000;
     MotorMode mode = MotorMode::Stopped;
     bool powered = false;
     std::uint64_t age_ms = 0;
@@ -79,7 +79,7 @@ public:
     Output step(const Input& input, std::uint64_t now_ns);
     void reset();
     bool configure_pwm(int target_pwm, int max_turn_pwm, double turn_kp = 50.0,
-                       int left_limit = 2500, int right_limit = 2500, double turn_kd = 0.0);
+                       int left_limit = 4000, int right_limit = 4000, double turn_kd = 0.0);
 
 private:
     Config config_;
@@ -98,7 +98,7 @@ public:
         : controller_(config), drive_(drive), write_(std::move(write)),
           max_pwm_(config.max_pwm), left_limit_(config.left_limit), right_limit_(config.right_limit) {}
     const char* arm(std::uint64_t now, int target_pwm = 1400, int max_turn_pwm = 2000, double turn_kp = 50.0,
-                    int left_limit = 2500, int right_limit = 2500, double turn_kd = 0.0);
+                    int left_limit = 4000, int right_limit = 4000, double turn_kd = 0.0);
     const char* arm_manual(int left_limit, int right_limit);
     const char* manual_drive(int left, int right, std::uint64_t now);
     MotorState motor_state(std::uint64_t now);

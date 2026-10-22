@@ -36,16 +36,16 @@ int main()
     assert_zero(unknown.step(input, start));
     config.gyro_z_sign = 1;
     assert(valid_config(config));
-    assert(config.max_pwm == 2500); // 用户指定的新单轮绝对值上限。
+    assert(config.max_pwm == 4000 && config.left_limit == 4000 && config.right_limit == 4000); // 用户指定的新单轮绝对值上限。
     Controller signed_kp(config);
     auto kp_input = good_input(start);
     kp_input.deviation_px = 10;
     assert(signed_kp.configure_pwm(1400, 2000, -150));
     auto kp_out = signed_kp.step(kp_input, start);
-    assert(kp_out.left_pwm == -600 && kp_out.right_pwm == 2500 && kp_out.turn_kp == -150);
+    assert(kp_out.left_pwm == -600 && kp_out.right_pwm == 3400 && kp_out.turn_kp == -150);
     assert(signed_kp.configure_pwm(1400, 2000, 150));
     kp_out = signed_kp.step(kp_input, start);
-    assert(kp_out.left_pwm == 2500 && kp_out.right_pwm == -600);
+    assert(kp_out.left_pwm == 3400 && kp_out.right_pwm == -600);
     assert(signed_kp.configure_pwm(1400, 2000, 0));
     kp_out = signed_kp.step(kp_input, start);
     assert(kp_out.left_pwm == 1400 && kp_out.right_pwm == 1400);
@@ -90,15 +90,15 @@ int main()
     reverse_input.deviation_px = 100;
     reverse_input.gyro_z_dps = -1000;
     const auto reverse_out = signed_turn.step(reverse_input, start);
-    assert(reverse_out.left_pwm == 2500 && reverse_out.right_pwm == -200);
+    assert(reverse_out.left_pwm == 3000 && reverse_out.right_pwm == -200);
     assert(signed_turn.configure_pwm(1400, 5000, 50)); // 只用于验证反向边界，不是建议实车参数。
     reverse_input.gyro_z_dps = 0;
     auto signed_out = signed_turn.step(reverse_input, start);
-    assert(signed_out.left_pwm == 2500 && signed_out.right_pwm == -2500);
+    assert(signed_out.left_pwm == 4000 && signed_out.right_pwm == -3100);
     reverse_input.deviation_px = -100;
     reverse_input.vision_ns = reverse_input.imu_ns = start + 5000000;
     signed_out = signed_turn.step(reverse_input, start + 5000000);
-    assert(signed_out.left_pwm == -2500 && signed_out.right_pwm == 2500);
+    assert(signed_out.left_pwm == -3100 && signed_out.right_pwm == 4000);
     reverse_input.vision_valid = false;
     assert(signed_turn.step(reverse_input, start + 10000000).status == Status::VisionGrace);
 
@@ -114,7 +114,7 @@ int main()
     auto right_turn = good_input(start);
     right_turn.deviation_px = 10;
     const auto cap_out = cap_turn.step(right_turn, start);
-    assert(cap_out.left_pwm == 2500 && cap_out.right_pwm == 2452);
+    assert(cap_out.left_pwm == 4000 && cap_out.right_pwm == 3952);
     assert(cap_turn.configure_pwm(1500, 400, 2.4));
     right_turn.deviation_px = 100;
     const auto custom_turn = cap_turn.step(right_turn, start);
@@ -123,9 +123,9 @@ int main()
     assert(cap_turn.configure_pwm(1500, 100, 2.4));
     const auto small_turn = cap_turn.step(right_turn, start);
     assert(small_turn.left_pwm == 1600 && small_turn.right_pwm == 1400);
-    assert(!cap_turn.configure_pwm(2501, 100));
+    assert(!cap_turn.configure_pwm(4001, 100));
     assert(!cap_turn.configure_pwm(1500, 0));
-    assert(!cap_turn.configure_pwm(1500, 5001));
+    assert(!cap_turn.configure_pwm(1500, 8001));
     for (double kp : {-150.01, 150.01, std::numeric_limits<double>::infinity(),
                       std::numeric_limits<double>::quiet_NaN()})
         assert(!cap_turn.configure_pwm(1500, 100, kp));
@@ -228,7 +228,7 @@ int main()
         assert(out.left_pwm + out.right_pwm == 2 * config.target_pwm);
     }
 
-    for (int target : {0, -1, 2501})
+    for (int target : {0, -1, 4001})
     {
         Config invalid_target = config;
         invalid_target.target_pwm = target;
@@ -260,7 +260,7 @@ int main()
     auto signed_input = good_input(now + 5000000);
     signed_input.deviation_px = 100;
     signed_remote.step(signed_input, now + 5000000);
-    assert(actual_left == 2500 && actual_right == -1600);
+    assert(actual_left == 4000 && actual_right == -1600);
     signed_remote.stop();
     assert(actual_left == 0 && actual_right == 0 && signed_remote.heartbeat() != nullptr);
     assert(remote.arm(now) == nullptr);
@@ -269,7 +269,7 @@ int main()
     assert(remote.heartbeat() == nullptr);
     remote.step(good_input(now + 10000000), now + 10000000);
     assert(actual_left == 1400 && actual_right == 1400);
-    assert(remote.arm(now + 10000000, 2501, 200) != nullptr);
+    assert(remote.arm(now + 10000000, 4001, 200) != nullptr);
     assert(actual_left == 0 && actual_right == 0 && remote.heartbeat() != nullptr);
     remote.stop();
     assert(actual_left == 0 && actual_right == 0);
@@ -289,7 +289,7 @@ int main()
     auto check_input = good_input(now + 5000000);
     check_input.deviation_px = 100;
     const auto calculated = check_only.step(check_input, now + 5000000);
-    assert(calculated.left_pwm == 2500 && calculated.right_pwm == -1600);
+    assert(calculated.left_pwm == 4000 && calculated.right_pwm == -1600);
     assert(actual_left == 0 && actual_right == 0);
     check_only.fail("control_io");
     check_only.step(good_input(now + 10000000), now + 10000000);
@@ -322,7 +322,7 @@ int main()
     assert(state.mode == MotorMode::Cruise && state.left_pwm == 1400 && state.right_pwm == 900);
     assert(combined.arm_manual(1200, 1500) == nullptr);
     assert(actual_left == 0 && actual_right == 0);
-    for (int invalid_cap : {0, -1, 2501})
+    for (int invalid_cap : {0, -1, 4001})
     {
         assert(combined.arm_manual(invalid_cap, 900) != nullptr);
         assert(combined.arm_manual(900, invalid_cap) != nullptr);

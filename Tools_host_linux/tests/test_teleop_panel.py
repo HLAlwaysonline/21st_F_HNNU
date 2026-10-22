@@ -176,6 +176,18 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(self.panel.cruise_start_button.isEnabled())
         self.assertFalse(self.board.lines)
 
+    def test_cruise_4000_limits_and_request(self):
+        self.board.banner = b"VH2 READY 4000 300 CONTROL_PD_CHECK\n"
+        self.panel.mode_combo.setCurrentIndex(1)
+        self.connect()
+        self.assertEqual(self.panel.left_limit_spin.value(), 4000)
+        self.assertEqual(self.panel.right_limit_spin.value(), 4000)
+        self.assertEqual(self.panel.cruise_pwm_spin.value(), 1400)
+        self.panel.cruise_pwm_spin.setValue(4000)
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: self.panel._armed)
+        self.assertIn("ARM_CRUISE 4000 2000 5000 4000 4000 0", self.board.lines)
+
     def test_cruise_start_requires_confirmation_and_stop_ends_heartbeats(self):
         self.board.banner = b"VH2 READY 2500 300 CONTROL_PD_CHECK\n"
         self.panel.mode_combo.setCurrentIndex(1)
@@ -336,7 +348,7 @@ class TeleopPanelTests(unittest.TestCase):
     def test_old_cruise_firmware_rejected_and_custom_values_bounded(self):
         self.panel.cruise_pwm_spin.setValue(9000)
         self.panel.turn_pwm_spin.setValue(9000)
-        self.assertEqual(self.panel.cruise_pwm_spin.value(), 2500)
+        self.assertEqual(self.panel.cruise_pwm_spin.value(), 4000)
         self.assertEqual(self.panel.turn_pwm_spin.value(), 5000)
         self.panel.turn_kp_spin.setValue(500)
         self.assertEqual(self.panel.turn_kp_spin.value(), 150.0)

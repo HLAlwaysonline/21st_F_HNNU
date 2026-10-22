@@ -221,7 +221,7 @@ class ControlServer
             }
             client_ = fd;
             incoming_.clear();
-            outgoing_ = "VH2 READY " + std::to_string(cruise_ ? 2500 : kMaxPwm) + " 300" +
+            outgoing_ = "VH2 READY " + std::to_string(kMaxPwm) + " 300" +
                 (cruise_ ? (drive_ ? " CONTROL_PD\n" : " CONTROL_PD_CHECK\n") : "\n");
             last_sequence_ = 0;
             neutral();
@@ -291,9 +291,9 @@ class ControlServer
                 const bool parameters = manual ? bool(request >> left_token >> right_token) :
                     bool(request >> pwm_token >> turn_token >> kp_token >> left_token >> right_token >> kd_token);
                 if (!parameters || verb != (manual ? "ARM_MANUAL" : "ARM_CRUISE") || (request >> extra) ||
-                    !parse_sequence(left_token, left_limit) || left_limit > 2500 ||
-                    !parse_sequence(right_token, right_limit) || right_limit > 2500 ||
-                    (!manual && (!parse_sequence(pwm_token, pwm) || pwm > 2500 ||
+                    !parse_sequence(left_token, left_limit) || left_limit > kMaxPwm ||
+                    !parse_sequence(right_token, right_limit) || right_limit > kMaxPwm ||
+                    (!manual && (!parse_sequence(pwm_token, pwm) || pwm > kMaxPwm ||
                     !parse_sequence(turn_token, turn) || turn > 5000 ||
                     !parse_kp(kp_token, kp100) ||
                     (kd_token != "0" && !parse_sequence(kd_token, kd1000)) || kd1000 > 50000)))

@@ -19,7 +19,7 @@ struct ControlRequest
     explicit ControlRequest(CruiseAction value) : action(value) {}
     CruiseAction action;
     int pwm = 0, turn = 0, kp100 = 5000, kd1000 = 0;
-    int left_limit = 2500, right_limit = 2500;
+    int left_limit = 4000, right_limit = 4000;
     int left = 0, right = 0;
 };
 using CruiseCommand = std::function<const char*(const ControlRequest&)>;

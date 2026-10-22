@@ -46,7 +46,7 @@ class TeleopPanel(QGroupBox):
         self._closed = False
         self._service = ""
         self._active_cruise = False
-        self._requested_pwm = (1400, 2000, 5000, 2500, 2500, 0)
+        self._requested_pwm = (1400, 2000, 5000, 4000, 4000, 0)
         self._motor_pending = self._motor_stamp = self._motor_query_at = 0.0
         self._motor_pending_at = 0.0
         self._motor_seq = 0
@@ -117,7 +117,7 @@ class TeleopPanel(QGroupBox):
         self.gear_combo.addItems([f"{gear} 档（待标定）" for gear in range(1, 6)])
         self.gear_combo.setFixedWidth(160)
         self.cruise_pwm_spin = QSpinBox()
-        self.cruise_pwm_spin.setRange(1, 2500)
+        self.cruise_pwm_spin.setRange(1, 4000)
         self.cruise_pwm_spin.setValue(1400)
         self.cruise_pwm_spin.setSingleStep(50)
         self.cruise_pwm_spin.setFixedWidth(86)
@@ -163,8 +163,8 @@ class TeleopPanel(QGroupBox):
         self.left_limit_spin = QSpinBox()
         self.right_limit_spin = QSpinBox()
         for spin in (self.left_limit_spin, self.right_limit_spin):
-            spin.setRange(1, 2500)
-            spin.setValue(2500)
+            spin.setRange(1, 4000)
+            spin.setValue(4000)
             spin.setSingleStep(50)
             spin.setFixedWidth(86)
             spin.setToolTip("本轮正反向PWM绝对值上限；停车修改，手动/巡航启动时由板端确认")
@@ -476,9 +476,9 @@ class TeleopPanel(QGroupBox):
             self.power_spin.setMaximum(int(match[1]))
             self._service = match[3] or ""
             if self._service:
-                maximum = min(int(match[1]), 2500)
+                maximum = min(int(match[1]), 4000)
                 self.cruise_pwm_spin.setMaximum(maximum)
-                self.turn_pwm_spin.setMaximum(2 * maximum)
+                self.turn_pwm_spin.setMaximum(min(5000, 2 * maximum))
                 self.left_limit_spin.setMaximum(maximum)
                 self.right_limit_spin.setMaximum(maximum)
                 self._motor_text = "板端PWM：等待回传"
