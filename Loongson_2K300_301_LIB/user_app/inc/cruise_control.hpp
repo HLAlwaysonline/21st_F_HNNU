@@ -23,7 +23,7 @@ struct Config
     int left_limit = 4000, right_limit = 4000;
     double max_turn_mps = 0.30; // 每侧速度修正上限；允许内轮反转。
     double vision_gain = 2.0; // 每像素偏差对应的期望角速度。
-    double max_yaw_dps = 90.0;
+    double max_yaw_dps = 120.0; // 期望角速度限制为正负120度/秒，不是累计转角。
     PidGains turn{3.0, 0.0, 0.0}; // 外环先算毫米/秒修正，再换算为米/秒；不能照搬旧PWM增益。
     PidGains speed{2000.0, 4000.0, 0.0}; // 左右共用待调增益，分别保存误差和PWM状态。
 };
@@ -89,7 +89,7 @@ public:
 private:
     struct SpeedState
     {
-        double error = 0.0, derivative = 0.0, pwm = 0.0, target = 0.0;
+        double error = 0.0, derivative = 0.0, pwm = 0.0;
         bool initialized = false;
     };
     double speed_step(SpeedState& state, double target, double measured, double dt, int pwm_limit);

@@ -96,22 +96,17 @@ bool Controller::configure_speed(double target_mps, double max_turn_mps, double 
 // 两轮独立增量式PID，增益共用，误差/PWM历史互不影响。
 double Controller::speed_step(SpeedState& state, double target, double measured, double dt, int pwm_limit)
 {
-    if (std::abs(target) < 1e-9)
-    {
-        state = SpeedState{};
-        return 0;
-    }
-    if (state.target * target < 0) state = SpeedState{};
+    // 零目标和目标换向均持续闭环；只有停车、失效或重新配置才清空历史。
     const double error = target - measured;
     const double derivative = state.initialized ? (error - state.error) / dt : 0;
     const auto& gain = config_.speed;
     // 保存限幅后的真实输出，防止饱和时累加不可见的积分。
     const double requested = state.pwm + gain.kp * (error - state.error) +
         gain.ki * error * dt + gain.kd * (derivative - state.derivative);
-    // 目标正转时只减小到0，不因瞬时超速反复主动倒转；负目标对称处理。
-    state.pwm = limit(requested, target > 0 ? 0 : -pwm_limit, target > 0 ? pwm_limit : 0);
+    // PWM方向由闭环计算决定，允许用反向PWM减速，独立保留每轮正负限幅。
+    state.pwm = limit(requested, -pwm_limit, pwm_limit);
     state.error = error; state.derivative = derivative;
-    state.target = target; state.initialized = true;
+    state.initialized = true;
     return state.pwm;
 }
 // 控制器步进函数，根据输入计算输出。

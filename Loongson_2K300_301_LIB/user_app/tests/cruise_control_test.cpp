@@ -37,7 +37,44 @@ int main()
     in.left_mps = 0.6;
     out = c.step(in, now + 5000000);
     assert(out.left_pwm < before_right && out.right_pwm > before_right); // 两轮独立反馈。
-    assert(out.left_pwm >= 0); // 正目标超速只减到零，不快速反向制动。
+    assert(out.left_pwm < 0); // 正目标超速时允许反向PWM减速。
+
+    // 急弯内轮目标为零时仍按编码器闭环，不能直接清零PWM或每拍重置积分。
+    for (const double measured : {0.2, -0.2})
+    {
+        Controller braking(config);
+        in = fresh(now); in.deviation_px = 100; in.right_mps = measured;
+        out = braking.step(in, now);
+        assert(out.right_target_mps == 0 && out.right_pwm * measured < 0);
+        const int first_braking = out.right_pwm;
+        in = fresh(now + 5000000); in.deviation_px = 100; in.right_mps = measured;
+        out = braking.step(in, now + 5000000);
+        assert(std::abs(out.right_pwm) > std::abs(first_braking));
+        braking.reset();
+        in.right_mps = 0;
+        out = braking.step(in, now + 5000000);
+        assert(out.right_target_mps == 0 && out.right_pwm == 0);
+    }
+
+    Config reverse = config;
+    reverse.max_turn_mps = 0.6;
+    reverse.turn.kp = 50;
+    Controller reverse_braking(reverse);
+    in = fresh(now); in.deviation_px = 100; in.right_mps = -0.6;
+    out = reverse_braking.step(in, now);
+    assert(out.right_target_mps < 0 && out.right_pwm > 0); // 反转超速对称地用正PWM减速。
+
+    Controller yaw_limit(config);
+    for (const int side : {-1, 1})
+    {
+        yaw_limit.reset();
+        in = fresh(now); in.deviation_px = side * 100;
+        out = yaw_limit.step(in, now);
+        assert(out.target_yaw_dps == side * 120);
+        in.deviation_px = side * 50;
+        out = yaw_limit.step(in, now + 5000000);
+        assert(out.target_yaw_dps == side * 100); // 90以上、120以内的目标不被提前截断。
+    }
 
     Controller turning(config);
     in = fresh(now); in.deviation_px = 10;
@@ -118,10 +155,28 @@ int main()
     assert(remote.fault(now + 30000001));
     assert(left == 0 && right == 0 && remote.heartbeat());
     remote.stop();
+    // 负PWM也必须经过启用门控，传感器失效或停车后立即清零且不自动恢复。
+    RemoteSession braking_remote(config, true, [&](int l, int r) { left = l; right = r; });
+    in = fresh(now); in.left_mps = in.right_mps = 0.6;
+    braking_remote.step(in, now);
+    assert(left == 0 && right == 0);
+    assert(!braking_remote.arm(now) && !braking_remote.heartbeat());
+    in = fresh(now + 5000000); in.left_mps = in.right_mps = 0.6;
+    braking_remote.step(in, now + 5000000);
+    assert(left < 0 && right < 0);
+    in.imu_valid = false;
+    braking_remote.step(in, now + 10000000);
+    assert(left == 0 && right == 0);
+    braking_remote.step(fresh(now + 15000000), now + 15000000);
+    assert(left == 0 && right == 0 && braking_remote.heartbeat());
+    braking_remote.stop();
     RemoteSession check(config, false, [&](int l, int r) { left = l; right = r; });
     check.step(fresh(now), now);
     assert(!check.arm(now) && !check.heartbeat());
     check.step(fresh(now + 5000000), now + 5000000);
     assert(left == 0 && right == 0);
-    std::cout << "PASS：双轮速度闭环、方向、限幅、负载、失效清零及动力门控。\n";
+    in = fresh(now + 10000000); in.left_mps = in.right_mps = 0.6;
+    check.step(in, now + 10000000);
+    assert(left == 0 && right == 0); // 只联调模式也不得泄漏反向制动PWM。
+    std::cout << "PASS：双轮速度闭环、零目标/双向超速制动、120度/秒限幅、负载及失效门控。\n";
 }
