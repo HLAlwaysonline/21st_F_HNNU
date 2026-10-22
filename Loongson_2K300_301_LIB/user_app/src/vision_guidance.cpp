@@ -75,11 +75,9 @@ void draw_guidance_path(cv::Mat& image,
     else if (guidance.result.valid) switch (guidance.result.source)
     {
     case PathSource::ObservedPair:
-        if (guidance.center.empty()) draw(observed.center, green, observed.center.size(), true);
-        else draw(guidance.center, green, guidance.center.size(), true);
+        draw(observed.center, green, observed.center.size(), true);
         break;
     case PathSource::CrossStraight: draw(cross.trace.center, green, cross.trace.center.size(), true); break;
-    case PathSource::LeftNormal: case PathSource::RightNormal: draw(guidance.center, green, guidance.center.size(), true); break;
     default: break;
     }
     if (target_y < 0 || target_y >= image.rows) return;
@@ -237,12 +235,9 @@ GuidancePath normal_path(const cv::Mat& binary, const StartLine& start,
     output.result.valid_rows = static_cast<int>(output.center.size());
     if (target_x < 0) return output;
     auto& result = output.result;
-    result.frame = frame; result.timestamp_ms = timestamp;
     result.valid = result.target_found = true;
-    result.target_y = kLookaheadY;
     result.center_x2 = static_cast<int>(std::lround(2 * target_x));
     result.deviation_x2 = result.center_x2 - binary.cols;
-    result.valid_rows = static_cast<int>(output.center.size());
     // 只知道一侧及其法线中线，不伪造另一侧的实测可见性或实测像素路宽。
     result.source = left_side ? PathSource::LeftNormal : PathSource::RightNormal;
     output.reason = left_side ? "LEFT_NORMAL" : "RIGHT_NORMAL";
