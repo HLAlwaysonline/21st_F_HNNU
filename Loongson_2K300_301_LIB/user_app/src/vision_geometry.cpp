@@ -276,7 +276,12 @@ std::vector<cv::Point2f> ground_path_to_image(
         if (prefix.empty()) return {};
         std::vector<cv::Point2f> image;
         cv::perspectiveTransform(prefix, image, normalized);
-        for (std::size_t i = 0; i < image.size(); ++i)
+        // 法线偏移可能把最近端移到画面下方；仅这段前缀可裁掉，不能跳过侧向/远端出界。
+        std::size_t begin = 0;
+        while (begin < image.size() && std::isfinite(image[begin].x) && std::isfinite(image[begin].y) &&
+               image[begin].x >= 0 && image[begin].x <= image_size.width - 1 &&
+               image[begin].y > image_size.height - 1) ++begin;
+        for (std::size_t i = begin; i < image.size(); ++i)
             if (!std::isfinite(image[i].x) || !std::isfinite(image[i].y) ||
                 image[i].x < 0 || image[i].y < 0 ||
                 image[i].x > image_size.width - 1 || image[i].y > image_size.height - 1)
@@ -284,6 +289,7 @@ std::vector<cv::Point2f> ground_path_to_image(
                 image.resize(i);
                 break;
             }
+        image.erase(image.begin(), image.begin() + begin);
         return image;
     }
 }

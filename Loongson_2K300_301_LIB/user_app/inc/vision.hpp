@@ -14,7 +14,13 @@ namespace vision
     constexpr int kRoadBlack = 0;
     constexpr int kRoadWhite = 255;
     constexpr int kRoadInvalid = 125;
-    constexpr int kScanRows = 130; // 含起扫行；320×240、跳过60行时为179…50。
+    constexpr int kScanTopY = 50; // 原图上边界；默认由239行起扫，共190行。
+    constexpr int kTargetFarY = 80;
+    constexpr int kTargetNearY = 139;
+    constexpr int kVehicleTopY = 180;
+    // 固定相机的车头遮挡：只表示不可观测，绝不把它改成白色道路。
+    inline bool vehicle_occluded(int x, int y)
+    { return x >= 139 && x <= 181 && y >= kVehicleTopY && y <= 239; }
 
     // 安全读取道路像素。
     // valid_mask 为空时，只检查图像类型、坐标和像素值。
@@ -67,7 +73,7 @@ namespace vision
         int top_y,
         int max_steps = 1200);
 
-    //========在二值图像中查找起始线========= 
+    // 320像素图：左从138向左、右从182向右找白区外缘，避开两锚点之间的车头。
     StartLine find_start_line(
         const cv::Mat& binary,
         int bottom_skip,
@@ -157,7 +163,7 @@ namespace vision
         float spacing_mm = 20.0f, int tangent_gap = 2);
 
     // 地面候选→原图，仅供可视化/后续核验；ground_to_image为H的逆矩阵。
-    // 遇到投影异常或出画面即停止，不把画外段接回可见路径。
+    // 仅裁掉近端位于底边下方的前缀；其余投影异常/出画面即停止，不拼接中间缺段。
     std::vector<cv::Point2f> ground_path_to_image(
         const std::vector<cv::Point2f>& points_mm,
         const cv::Mat& ground_to_image,
@@ -193,10 +199,10 @@ namespace vision
         {
             int threshold = 135;// 二值化阈值
             bool auto_threshold = true;// 是否自动阈值
-            int bottom_skip = 60;// 底部跳过行数
+            int bottom_skip = 0;// 默认从底行239起扫
             int min_width = 12;// 起点白段/轮廓同行配对的最小宽度
             int max_shift = 35;// 轮廓同行中点的最大相邻行偏移
-            int lookahead = 80;// 最大前瞻行距；默认远目标y=99，实际目标见VisionResult。
+            int lookahead = 159;// 最大前瞻行距；239→80，正式目标限定80～139。
             int cross_expand = 30;// 车道线扩展距离
             int ring_expand = 25;// 环岛扩展距离
             int stable_limit = 8;// 稳定元素数量阈值
@@ -255,7 +261,7 @@ namespace vision
         const BorderTrace& raw_left, const BorderTrace& raw_right,
         const std::vector<cv::Point2f>& left,
         const std::vector<cv::Point2f>& right,
-        const StartLine& start, int image_width, const DebugConfig& config);
+        const StartLine& start, int image_width, const DebugConfig& config, int top_y = 0);
     //========捕获图像并保存为 vision_gray.png 和 vision_binary.png=========
     bool capture_and_save();
     //========通过 HTTP 流式传输旋转后的灰度图像=========

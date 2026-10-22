@@ -233,6 +233,11 @@ int main()
         assert(cv::norm(image_path[i]-scaled_image_path[i]) < 0.001);
     }
     const cv::Mat identity = cv::Mat::eye(3,3,CV_64F);
+    // 法线近端可在车后（画面下方）；只裁掉这种前缀，进入画面后出界仍终止。
+    const auto bottom_clip = vision::ground_path_to_image({{160,280},{161,245},{162,230},{163,200}},identity);
+    assert(bottom_clip.size() == 2 && bottom_clip.front() == cv::Point2f(162,230));
+    assert(vision::ground_path_to_image({{160,280},{162,230},{163,250},{164,200}},identity).size() == 1);
+    assert(vision::ground_path_to_image({{-1,280},{162,230}},identity).empty());
     assert(vision::ground_path_to_image({{10,20},{320,20},{10,19}},identity).size() == 1);
     assert(vision::ground_path_to_image({{-1,20},{10,20}},identity).empty());
     assert(vision::ground_path_to_image({{10,20}},cv::Mat()).empty());

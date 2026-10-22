@@ -80,9 +80,9 @@ class BoardVisionPanelTests(unittest.TestCase):
         QTest.qWait(5)
 
     def test_scan_window_defaults(self):
-        self.assertEqual(self.dialog.bottom.value(), 60)
-        self.assertEqual(self.dialog.lookahead.value(), 80)
-        self.assertEqual(self.dialog.lookahead.maximum(), 129)
+        self.assertEqual(self.dialog.bottom.value(), 0)
+        self.assertEqual(self.dialog.lookahead.value(), 159)
+        self.assertEqual(self.dialog.lookahead.maximum(), 159)
         self.assertIn("最大前瞻", self.dialog.lookahead.toolTip())
         self.assertIn("实际目标行", self.dialog.lookahead.toolTip())
 

@@ -8,6 +8,69 @@
 int main()
 {
     using namespace vision;
+    // 正式整链：底边双起点→八邻域→拐点/十字→选中路径，车头不能当白区。
+    {
+        cv::Mat camera(240, 320, CV_8UC1, cv::Scalar(0));
+        camera.colRange(80, 241).setTo(255);
+        camera(cv::Rect(139, 180, 43, 60)).setTo(0);
+        DebugConfig cfg; cfg.lookahead = 159;
+        const auto run = [&](const cv::Mat& image) {
+            const auto seed = find_start_line(image, cfg.bottom_skip, cfg.min_width);
+            BorderTrace l, r; trace_borders(image, seed, l, r, 50);
+            const auto lp = process_border(l), rp = process_border(r);
+            const auto lc = find_corner_candidates(calculate_border_turns(lp), true);
+            const auto rc = find_corner_candidates(calculate_border_turns(rp), false);
+            const auto lt = classify_corners(lp, lc), rt = classify_corners(rp, rc);
+            const auto pair = make_road_trace(l, r, lp, rp, seed, 320, cfg, 50);
+            CrossTracker tracker;
+            const auto cr = tracker.update(image, seed, lp, rp,
+                cross_entry_corner(lp, lc, lt), cross_entry_corner(rp, rc, rt),
+                cfg, RingPhase::Normal, 12, 3456, 50);
+            return select_guidance_path(image, seed, pair, cr, {l,lp,lc,lt}, {r,rp,rc,rt},
+                {}, {}, cfg, 12, 3456, 50);
+        };
+        const auto unchanged = camera.clone();
+        const auto clear = run(camera);
+        assert(clear.result.valid && clear.result.target_y == 80);
+        assert(clear.result.frame == 12 && clear.result.timestamp_ms == 3456);
+        assert(!clear.center.empty() && clear.center.front().y == 179);
+        assert(cv::norm(camera, unchanged, cv::NORM_INF) == 0);
+        auto blocked = camera.clone(); blocked.row(170).setTo(0);
+        assert(!run(blocked).result.valid); // 遮挡上方的黑区不能被跳过。
+        blocked = camera.clone(); blocked.row(110).setTo(0);
+        const auto stopped = run(blocked);
+        assert(stopped.result.valid && stopped.result.target_y == 111);
+        for (const auto p : stopped.center) assert(p.y > 110); // 在黑区近侧结束，不接远端。
+        blocked = camera.clone(); blocked.rowRange(0, 139).setTo(0);
+        const auto at_limit = run(blocked);
+        assert(at_limit.result.valid && at_limit.result.target_y == 139);
+        blocked.row(139).setTo(0);
+        assert(!run(blocked).result.valid); // 不能输出140行及更近的目标。
+        // 单边也走正式入口：忽略车头近端、维持白区连续性、不能把遮挡算作支持。
+        const StartLine seed{true,239,80,240};
+        BorderTrace left, absent;
+        left.stop_reason = BorderStopReason::ReachedLimit;
+        for (int y=239; y>=50; --y) left.points.emplace_back(80,y);
+        const auto path = process_border(left);
+        const std::vector<BorderTurn> no_corners;
+        const std::vector<CornerType> no_types;
+        const std::vector<cv::Point2f> no_path;
+        const cv::Mat H = (cv::Mat_<double>(3,3) << 445.0/160,0,0,0,445.0/160,0,0,0,1);
+        const cv::Mat inverse = H.inv();
+        const auto single = select_guidance_path(camera,seed,{}, {},
+            {left,path,no_corners,no_types}, {absent,no_path,no_corners,no_types},
+            H,inverse,cfg,12,3456,50);
+        assert(single.result.valid && single.result.source == PathSource::LeftNormal);
+        assert(single.result.target_y == 80 && single.center.front().y == 179);
+        cv::Mat overlay; cv::cvtColor(camera, overlay, cv::COLOR_GRAY2BGR);
+        draw_guidance_path(overlay,left,absent,{}, {},single);
+        assert(overlay.at<cv::Vec3b>(200,160) == cv::Vec3b(0,0,0));
+        assert(overlay.at<cv::Vec3b>(179,160) == cv::Vec3b(0,255,0));
+        blocked = camera.clone(); blocked.row(170).setTo(kRoadInvalid);
+        assert(!select_guidance_path(blocked,seed,{}, {},
+            {left,path,no_corners,no_types},{absent,no_path,no_corners,no_types},
+            H,inverse,cfg,12,3456,50).result.valid);
+    }
     // 绘图消费真实候选索引和分类，不改点列；远于前瞻行的拐点也可见。
     const std::vector<cv::Point2f> corner_points{{80, 90}, {240, 80}, {160, 150}};
     const std::vector<BorderTurn> corners{{0, -90}, {1, 90}, {2, -85}};
@@ -163,6 +226,8 @@ int main()
     assert(!single.center.empty() && !single.result.left_visible && !single.result.right_visible);
     BorderTrace only_right = only_left;
     for (auto& point : only_right.points) point.x = 180;
+    // 这份旧场景右边界x180落在已知车头内；只提供遮挡上方179起的真实支持。
+    only_right.points.erase(only_right.points.begin(), only_right.points.begin() + 10);
     const auto right_filtered = process_border(only_right);
     const GuidanceBorder left_view{only_left, filtered, empty_turns, empty_types};
     const GuidanceBorder right_view{only_right, right_filtered, empty_turns, empty_types};
@@ -217,11 +282,12 @@ int main()
     binary.at<unsigned char>(124, 130) = 0;
     const auto blocked_target = select_guidance_path(binary, start, blocked_pair, cross,
         left_view, right_view, H, inverse, config, 42, 123456);
-    assert(!blocked_target.result.valid && std::string(blocked_target.reason) == "CENTER_BLOCKED");
+    assert(blocked_target.result.valid && blocked_target.result.target_y == 125);
+    for (const auto point : blocked_target.center) assert(point.y > 124);
     binary.at<unsigned char>(124, 130) = 255;
     config.lookahead = 10;
     const auto explicit_short = fallback({short_left, short_filtered, empty_turns, empty_types}, absent);
-    assert(explicit_short.result.valid && explicit_short.result.target_y == 179); // 尊重用户更小上限。
+    assert(!explicit_short.result.valid && std::string(explicit_short.reason) == "TARGET_RANGE");
     config.lookahead = 65;
     binary.row(150).setTo(0);
     assert(!fallback(left_view, absent).result.valid); // 不穿过黑色岛心。
@@ -229,12 +295,16 @@ int main()
     const std::vector<BorderTurn> lower{{15, -90}};
     const std::vector<CornerType> lower_type{CornerType::Lower};
     const auto before_corner = fallback({only_left, filtered, lower, lower_type}, absent);
-    assert(before_corner.result.valid && before_corner.result.target_y >= filtered[15].y);
-    assert(before_corner.center.back().y >= filtered[15].y); // 只取角前可信段，不沿支路补线。
+    assert(!before_corner.result.valid); // 角前只到约145，不能越过139行下限凑目标。
+    const auto farther_corner = fallback({only_left, filtered, {{20,-90}}, lower_type}, absent);
+    assert(farther_corner.result.valid && farther_corner.result.target_y >= filtered[20].y);
+    assert(farther_corner.center.back().y >= filtered[20].y); // 不沿角后支路补线。
     BorderTrace invalid_tail = only_left;
-    invalid_tail.invalid_samples = 1; invalid_tail.invalid_side_indices = {50};
+    invalid_tail.invalid_samples = 1; invalid_tail.invalid_side_indices = {60};
     const auto before_clip = fallback({invalid_tail, filtered, empty_turns, empty_types}, absent);
-    assert(before_clip.result.valid && before_clip.result.target_y >= 140);
+    assert(before_clip.result.valid && before_clip.result.target_y >= 130 && before_clip.result.target_y <= 139);
+    invalid_tail.invalid_side_indices = {50};
+    assert(!fallback({invalid_tail, filtered, empty_turns, empty_types}, absent).result.valid);
     invalid_tail.invalid_side_indices = {30}; // 近端不足40行，不能靠末端外推凑够。
     assert(!fallback({invalid_tail, filtered, empty_turns, empty_types}, absent).result.valid);
     cross.candidate = true; cross.entry_y = 140; cross.reason = CrossReason::NoUpper;

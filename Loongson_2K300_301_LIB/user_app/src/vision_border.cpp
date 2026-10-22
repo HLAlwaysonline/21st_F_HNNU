@@ -3,6 +3,36 @@
 
 namespace vision
 {
+StartLine find_start_line(const cv::Mat& binary, int bottom_skip, int min_width)
+{
+    StartLine result;
+    // 锚点来自本车固定的320像素相机，不在其他分辨率上猜测车头位置。
+    if (binary.empty() || binary.type() != CV_8UC1 || binary.cols != 320 ||
+        bottom_skip < 0 || bottom_skip >= binary.rows || min_width < 1 || min_width > binary.cols)
+        return result;
+    result.y = binary.rows - 1 - bottom_skip;
+    int left = 138, right = 182;
+    // 锚点可刚好落在车头黑像素上：先沿指定方向到达白区，再找该白区外缘。
+    while (left > 0 && road_pixel_at(binary, left, result.y) == kRoadBlack) --left;
+    while (right < binary.cols - 1 && road_pixel_at(binary, right, result.y) == kRoadBlack) ++right;
+    const int left_pixel = road_pixel_at(binary, left, result.y);
+    const int right_pixel = road_pixel_at(binary, right, result.y);
+    if ((left_pixel != kRoadWhite && right_pixel != kRoadWhite) ||
+        (left_pixel != kRoadWhite && left_pixel != kRoadBlack) ||
+        (right_pixel != kRoadWhite && right_pixel != kRoadBlack)) return result;
+    // 若某侧一直到画边仍全黑，其边点保留在黑色画边，八邻域会标记InvalidSeed；
+    // 另一侧仍可独立跟踪。不是把画边当作实测白边。
+    while (left > 0 && road_pixel_at(binary, left - 1, result.y) == kRoadWhite) --left;
+    while (right < binary.cols - 1 && road_pixel_at(binary, right + 1, result.y) == kRoadWhite) ++right;
+    // 只接受白区外的黑色或画外；无效像素不能冒充真实黑边。
+    if ((left > 0 && road_pixel_at(binary, left - 1, result.y) != kRoadBlack) ||
+        (right < binary.cols - 1 && road_pixel_at(binary, right + 1, result.y) != kRoadBlack) ||
+        right - left + 1 < min_width) return result;
+    result.valid = true;
+    result.left_x = left; result.right_x = right;
+    return result;
+}
+
 void trace_borders(const cv::Mat& binary, const StartLine& start,
     BorderTrace& left, BorderTrace& right, int top_y, int max_steps)
 {

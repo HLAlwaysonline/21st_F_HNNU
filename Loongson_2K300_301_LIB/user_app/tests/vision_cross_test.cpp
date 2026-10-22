@@ -74,7 +74,42 @@ int main()
               << " lower=" << centered.lower_left << ',' << centered.lower_right
               << " upper=" << centered.cross.corners.upper_left << ',' << centered.cross.corners.upper_right << '\n';
     assert(centered.cross.reason == CrossReason::Ready);
-    // 新默认179→99：前瞻越过上角后，接出口实测边，不在上角处截断。
+    // 新底边入口：固定车头不可观测，不阻断已确认四角的白色通道核验。
+    {
+        auto body = binary.clone();
+        body(cv::Rect(139, 180, 43, 60)).setTo(0);
+        const auto saved = body.clone();
+        DebugConfig cfg;
+        const auto seed = find_start_line(body, cfg.bottom_skip, cfg.min_width);
+        BorderTrace l, r; trace_borders(body, seed, l, r, 50);
+        const auto lp = process_border(l), rp = process_border(r);
+        const auto lc = find_corner_candidates(calculate_border_turns(lp), true);
+        const auto rc = find_corner_candidates(calculate_border_turns(rp), false);
+        const auto lt = classify_corners(lp, lc), rt = classify_corners(rp, rc);
+        const auto cr = recover_cross_straight(body, seed, lp, rp,
+            cross_entry_corner(lp, lc, lt), cross_entry_corner(rp, rc, rt), cfg, RingPhase::Normal, 50);
+        assert(cr.reason == CrossReason::Ready);
+        const auto selected = select_guidance_path(body, seed, {}, cr, {l,lp,lc,lt}, {r,rp,rc,rt},
+            {}, {}, cfg, 20, 3000, 50);
+        assert(selected.result.valid && selected.result.source == PathSource::CrossStraight &&
+               selected.result.target_y == 80);
+        auto short_cross = cr;
+        for (auto* points : {&short_cross.trace.left,&short_cross.trace.right,&short_cross.trace.center})
+            while (!points->empty() && points->back().y < 99) points->pop_back();
+        const auto short_selected = select_guidance_path(body, seed, {}, short_cross,
+            {l,lp,lc,lt},{r,rp,rc,rt}, {},{},cfg,20,3000,50);
+        assert(short_selected.result.valid && short_selected.result.source == PathSource::CrossStraight &&
+               short_selected.result.target_y == 99); // 已确认路径不够到80时，不应误报等待。
+        short_cross.reason = CrossReason::NoUpper;
+        assert(!select_guidance_path(body,seed,{},short_cross,{l,lp,lc,lt},{r,rp,rc,rt},
+            {},{},cfg,20,3000,50).result.valid); // 仅改状态为缺角，不能复用旧点列放行。
+        assert(cv::norm(body, saved, cv::NORM_INF) == 0);
+        body.row(160).setTo(0);
+        const auto blocked = recover_cross_straight(body, seed, lp, rp,
+            cr.corners.lower_left, cr.corners.lower_right, cfg, RingPhase::Normal, 50);
+        assert(blocked.reason != CrossReason::Ready); // 车头上方黑带不能豁免。
+    }
+    // 显式旧窗口179→99：前瞻越过上角后，接出口实测边，不在上角处截断。
     auto window_image = binary.clone();
     window_image.row(60).copyTo(window_image.row(50));
     for (int y = 51; y < 60; ++y) window_image.row(50).copyTo(window_image.row(y));
@@ -84,7 +119,8 @@ int main()
     const auto wlp = process_border(window_l), wrp = process_border(window_r);
     const auto wlc = find_corner_candidates(calculate_border_turns(wlp), true);
     const auto wrc = find_corner_candidates(calculate_border_turns(wrp), false);
-    const DebugConfig window_config;
+    DebugConfig window_config;
+    window_config.bottom_skip = 60; window_config.lookahead = 80;
     const auto window_cross = recover_cross_straight(window_image, window_start, wlp, wrp,
         cross_entry_corner(wlp, wlc, classify_corners(wlp, wlc)),
         cross_entry_corner(wrp, wrc, classify_corners(wrp, wrc)), window_config, RingPhase::Normal, 50);
@@ -277,7 +313,7 @@ int main()
                     centered.config, phase).reason == CrossReason::RingActive);
         }
     }
-    // 前瞻不能超过130行窗口，也不借上一帧READY填缺角。
+    // 前瞻不能越过此场景的top_y=60，也不借上一帧READY填缺角。
     centered.config.lookahead = 180;
     assert(!centered.result().valid);
     no_upper.config.lookahead = 65;

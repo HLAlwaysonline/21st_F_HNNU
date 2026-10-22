@@ -16,7 +16,7 @@ struct GuidanceBorder
 struct GuidancePath
 {
     VisionResult result;
-    std::vector<cv::Point2f> center; // 仅选中的单边推算中线，用于统一细线显示。
+    std::vector<cv::Point2f> center; // 已核验的选中双边/单边连续中线，不含近端车头遮挡。
     const char* reason = "NO_PATH";
 };
 
@@ -40,8 +40,8 @@ GuidancePath select_guidance_path(
     int top_y = 60);
 
 // 正式入口：原目标优先，普通缺线时复用可信双边/唯一单边的连续路径缩短前瞻。
-// config.lookahead为上限，下限min(40,上限)；实际目标以result.target_y为准。
-// 不绕过黑区或十字等待，不重扫图；H及逆矩阵由启动时传入。
+// 实际目标限定原图80～139；config.lookahead仍是最大行距，不强求扫到80。
+// 仅裁掉已知近端车头遮挡；黑区在近侧终止、十字等待仍拒绝，不重扫图。
 GuidancePath select_guidance_path(
     const cv::Mat& binary, const StartLine& start, const RoadTrace& observed,
     const CrossStraightPath& cross, const GuidanceBorder& left, const GuidanceBorder& right,

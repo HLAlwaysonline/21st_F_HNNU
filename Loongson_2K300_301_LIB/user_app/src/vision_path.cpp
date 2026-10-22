@@ -335,10 +335,10 @@ bool sample_border_row(const std::vector<cv::Point2f>& points,
 RoadTrace make_road_trace(
     const BorderTrace& raw_left, const BorderTrace& raw_right,
     const std::vector<cv::Point2f>& left, const std::vector<cv::Point2f>& right,
-    const StartLine& start, int image_width, const DebugConfig& config)
+    const StartLine& start, int image_width, const DebugConfig& config, int top_y)
 {
     RoadTrace trace;
-    if (!start.valid || start.y < 0 || image_width <= 0 ||
+    if (!start.valid || start.y < 0 || image_width <= 0 || top_y < 0 || top_y > start.y ||
         start.left_x < 0 || start.right_x >= image_width || start.left_x >= start.right_x ||
         config.min_width < 1 || config.max_shift < 0 ||
         raw_left.stop_reason == BorderStopReason::InvalidSeed ||
@@ -357,7 +357,6 @@ RoadTrace make_road_trace(
     for (const auto* path : {&left, &right})
         for (const auto p : *path)
             if (!std::isfinite(p.x) || !std::isfinite(p.y)) return trace;
-    const int top_y = std::max(0, start.y - kScanRows + 1);
     // 按轮廓行走顺序取每行首次出现的边点；回折支路不能覆盖近端边界。
     // 缺失保留-1，不将默认图像边框或短时外推冒充实测边线。
     const auto rows = [&](const BorderTrace& border) {

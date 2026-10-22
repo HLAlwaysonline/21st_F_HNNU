@@ -40,7 +40,7 @@ void draw_guidance_path(cv::Mat& image,
 {
     const int target_y = guidance.result.target_y;
     if (image.empty() || image.type() != CV_8UC3) return;
-    const auto draw = [&](const auto& points, const cv::Scalar& color, std::size_t count)
+    const auto draw = [&](const auto& points, const cv::Scalar& color, std::size_t count, bool center = false)
     {
         std::vector<cv::Point> pixels;
         pixels.reserve(count);
@@ -51,6 +51,7 @@ void draw_guidance_path(cv::Mat& image,
                 p.x < 0 || p.x > image.cols - 1 || p.y < 0 || p.y > image.rows - 1) return;
             cv::Point pixel(static_cast<int>(std::lround(p.x)),
                             static_cast<int>(std::lround(p.y)));
+            if (center && vehicle_occluded(pixel.x, pixel.y)) { pixels.clear(); continue; }
             pixels.push_back(pixel);
         }
         if (pixels.size() > 1) cv::polylines(image, pixels, false, color, 1, cv::LINE_8);
@@ -71,9 +72,12 @@ void draw_guidance_path(cv::Mat& image,
     const cv::Scalar green(0, 255, 0);
     if (guidance.result.valid) switch (guidance.result.source)
     {
-    case PathSource::ObservedPair: draw(observed.center, green, observed.center.size()); break;
-    case PathSource::CrossStraight: draw(cross.trace.center, green, cross.trace.center.size()); break;
-    case PathSource::LeftNormal: case PathSource::RightNormal: draw(guidance.center, green, guidance.center.size()); break;
+    case PathSource::ObservedPair:
+        if (guidance.center.empty()) draw(observed.center, green, observed.center.size(), true);
+        else draw(guidance.center, green, guidance.center.size(), true);
+        break;
+    case PathSource::CrossStraight: draw(cross.trace.center, green, cross.trace.center.size(), true); break;
+    case PathSource::LeftNormal: case PathSource::RightNormal: draw(guidance.center, green, guidance.center.size(), true); break;
     default: break;
     }
     if (target_y < 0 || target_y >= image.rows) return;
@@ -87,15 +91,21 @@ void draw_guidance_path(cv::Mat& image,
 
 namespace
 {
-constexpr int kMinimumLookahead = 40; // 本帧至少有40行前瞻；用户指定更短值时不反向加长。
+bool center_occluded(cv::Point p)
+{
+    // 三点白色核验窗口碰到遮挡也不可观测；不把它算作道路证据。
+    return vehicle_occluded(p.x - 1, p.y) || vehicle_occluded(p.x, p.y) ||
+           vehicle_occluded(p.x + 1, p.y);
+}
 
 bool white_connection(const cv::Mat& binary, cv::Point from, cv::Point to)
 {
     for (int dx = -1; dx <= 1; ++dx)
-        if (road_pixel_at(binary, to.x + dx, to.y) != kRoadWhite) return false;
+        if (vehicle_occluded(to.x + dx, to.y) ||
+            road_pixel_at(binary, to.x + dx, to.y) != kRoadWhite) return false;
     cv::LineIterator pixels(binary, from, to, 8);
     for (int i = 0; i < pixels.count; ++i, ++pixels)
-        if (**pixels != kRoadWhite) return false;
+        if (vehicle_occluded(pixels.pos().x, pixels.pos().y) || **pixels != kRoadWhite) return false;
     return true;
 }
 
@@ -108,7 +118,8 @@ GuidancePath nearer_pair(const cv::Mat& binary, const StartLine& start, const Ro
     if (trace.left.front() != cv::Point(start.left_x, start.y) ||
         trace.right.front() != cv::Point(start.right_x, start.y)) return output;
     const int distance = static_cast<int>(std::min<std::size_t>(config.lookahead, count - 1));
-    if (distance < std::min(config.lookahead, kMinimumLookahead)) return output;
+    if (start.y - distance > kTargetNearY) return output;
+    int last = -1;
     for (int i = 0; i <= distance; ++i)
     {
         const auto l = trace.left[i], r = trace.right[i], c = trace.center[i];
@@ -117,20 +128,27 @@ GuidancePath nearer_pair(const cv::Mat& binary, const StartLine& start, const Ro
             r.x <= 0 || r.x >= binary.cols - 1 || l.x > r.x ||
             r.x - l.x + 1 < config.min_width || c.x != (l.x + r.x) / 2) return {};
         const cv::Point pixel((l.x + r.x + 1) / 2, y);
-        const cv::Point previous = i ? cv::Point(
-            (trace.left[i - 1].x + trace.right[i - 1].x + 1) / 2, y + 1) : pixel;
+        if (center_occluded(pixel)) { output.center.clear(); last = -1; continue; }
+        const cv::Point previous = last >= 0 ? cv::Point(
+            (trace.left[last].x + trace.right[last].x + 1) / 2, y + 1) : pixel;
         if (std::abs(pixel.x - previous.x) > config.max_shift ||
-            !white_connection(binary, previous, pixel)) return {};
+            !white_connection(binary, previous, pixel)) break;
+        output.center.emplace_back(static_cast<float>(pixel.x), static_cast<float>(y));
+        last = i;
     }
-    output.result = make_vision_result(trace, start, distance, binary.cols, frame, timestamp);
-    output.reason = "PAIR_NEAR";
+    if (last < 0 || start.y - last > kTargetNearY) return {};
+    output.result = make_vision_result(trace, start, last, binary.cols, frame, timestamp);
+    output.result.valid_rows = static_cast<int>(output.center.size());
+    output.reason = last == config.lookahead ? "OBSERVED_PAIR" : "PAIR_NEAR";
     return output;
 }
 
 BorderTrace trusted_segment(const GuidanceBorder& border)
 {
     BorderTrace segment;
-    const auto count = observed_border_size(border.raw);
+    auto count = observed_border_size(border.raw);
+    for (std::size_t i = 0; i < count; ++i)
+        if (vehicle_occluded(border.raw.points[i].x, border.raw.points[i].y)) { count = i; break; }
     if (count < 3 || border.path.empty() || border.corners.size() != border.types.size())
         return segment;
     std::size_t begin = 0, end = count;
@@ -185,33 +203,32 @@ GuidancePath normal_path(const cv::Mat& binary, const StartLine& start,
     const int target_y = start.y - config.lookahead;
     // 允许法线近端落在起始行下方；只使用它与有效ROI相交的连续部分。
     const int near_y = std::min(start.y, static_cast<int>(std::floor(center.front().y)));
-    // 不能只靠前瞻附近的一小截白线恢复路径：至少覆盖近端至前瞻跨度的3/4。
-    // 允许法线偏移造成少量近端缩短，不外推补齐；保守拒绝远处上角孤段。
-    if (near_y < start.y - config.lookahead / 4) return output;
     std::size_t index = 0;
     float target_x = -1;
     for (int y = near_y; y >= target_y; --y)
     {
         float x = -1;
         if (!sample_border_row(center, index, y, x)) break;
-        if (x < 1 || x > binary.cols - 2) return {};
+        if (x < 1 || x > binary.cols - 2) break;
         const cv::Point pixel(static_cast<int>(std::lround(x)), y);
+        if (center_occluded(pixel)) { output.center.clear(); target_x = -1; continue; }
         cv::Point previous = pixel;
         if (!output.center.empty())
         {
             previous = cv::Point(static_cast<int>(std::lround(output.center.back().x)), y + 1);
-            if (std::abs(x - output.center.back().x) > config.max_shift) return {};
+            if (std::abs(x - output.center.back().x) > config.max_shift) break;
         }
-        // 连线穿过黑块/无效区也拒绝，不跳过坏行再接后面的白段。
-        if (!white_connection(binary, previous, pixel)) return {};
+        // 遇到黑块/无效区在近侧终止，不跳过坏行再接后面的白段。
+        if (!white_connection(binary, previous, pixel)) break;
         output.center.emplace_back(x, static_cast<float>(y));
         target_x = x;
     }
     if (output.center.empty()) return {};
     const int actual_y = static_cast<int>(output.center.back().y);
-    const int actual_lookahead = start.y - actual_y;
-    if (actual_lookahead < std::min(config.lookahead, kMinimumLookahead) ||
-        near_y < start.y - actual_lookahead / 4) return {};
+    // 遮挡不算可见支持；以车头上方近端为参考，保留3/4覆盖要求。
+    const int visible_near = std::min(start.y, kVehicleTopY - 1);
+    if (actual_y < kTargetFarY || actual_y > kTargetNearY ||
+        output.center.front().y < visible_near - (visible_near - actual_y) / 4) return {};
     auto& result = output.result;
     result.frame = frame; result.timestamp_ms = timestamp;
     result.valid = result.target_found = true;
@@ -266,31 +283,62 @@ GuidancePath select_guidance_path(
     const cv::Mat& H, const cv::Mat& inverse, const DebugConfig& config,
     std::uint64_t frame, std::uint64_t timestamp, int top_y)
 {
-    auto output = select_guidance_path(binary, start, observed, cross, config, frame, timestamp, top_y);
-    if (output.result.valid || std::strcmp(output.reason, "NO_PAIR") != 0) return output;
-    auto pair = nearer_pair(binary, start, observed, config, frame, timestamp);
+    auto bounded = config;
+    if (start.valid && valid_debug_config(config, binary.rows))
+        bounded.lookahead = std::min(config.lookahead, start.y - kTargetFarY);
+    auto output = select_guidance_path(binary, start, observed, cross, bounded, frame, timestamp, top_y);
+    if (std::strcmp(output.reason, "BAD_INPUT") == 0) return output;
+    if (output.result.target_y > kTargetNearY)
+    {
+        output.result.valid = false; output.result.source = PathSource::None;
+        output.reason = "TARGET_RANGE"; return output;
+    }
+    if (!output.result.valid && cross.candidate &&
+        (cross.reason == CrossReason::Ready || cross.reason == CrossReason::UpperExtension))
+    {
+        const auto count = std::min({cross.trace.left.size(), cross.trace.right.size(), cross.trace.center.size()});
+        if (count)
+        {
+            auto nearer = bounded;
+            nearer.lookahead = static_cast<int>(std::min<std::size_t>(bounded.lookahead, count - 1));
+            if (start.y - nearer.lookahead <= kTargetNearY)
+            {
+                auto confirmed = select_guidance_path(binary, start, observed, cross, nearer, frame, timestamp, top_y);
+                if (confirmed.result.valid && confirmed.result.source == PathSource::CrossStraight) return confirmed;
+            }
+        }
+    }
+    if (output.result.source == PathSource::CrossStraight ||
+        std::strcmp(output.reason, "CROSS_WAIT") == 0 ||
+        (std::strcmp(output.reason, "CENTER_BLOCKED") == 0 && cross.candidate)) return output;
+    auto pair = nearer_pair(binary, start, observed, bounded, frame, timestamp);
+    if (pair.result.valid && pair.result.target_y == start.y - bounded.lookahead) return pair;
+    // 原远目标不成立时，只保留已核验的近端连续前缀，不跨黑区取后段。
+    if (output.result.valid) output.reason = "NO_PAIR";
+    output.result.valid = false; output.result.source = PathSource::None;
     const auto fallback = [&]() { return pair.result.valid ? pair : output; };
     if (H.type() != CV_64FC1 || H.size() != cv::Size(3, 3) || !cv::checkRange(H) ||
         inverse.type() != CV_64FC1 || inverse.size() != cv::Size(3, 3) || !cv::checkRange(inverse))
         return fallback();
     const auto l = trusted_segment(left), r = trusted_segment(right);
-    const auto reaches_target = [&](const BorderTrace& segment, int distance) {
+    const auto reaches_target = [&](const BorderTrace& segment, int target_y) {
+        const int visible_near = std::min(start.y, kVehicleTopY - 1);
         if (segment.points.size() < 3 ||
-            segment.points.front().y < start.y - distance / 4) return false;
+            segment.points.front().y < visible_near - (visible_near - target_y) / 4) return false;
         return std::any_of(segment.points.begin(), segment.points.end(),
-            [&](cv::Point p) { return p.y <= start.y - distance; });
+            [&](cv::Point p) { return p.y <= target_y; });
     };
-    bool use_left = reaches_target(l, config.lookahead), use_right = reaches_target(r, config.lookahead);
+    bool use_left = reaches_target(l, start.y - bounded.lookahead),
+         use_right = reaches_target(r, start.y - bounded.lookahead);
     // 优先保留能覆盖原前瞻的唯一可信侧；双方都不够远时才检验近前瞻。
     if (!use_left && !use_right)
     {
-        const int minimum = std::min(config.lookahead, kMinimumLookahead);
-        use_left = reaches_target(l, minimum); use_right = reaches_target(r, minimum);
+        use_left = reaches_target(l, kTargetNearY); use_right = reaches_target(r, kTargetNearY);
     }
     // ponytail: 只处理唯一可信侧；两侧都能覆盖却配对失败时，不用单边绕过原保护。
     if (use_left == use_right) return fallback();
     auto single = normal_path(binary, start, use_left ? l : r, use_left,
-        H, inverse, config, frame, timestamp, top_y);
+        H, inverse, bounded, frame, timestamp, top_y);
     if (single.result.valid && (!pair.result.valid || single.result.target_y < pair.result.target_y))
         return single;
     return fallback();

@@ -15,65 +15,6 @@
 
 namespace vision
 {
-//========在二值图像中查找起始线=========
-StartLine find_start_line(
-    const cv::Mat& binary,
-    int bottom_skip,
-    int min_width
-    )
-    {
-        StartLine result;
-
-        if (binary.empty() ||
-            binary.type() != CV_8UC1 ||
-            bottom_skip < 0 ||
-            bottom_skip >= binary.rows ||
-            min_width <= 0)
-        {
-            return result;
-        }
-
-        result.y = binary.rows - 1 - bottom_skip;
-        const int image_center = binary.cols / 2;
-
-        int best_width = 0;
-        int best_distance = binary.cols + 1;
-
-        for (int x = 0; x < binary.cols;)
-        {
-            if (binary.at<unsigned char>(result.y, x) == 0)
-            {
-                ++x;
-                continue;
-            }
-
-            const int left = x;
-
-            while (x < binary.cols &&
-                binary.at<unsigned char>(result.y, x) != 0)
-            {
-                ++x;
-            }
-
-            const int right = x - 1;
-            const int width = right - left + 1;
-            const int distance =
-                std::abs((left + right) / 2 - image_center);
-
-            if (width >= min_width &&
-                (width > best_width ||
-                (width == best_width && distance < best_distance)))
-            {
-                result.valid = true;
-                result.left_x = left;
-                result.right_x = right;
-                best_width = width;
-                best_distance = distance;
-            }
-        }
-
-        return result;
-    }
 
 
 
@@ -213,7 +154,7 @@ bool stream_gray_http(void (*on_frame)(),
                     upright, binary, config.auto_threshold ? 0.0 : config.threshold,
                     255, cv::THRESH_BINARY | (config.auto_threshold ? cv::THRESH_OTSU : 0));
                 const auto start = find_start_line(binary, config.bottom_skip, config.min_width);
-                const int border_top_y = std::max(0, start.y - kScanRows + 1);
+                const int border_top_y = kScanTopY;
                 BorderTrace left_border, right_border;
                 trace_borders(binary, start, left_border, right_border, border_top_y);
                 const auto left_path = process_border(left_border);
@@ -223,7 +164,7 @@ bool stream_gray_http(void (*on_frame)(),
                 const auto left_types = classify_corners(left_path, left_corners);
                 const auto right_types = classify_corners(right_path, right_corners);
                 const auto trace = make_road_trace(
-                    left_border, right_border, left_path, right_path, start, binary.cols, config);
+                    left_border, right_border, left_path, right_path, start, binary.cols, config, border_top_y);
                 const auto cross = cross_tracker.update(
                     binary, start, left_path, right_path,
                     cross_entry_corner(left_path, left_corners, left_types),

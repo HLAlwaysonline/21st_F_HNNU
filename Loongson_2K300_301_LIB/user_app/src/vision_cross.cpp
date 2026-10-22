@@ -51,9 +51,16 @@ CrossReason append_row(const cv::Mat& binary, RoadTrace& trace, int y,
     const int center = (l + r) / 2;
     if (!trace.center.empty() && std::abs(center - trace.center.back().x) > config.max_shift)
         return CrossReason::BadGeometry;
+    int visible = 0;
     for (int i = 1; i <= 5; ++i)
-        if (binary.at<unsigned char>(y, l + (r - l) * i / 6) != kRoadWhite)
+    {
+        const int x = l + (r - l) * i / 6;
+        if (vehicle_occluded(x, y)) continue; // 不可观测，不计作白色；其余样本仍核验。
+        if (binary.at<unsigned char>(y, x) != kRoadWhite)
             return CrossReason::Blocked;
+        ++visible;
+    }
+    if (!visible) return CrossReason::Blocked;
     trace.left.emplace_back(l, y); trace.right.emplace_back(r, y);
     trace.center.emplace_back(center, y);
     return CrossReason::Ready;

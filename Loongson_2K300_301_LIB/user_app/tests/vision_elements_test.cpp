@@ -26,9 +26,10 @@ int main()
 {
     vision::DebugConfig config;
     assert(vision::valid_debug_config(config));
-    config.lookahead = 129;
+    assert(config.bottom_skip == 0 && config.lookahead == 159);
+    config.lookahead = 189;
     assert(vision::valid_debug_config(config));
-    config.lookahead = 130;
+    config.lookahead = 190;
     assert(!vision::valid_debug_config(config));
     config.lookahead = 80;
     config.bottom_skip = 240;
