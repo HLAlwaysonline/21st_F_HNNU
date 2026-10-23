@@ -48,7 +48,8 @@ int main()
     const auto rc=find_corner_candidates(calculate_border_turns(crp),false);
     const auto lt=classify_corners(clp,lc),rt=classify_corners(crp,rc);
     CrossTracker tracker;
-    const auto cross=tracker.update(crossing,cross_seed,clp,crp,
+    const auto cross_pair=make_road_trace(l,r,clp,crp,cross_seed,160,config,25);
+    const auto cross=tracker.update(crossing,cross_seed,clp,crp,cross_pair,
         cross_entry_corner(clp,lc,lt),cross_entry_corner(crp,rc,rt),config,RingPhase::Normal,2,1033,25);
     std::cout<<"native cross: "<<cross_reason_name(cross.reason)<<'\n';
     assert(cross.reason==CrossReason::Ready);
@@ -56,6 +57,40 @@ int main()
         {l,clp,lc,lt},{r,crp,rc,rt},{},{},config,2,1033,25);
     assert(cross_path.result.valid && cross_path.result.target_y==65);
     assert(cross_path.result.source==PathSource::CrossStraight);
+    assert(cross.phase==CrossPhase::FourCorners);
+    // 原生160整链：上角续接→出口双边稳定三帧→退出；一帧恢复不算通过。
+    const auto run_cross=[&](const cv::Mat& current, std::uint64_t frame, CrossPhase expected) {
+        const auto s=find_start_line(current,config.bottom_skip,config.min_width);
+        BorderTrace a,b; trace_borders(current,s,a,b,25);
+        const auto ap=process_border(a,current.size()),bp=process_border(b,current.size());
+        const auto ac=find_corner_candidates(calculate_border_turns(ap),true);
+        const auto bc=find_corner_candidates(calculate_border_turns(bp),false);
+        const auto at=classify_corners(ap,ac),bt=classify_corners(bp,bc);
+        const auto pair=make_road_trace(a,b,ap,bp,s,160,config,25);
+        const auto cr=tracker.update(current,s,ap,bp,pair,cross_entry_corner(ap,ac,at),
+            cross_entry_corner(bp,bc,bt),config,RingPhase::Normal,frame,1000+30*frame,25);
+        const auto g=select_guidance_path(current,s,pair,cr,{a,ap,ac,at},{b,bp,bc,bt},
+            {},{},config,frame,1000+30*frame,25);
+        assert(cr.phase==expected && g.result.valid && g.result.target_y==65);
+        assert(g.result.source==(expected==CrossPhase::UpperContinuation ?
+            PathSource::CrossStraight : PathSource::ObservedPair));
+        for(const auto p:g.center) {
+            assert(p.y>=25 && p.y<=s.y && !vehicle_occluded(std::lround(p.x),p.y,current.size()));
+            assert(current.at<unsigned char>(int(p.y),int(std::lround(p.x)))==255);
+        }
+    };
+    auto entered=crossing.clone(); entered.rowRange(71,120).setTo(255);
+    run_cross(entered,3,CrossPhase::UpperContinuation);
+    for(int upper_y:{67,82}) {
+        // 独立直线出口，角点逐步接近起扫行。
+        cv::Mat moving(120,160,CV_8UC1,cv::Scalar(0));
+        moving.colRange(55,106).setTo(255); moving.rowRange(upper_y,120).setTo(255);
+        run_cross(moving,upper_y==67?4:5,CrossPhase::UpperContinuation);
+    }
+    cv::Mat exited(120,160,CV_8UC1,cv::Scalar(0)); exited.colRange(55,106).setTo(255);
+    run_cross(exited,6,CrossPhase::ExitRecovery);
+    run_cross(exited,7,CrossPhase::ExitRecovery);
+    run_cross(exited,8,CrossPhase::Normal);
     // 原生单边/画框连接走同一正式入口，保留穿黑与十字等待保护。
     const auto H=make_ground_homography({{67.245f,62.945f},{88.815f,62.285f},
         {92.115f,74.235f},{64.70f,75.575f}},200,125,image.size());

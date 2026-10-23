@@ -172,7 +172,7 @@ bool stream_gray_http(void (*on_frame)(),
                 const auto trace = make_road_trace(
                     left_border, right_border, left_path, right_path, start, binary.cols, config, border_top_y);
                 const auto cross = cross_tracker.update(
-                    binary, start, left_path, right_path,
+                    binary, start, left_path, right_path, trace,
                     cross_entry_corner(left_path, left_corners, left_types),
                     cross_entry_corner(right_path, right_corners, right_types),
                     config, RingPhase::Normal, frame_number + 1, timestamp_ms, border_top_y);
@@ -203,6 +203,7 @@ bool stream_gray_http(void (*on_frame)(),
                             << " processing_us=" << processing_us
                             << " guide=" << guidance.reason
                             << " cross=" << cross_reason_name(cross.reason)
+                            << " cross_phase=" << cross_phase_name(cross.phase)
                             << " valid=" << path.valid
                             << " deviation_px=" << (path.valid ? path.deviation_x2 / 2.0 : 0) << '\n';
                 }
@@ -220,7 +221,8 @@ bool stream_gray_http(void (*on_frame)(),
                         cv::putText(overlay, std::string("GUIDE ") + guidance.reason,
                             {3, 8}, cv::FONT_HERSHEY_SIMPLEX, 0.25,
                             path.valid ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 1);
-                        cv::putText(overlay, std::string("CROSS ") + cross_reason_name(cross.reason),
+                        cv::putText(overlay, std::string("CROSS ") + cross_phase_name(cross.phase) +
+                            "/" + cross_reason_name(cross.reason),
                             {3, 17}, cv::FONT_HERSHEY_SIMPLEX, 0.25, cv::Scalar(255, 255, 255), 1);
                         const std::string deviation = path.valid
                             ? cv::format("DEV %+.1f", path.deviation_x2 / 2.0) : "DEV INVALID";

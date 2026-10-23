@@ -24,7 +24,7 @@ int main()
         const auto lt=classify_corners(lp,lc),rt=classify_corners(rp,rc);
         const auto trace=make_road_trace(left,right,lp,rp,seed,160,config,25);
         CrossTracker tracker;
-        auto cross=tracker.update(binary,seed,lp,rp,
+        auto cross=tracker.update(binary,seed,lp,rp,trace,
             cross_entry_corner(lp,lc,lt),cross_entry_corner(rp,rc,rt),config,RingPhase::Normal,1,1000,25);
         if(fault==Fault::CrossWait) {
             cross.candidate=true; cross.entry_y=75; cross.reason=CrossReason::NoUpper;

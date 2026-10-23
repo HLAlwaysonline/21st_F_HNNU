@@ -81,7 +81,7 @@ int main()
             const auto lt = classify_corners(lp, lc), rt = classify_corners(rp, rc);
             const auto pair = make_road_trace(l, r, lp, rp, seed, 320, cfg, 50);
             CrossTracker tracker;
-            const auto cr = tracker.update(image, seed, lp, rp,
+            const auto cr = tracker.update(image, seed, lp, rp, pair,
                 cross_entry_corner(lp, lc, lt), cross_entry_corner(rp, rc, rt),
                 cfg, RingPhase::Normal, 12, 3456, 50);
             return select_guidance_path(image, seed, pair, cr, {l,lp,lc,lt}, {r,rp,rc,rt},

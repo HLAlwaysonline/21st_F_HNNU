@@ -54,7 +54,7 @@ struct Pipeline
         lower_left = cross_entry_corner(left, lc, ltypes);
         lower_right = cross_entry_corner(right, rc, rtypes);
         observed = make_road_trace(l, r, left, right, start, 320, config);
-        cross = tracker ? tracker->update(image, start, left, right, lower_left, lower_right,
+        cross = tracker ? tracker->update(image, start, left, right, observed, lower_left, lower_right,
             config, phase, frame, 1000 + 30 * frame) :
             recover_cross_straight(image, start, left, right, lower_left, lower_right, config, phase);
         guidance = select_guidance_path(image, start, observed, cross,
@@ -323,11 +323,33 @@ int main()
     CrossTracker tracker;
     Pipeline confirmed(binary, 0, RingPhase::Normal, &tracker, 1);
     assert(confirmed.guidance.result.valid);
+    assert(confirmed.cross.phase == CrossPhase::FourCorners);
     auto entered = binary.clone(); entered.rowRange(141, 240).setTo(255);
     Pipeline continuation(entered, 0, RingPhase::Normal, &tracker, 2);
     assert(continuation.guidance.result.valid &&
            continuation.guidance.result.source == PathSource::CrossStraight);
     assert(std::abs(continuation.guidance.result.deviation_x2) <= 2);
+    assert(continuation.cross.phase == CrossPhase::UpperContinuation);
+    // 连续新帧中短暂丢失出口，不得退回普通配对，也不得因500ms身份超时放弃续接。
+    {
+        CrossTracker held_tracker;
+        Pipeline primed(binary, 0, RingPhase::Normal, &held_tracker, 1);
+        const cv::Mat unseen(240, 320, CV_8UC1, cv::Scalar(255));
+        for (std::uint64_t f = 2; f <= 22; ++f)
+        {
+            Pipeline waiting(unseen, 0, RingPhase::Normal, &held_tracker, f);
+            assert(waiting.cross.candidate && !waiting.guidance.result.valid &&
+                   waiting.cross.trace.center.empty());
+            assert(waiting.cross.phase == CrossPhase::UpperContinuation);
+        }
+        Pipeline lost_start(cv::Mat(240, 320, CV_8UC1, cv::Scalar(0)),
+                            0, RingPhase::Normal, &held_tracker, 23);
+        assert(lost_start.cross.phase == CrossPhase::UpperContinuation &&
+               !lost_start.guidance.result.valid && lost_start.cross.trace.center.empty());
+        Pipeline recovered(entered, 0, RingPhase::Normal, &held_tracker, 24);
+        assert(recovered.guidance.result.valid &&
+               recovered.cross.reason == CrossReason::UpperExtension);
+    }
     for (bool lost_left : {false, true})
     {
         CrossTracker partial_tracker;
@@ -345,6 +367,7 @@ int main()
     CrossTracker unconfirmed;
     Pipeline no_history(entered, 0, RingPhase::Normal, &unconfirmed, 1);
     assert(no_history.guidance.result.source != PathSource::CrossStraight);
+    assert(no_history.cross.phase == CrossPhase::Normal);
     // 上角只在ROI内重新观测；不再用起扫行下方的像素延长十字身份。
     std::uint64_t moving_frame = 2;
     for (int upper_y : {135, 165})
@@ -357,6 +380,16 @@ int main()
     }
     Pipeline after_exit(scene(0, 0, false), 0, RingPhase::Normal, &tracker, ++moving_frame);
     assert(after_exit.guidance.result.valid && after_exit.guidance.result.source == PathSource::ObservedPair);
+    assert(after_exit.cross.phase == CrossPhase::ExitRecovery);
+    auto reappeared = scene(0, 0, false); reappeared.rowRange(165, 240).setTo(255);
+    Pipeline interrupted(reappeared, 0, RingPhase::Normal, &tracker, ++moving_frame);
+    assert(interrupted.cross.phase == CrossPhase::UpperContinuation && interrupted.guidance.result.valid);
+    for (int i = 0; i < 3; ++i)
+    {
+        Pipeline recovered(scene(0, 0, false), 0, RingPhase::Normal, &tracker, ++moving_frame);
+        assert(recovered.guidance.result.valid && recovered.guidance.result.source == PathSource::ObservedPair);
+        assert(recovered.cross.phase == (i == 2 ? CrossPhase::Normal : CrossPhase::ExitRecovery));
+    }
     // 当前帧重新估计方向：斜入的出口不能用历史DEV或图像中轴代替。
     CrossTracker angled_tracker;
     const auto angled_image = scene(20, 0.3f);
@@ -376,6 +409,9 @@ int main()
         Pipeline rejected(damaged, 0, fault == 3 ? RingPhase::Inside : RingPhase::Normal,
                           &guarded, fault == 2 ? 30 : 2);
         assert(rejected.guidance.result.source != PathSource::CrossStraight);
+        if (fault < 2)
+            assert(rejected.cross.phase == CrossPhase::UpperContinuation &&
+                   rejected.cross.candidate && !rejected.guidance.result.valid);
     }
     CrossTracker fork_tracker;
     Pipeline fork_confirmed(binary, 0, RingPhase::Normal, &fork_tracker, 1);

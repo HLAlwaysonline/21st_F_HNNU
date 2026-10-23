@@ -162,8 +162,21 @@ const char* cross_reason_name(CrossReason reason)
     case CrossReason::RingActive: return "RING_ACTIVE";
     case CrossReason::Ambiguous: return "AMBIGUOUS";
     case CrossReason::UpperExtension: return "UPPER_EXTEND";
+    case CrossReason::ExitRecovery: return "EXIT_PAIR";
     }
     return "BAD_INPUT";
+}
+
+const char* cross_phase_name(CrossPhase phase)
+{
+    switch (phase)
+    {
+    case CrossPhase::Normal: return "NORMAL";
+    case CrossPhase::FourCorners: return "4PT";
+    case CrossPhase::UpperContinuation: return "UPPER";
+    case CrossPhase::ExitRecovery: return "RECOVER";
+    }
+    return "NORMAL";
 }
 
 CrossStraightPath bridge_cross_corners(const cv::Mat& binary, const StartLine& start,
@@ -305,30 +318,61 @@ CrossStraightPath recover_cross_straight(const cv::Mat& binary,
 
 CrossStraightPath CrossTracker::update(const cv::Mat& binary, const StartLine& start,
     const std::vector<cv::Point2f>& left, const std::vector<cv::Point2f>& right,
+    const RoadTrace& observed,
     cv::Point2f lc, cv::Point2f rc, const DebugConfig& config, RingPhase phase,
     std::uint64_t frame, std::uint64_t timestamp, int top_y)
 {
     auto result = recover_cross_straight(binary, start, left, right, lc, rc, config, phase, top_y);
     const bool discontinuity = frame_ &&
         (frame <= frame_ || timestamp <= timestamp_ || timestamp - timestamp_ > 500);
-    if (discontinuity || !frame || !timestamp || result.reason == CrossReason::BadInput ||
-        result.reason == CrossReason::RingActive) observed_ms_ = 0;
+    if (frame != frame_ + 1) exit_frames_ = 0;
+    if (discontinuity || !frame || !timestamp || binary.type() != CV_8UC1 ||
+        !supported_image_size(binary.size()) || !valid_debug_config(config, binary.rows) ||
+        result.reason == CrossReason::RingActive)
+    {
+        phase_ = CrossPhase::Normal; exit_frames_ = 0;
+        frame_ = frame; timestamp_ = timestamp;
+        return result;
+    }
     frame_ = frame; timestamp_ = timestamp;
-    if (discontinuity || !frame || !timestamp) return result;
     if (result.reason == CrossReason::Ready)
     {
         upper_left_ = result.corners.upper_left; upper_right_ = result.corners.upper_right;
-        observed_ms_ = timestamp;
+        if (phase_ == CrossPhase::Normal) phase_ = CrossPhase::FourCorners;
+        else if (phase_ == CrossPhase::ExitRecovery) phase_ = CrossPhase::UpperContinuation;
+        exit_frames_ = 0;
+        result.phase = phase_;
+        if (phase_ == CrossPhase::UpperContinuation) result.entry_y = start.y;
         return result;
     }
-    // ponytail: 最多保留500ms出口身份供重捕获；从不保存/输出上一帧补线。
-    if (!observed_ms_ || timestamp - observed_ms_ > 500 || result.reason != CrossReason::NoCorners ||
-        (inside(lc, binary) && inside(rc, binary))) return result;
+    if (phase_ == CrossPhase::Normal) return result;
+    // 连续帧只保留阶段和上角位置，不保留旧补线；识别失败不能被当作通过十字。
+    const bool recovering = phase_ == CrossPhase::ExitRecovery;
+    if (recovering || !inside(lc, binary) || !inside(rc, binary)) phase_ = CrossPhase::UpperContinuation;
+    result.phase = phase_;
+    result.candidate = true; result.entry_y = start.y;
+    if (result.reason != CrossReason::NoCorners)
+    { exit_frames_ = 0; return result; }
+    result.reason = CrossReason::NoUpper;
     lc = result.corners.lower_left; rc = result.corners.lower_right;
+    const int exit_y = std::min(start.y - config.lookahead,
+        std::max(top_y, static_cast<int>(std::floor(std::min(upper_left_.y, upper_right_.y) -
+                                                   8 * image_scale(binary.cols)))));
+    bool pair_ready = !inside(lc, binary) && !inside(rc, binary) &&
+        observed.left.size() == observed.right.size() &&
+        observed.left.size() == observed.center.size() &&
+        !observed.center.empty() && observed.left.front() == cv::Point(start.left_x, start.y) &&
+        observed.right.front() == cv::Point(start.right_x, start.y) &&
+        observed.center.back().y <= exit_y;
     cv::Mat reversed;
     cv::flip(binary, reversed, -1);
     unsigned attempts = 0;
-    for (int y = top_y; y <= start.y && y < binary.rows - 16 * image_scale(binary.cols); y += std::max(1, binary.cols / 80))
+    bool upper_seen = false;
+    // 双边已恢复时均匀覆盖其实测段，避免24次预算耗尽而永远无法确认退出。
+    const int seed_top = pair_ready ? std::max(top_y, observed.center.back().y) : top_y;
+    const int row_step = std::max(std::max(1, binary.cols / 80),
+        pair_ready ? (start.y - seed_top + 24) / 24 : 1);
+    for (int y = seed_top; y <= start.y && y < binary.rows - 16 * image_scale(binary.cols); y += row_step)
     {
         CrossStraightPath found;
         for (int x = 1; x < binary.cols - 1; )
@@ -340,26 +384,38 @@ CrossStraightPath CrossTracker::update(const cv::Mat& binary, const StartLine& s
             if (l <= 1 || r >= binary.cols - 1 || r - l + 1 < config.min_width ||
                 binary.at<unsigned char>(y, l - 1) != kRoadBlack ||
                 binary.at<unsigned char>(y, r + 1) != kRoadBlack) continue;
+            // 已有双边时只核验其当前白段，远处桌椅/相邻赛道不占用24次预算。
+            if (pair_ready && (start.y - y >= static_cast<int>(observed.center.size()) ||
+                observed.center[start.y - y].x < l || observed.center[start.y - y].x > r)) continue;
             // 只重捕获已确认出口附近的白段；不为两旁杂白消耗轮廓跟踪预算。
             if (r < upper_left_.x - 64 * image_scale(binary.cols) || l > upper_right_.x + 64 * image_scale(binary.cols)) continue;
             // ponytail: 续行最多24个闭合出口种子；12个会截断实拍F219的合法出口。
-            if (++attempts > 24) return result;
+            if (++attempts > 24) { exit_frames_ = 0; return result; }
             BorderTrace fl, fr;
             trace_borders(reversed, {true, binary.rows - 1 - y, binary.cols - 1 - r, binary.cols - 1 - l}, fl, fr, binary.rows - 1 - start.y);
             std::vector<cv::Point2f> far_left, far_right;
             const auto ul = far_corner(fr, false, binary.size(), &far_left);
-            if (!inside(ul, binary) || ul.y < y + 8 * image_scale(binary.cols) || cv::norm(ul - upper_left_) > 64 * image_scale(binary.cols)) continue;
             const auto ur = far_corner(fl, true, binary.size(), &far_right);
-            if (!inside(ur, binary) || ur.y < y + 8 * image_scale(binary.cols) || cv::norm(ur - upper_right_) > 64 * image_scale(binary.cols)) continue;
+            // 上角应逐渐接近起扫行；避免把远处新弯道的角点续认成旧上角。
+            const bool have_left = inside(ul, binary) && ul.y >= y + 8 * image_scale(binary.cols) &&
+                ul.y >= upper_left_.y - 8 * image_scale(binary.cols) &&
+                cv::norm(ul - upper_left_) <= 64 * image_scale(binary.cols);
+            const bool have_right = inside(ur, binary) && ur.y >= y + 8 * image_scale(binary.cols) &&
+                ur.y >= upper_right_.y - 8 * image_scale(binary.cols) &&
+                cv::norm(ur - upper_right_) <= 64 * image_scale(binary.cols);
+            upper_seen = upper_seen || have_left || have_right;
+            if (!have_left || !have_right) continue;
             const auto candidate = extend_exit(binary, start, left, right, lc, rc,
                 ul, ur, far_left, far_right, config, y);
-            if (candidate.reason != CrossReason::UpperExtension) continue;
+            if (candidate.reason != CrossReason::UpperExtension)
+            { result.reason = candidate.reason; continue; }
             if (found.reason == CrossReason::UpperExtension &&
                 (cv::norm(found.corners.upper_left - ul) > 12 * image_scale(binary.cols) ||
                  cv::norm(found.corners.upper_right - ur) > 12 * image_scale(binary.cols)))
             {
                 result.reason = CrossReason::Ambiguous;
                 result.candidate = true; result.entry_y = start.y;
+                exit_frames_ = 0;
                 return result;
             }
             found = candidate;
@@ -367,11 +423,29 @@ CrossStraightPath CrossTracker::update(const cv::Mat& binary, const StartLine& s
         if (found.reason == CrossReason::UpperExtension)
         {
             upper_left_ = found.corners.upper_left; upper_right_ = found.corners.upper_right;
-            observed_ms_ = timestamp;
+            exit_frames_ = 0;
+            found.phase = phase_;
             return found;
         }
     }
-    return result; // 未确认不锁住普通当前帧路线，也不宣称通过十字。
+    // 上角不再可见后，只用本帧实测双边确认出口；不能用贴框、单边或推断线计数。
+    // 核验到目标行及上次两上角前方，避免仅近端一小段恢复便退出。
+    pair_ready = pair_ready && !upper_seen;
+    RoadTrace checked;
+    for (std::size_t i = 0; pair_ready && i < observed.center.size(); ++i)
+    {
+        const auto l = observed.left[i], r = observed.right[i];
+        if (l.y < exit_y) break;
+        pair_ready = l.y == start.y - static_cast<int>(i) && r.y == l.y &&
+            append_row(binary, checked, l.y, l.x, r.x, config) == CrossReason::Ready;
+    }
+    if (!pair_ready) { exit_frames_ = 0; return result; }
+    exit_frames_ = recovering ? exit_frames_ + 1 : 1;
+    phase_ = exit_frames_ >= 3 ? CrossPhase::Normal : CrossPhase::ExitRecovery;
+    result.phase = phase_;
+    result.reason = phase_ == CrossPhase::Normal ? CrossReason::NoCorners : CrossReason::ExitRecovery;
+    result.candidate = false;
+    return result;
 }
 
 VisionResult select_cross_result(const CrossStraightPath& cross, const RoadTrace& observed,

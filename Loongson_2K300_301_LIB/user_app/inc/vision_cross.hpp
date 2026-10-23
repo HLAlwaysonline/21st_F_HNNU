@@ -8,8 +8,9 @@ namespace vision
 enum class CrossReason : std::uint8_t
 {
     NoCorners, BadInput, NoApproach, BadGeometry, NoUpper, Blocked, Ready, RingActive, Ambiguous,
-    UpperExtension
+    UpperExtension, ExitRecovery
 };
+enum class CrossPhase : std::uint8_t { Normal, FourCorners, UpperContinuation, ExitRecovery };
 struct CrossCorners
 {
     cv::Point2f lower_left{-1, -1}, lower_right{-1, -1};
@@ -18,6 +19,7 @@ struct CrossCorners
 struct CrossStraightPath
 {
     CrossReason reason = CrossReason::NoCorners;
+    CrossPhase phase = CrossPhase::Normal;
     bool candidate = false;
     int entry_y = -1, exit_y = -1;
     CrossCorners corners;
@@ -39,7 +41,7 @@ CrossStraightPath bridge_cross_corners(
 
 // 从远端闭合白段反向跟踪上角；原图和近处轮廓不改、不缓存旧帧。
 // 入环/环内不抢路；出环阶段允许共用此模块，仍须找到本帧四角。
-// 起点碰边缺下角时，允许从完整画面近处的外侧黑白边界补取；不借车头内侧边。
+// 所有角点搜索都限制在top_y到起扫行，不搜索跳过的底部区域。
 CrossStraightPath recover_cross_straight(
     const cv::Mat& binary, const StartLine& start,
     const std::vector<cv::Point2f>& left, const std::vector<cv::Point2f>& right,
@@ -52,6 +54,7 @@ VisionResult select_cross_result(
     const StartLine& start, const DebugConfig& config,
     int image_width, std::uint64_t frame, std::uint64_t timestamp_ms);
 const char* cross_reason_name(CrossReason reason);
+const char* cross_phase_name(CrossPhase phase);
 
 // 连续帧十字入口；先四角确认，再用本帧出口边线衔接，绝不缓存旧路线。
 class CrossTracker
@@ -59,11 +62,14 @@ class CrossTracker
 public:
     CrossStraightPath update(const cv::Mat& binary, const StartLine& start,
         const std::vector<cv::Point2f>& left, const std::vector<cv::Point2f>& right,
+        const RoadTrace& observed,
         cv::Point2f lower_left, cv::Point2f lower_right, const DebugConfig& config,
         RingPhase phase, std::uint64_t frame, std::uint64_t timestamp_ms, int top_y = 60);
 private:
     cv::Point2f upper_left_{-1, -1}, upper_right_{-1, -1};
-    std::uint64_t frame_ = 0, timestamp_ = 0, observed_ms_ = 0;
+    std::uint64_t frame_ = 0, timestamp_ = 0;
+    CrossPhase phase_ = CrossPhase::Normal;
+    unsigned exit_frames_ = 0;
 };
 }
 #endif
