@@ -95,7 +95,7 @@ int main()
         assert(clear.center.back().y == 50); // 不能在前瞻130行截断。
         cfg.lookahead = 10;
         const auto independent = run(camera);
-        assert(independent.center == clear.center && independent.result.target_y == 130);
+        assert(independent.center == clear.center && independent.result.target_y == 174);
         cfg.lookahead = 54;
         assert(cv::norm(camera, unchanged, cv::NORM_INF) == 0);
         auto blocked = camera.clone(); blocked.row(170).setTo(0);
@@ -115,6 +115,7 @@ int main()
         assert(!run(blocked).result.valid); // 不能输出140行及更近的目标。
         // 单边也走正式入口：忽略车头近端、维持白区连续性、不能把遮挡算作支持。
         const StartLine seed{true,239,80,240};
+        cfg.bottom_skip = 0; cfg.lookahead = 109; // 显式指定239起点到130目标。
         BorderTrace left, absent;
         left.stop_reason = BorderStopReason::ReachedLimit;
         for (int y=239; y>=50; --y) left.points.emplace_back(80,y);
@@ -276,7 +277,7 @@ int main()
     assert(p.result.target_y == 124 && std::string(p.reason) == "NO_PAIR");
     config.lookahead = std::numeric_limits<int>::max();
     assert(!select().result.valid && std::string(select().reason) == "BAD_INPUT");
-    config.lookahead = 65;
+    config.lookahead = 59; // 此组显式选择189−59=130行。
     BorderTrace only_left, missing;
     only_left.stop_reason = BorderStopReason::ReachedLimit;
     for (int y = 189; y >= 60; --y) only_left.points.emplace_back(80, y);
@@ -354,8 +355,8 @@ int main()
     binary.at<unsigned char>(124, 130) = 255;
     config.lookahead = 10;
     const auto explicit_short = fallback({short_left, short_filtered, empty_turns, empty_types}, absent);
-    assert(!explicit_short.result.valid && !explicit_short.center.empty() && explicit_short.result.target_y == 130);
-    config.lookahead = 65;
+    assert(explicit_short.result.valid && !explicit_short.center.empty() && explicit_short.result.target_y == 179);
+    config.lookahead = 59;
     binary.row(150).setTo(0);
     assert(!fallback(left_view, absent).result.valid); // 不穿过黑色岛心。
     binary.colRange(80, 181).setTo(255);

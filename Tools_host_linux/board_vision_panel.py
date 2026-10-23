@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
@@ -25,7 +25,7 @@ class BoardVisionDialog(QDialog):
 
     def __init__(self, canvas_class, parent=None,
                  debug_port: int = 8091, image_port: int = 8081,
-                 embedded: bool = False) -> None:
+                 embedded: bool = False, config_path: Path | None = None) -> None:
         super().__init__(parent)
         if embedded:
             self.setWindowFlags(Qt.Widget)
@@ -51,6 +51,8 @@ class BoardVisionDialog(QDialog):
         self._initial_state = True
         self.applied_config: tuple[int, ...] | None = None
         self._pending_apply: tuple[int, ...] | None = None
+        self._pending_save: tuple[int, ...] | None = None
+        self.config_path = config_path or Path("/home/hl/05_AI/01_codex/03_Data/vision-host/board_vision_params.json")
         self._error_text = ""
         self.image_fps = 0.0
         self._image_count = 0
@@ -140,18 +142,18 @@ class BoardVisionDialog(QDialog):
         self.bottom = self._spin(0, 93, 27)
         self.width = self._spin(1, 160, 6)
         self.shift = self._spin(1, 160, 18)
-        self.lookahead = self._spin(65, 65, 65)
-        self.lookahead.setReadOnly(True)
+        self.lookahead = self._spin(24, 118, 24)
+        self.lookahead.setSpecialValueText("未设置")
         self.threshold.setToolTip("固定二值化阈值；开启大津法时使用板端自动计算值")
         self.bottom.setToolTip("160×120原生图；默认跳过底部27行，从92行最宽白段起扫到25行")
         self.width.setToolTip("允许跟踪的连续白色区域最小宽度，单位为原始图像像素")
         self.shift.setToolTip("相邻扫描行的白色区域中心最大位移，单位为像素")
-        self.lookahead.setToolTip("固定前瞻为160×120原图y=65（对应旧图130行）。中线不受前瞻行截断；不足65行时控制无效。协议V2发送原生像素行距，默认92−65=27")
+        self.lookahead.setToolTip("160×120原图的绝对y坐标，越小看得越远；范围为25至起扫行上方。完整中线不受前瞻行截断，缺失目标行时控制无效。保存后电脑及板端重启均恢复该值。")
         self.auto.toggled.connect(lambda checked: self.threshold.setEnabled(not checked))
         self.threshold.setEnabled(not self.auto.isChecked())
         basic_items = (("固定阈值", self.threshold), ("底部跳过行数", self.bottom),
                        ("最小白色宽度", self.width), ("每行最大位移", self.shift),
-                       ("固定前瞻 y", self.lookahead))
+                       ("前瞻行 y", self.lookahead))
         for index, (title, widget) in enumerate(basic_items):
             pair = QHBoxLayout()
             pair.setSpacing(5)
@@ -187,13 +189,17 @@ class BoardVisionDialog(QDialog):
         self.apply_button.setEnabled(False)
         self.apply_button.clicked.connect(self.apply_config)
         parameter_layout.addWidget(self.apply_button)
-        self.save_config_button = QPushButton("保存板端参数文件")
+        self.save_config_button = QPushButton("保存参数到电脑和板端")
+        self.save_config_button.setEnabled(False)
         self.save_config_button.clicked.connect(self.save_config)
         self.load_config_button = QPushButton("读取板端参数文件")
         self.load_config_button.clicked.connect(self.load_config)
         parameter_layout.addWidget(self.save_config_button)
+        self.save_status_label = QLabel("前瞻尚未保存")
+        self.save_status_label.setWordWrap(True)
+        parameter_layout.addWidget(self.save_status_label)
         parameter_layout.addWidget(self.load_config_button)
-        note = QLabel("画面和结果来自板端 C++。修改后点击应用；仅本次板端运行有效。\n"
+        note = QLabel("画面和结果来自板端 C++。应用只影响本次运行；保存同时写入电脑和板端，重启后恢复。\n"
                       "扫线为1像素细线，按本帧可靠范围显示；红横线为前瞻行，紫点为有效中线交点。\n"
                       "拐点：紫色 L 为左边，青色 R 为右边；D 下拐点、U 上拐点、? 分类未定。"
                       "需更新板端绘图程序后显示。")
@@ -209,6 +215,12 @@ class BoardVisionDialog(QDialog):
         self.image_timer.setTimerType(Qt.PreciseTimer)
         self.image_timer.timeout.connect(self._poll_image)
         self.image_timer.start(33)
+        if self.config_path.exists():
+            try:
+                self._read_config(self.config_path)
+                self.save_status_label.setText("已读取电脑保存记录；板端值以连接后的结果为准。")
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                self.status_label.setText("保存的参数文件无效；前瞻未设置，请重新设置并保存。")
 
     @staticmethod
     def _spin(minimum: int, maximum: int, value: int) -> QSpinBox:
@@ -254,6 +266,7 @@ class BoardVisionDialog(QDialog):
         self._last_system_timestamp = -1
         self._clear_system_display("等待板端资源监测数据…")
         self.apply_button.setEnabled(False)
+        self.save_config_button.setEnabled(False)
         self.stream_sequence = 0
         self.stream.start(f"http://{host}:{self.image_port}/stream")
         self._get_pending = True
@@ -266,6 +279,7 @@ class BoardVisionDialog(QDialog):
         self.image_fps = 0.0
         self._clear_system_display("板端连接已断开")
         self.apply_button.setEnabled(False)
+        self.save_config_button.setEnabled(False)
         self.stream.stop()
         self.canvas.set_frame(None)
         self.result_label.setText("板端结果：—")
@@ -287,6 +301,7 @@ class BoardVisionDialog(QDialog):
         self.socket.abort()
         self.stream.stop()
         self.apply_button.setEnabled(False)
+        self.save_config_button.setEnabled(False)
         self.canvas.set_frame(None)
         self.status_label.setText(self._error_text)
         if not self.retry_timer.isActive():
@@ -305,10 +320,11 @@ class BoardVisionDialog(QDialog):
         self._get_pending = False
         self.applied_config = None
         self.apply_button.setEnabled(False)
+        self.save_config_button.setEnabled(False)
         self.stream.stop()
         self.socket.abort()
         self._input.clear()
-        self._pending_apply = None
+        self._pending_save = self._pending_apply = None
         self.image_fps = 0.0
         self._last_system_at = 0.0
         self._last_system_timestamp = -1
@@ -321,69 +337,63 @@ class BoardVisionDialog(QDialog):
     def _values(self) -> tuple[int, ...]:
         return (self.threshold.value(), int(self.auto.isChecked()),
                 self.bottom.value(), self.width.value(), self.shift.value(),
-                119 - self.bottom.value() - 65, self.cross.value(), self.ring.value(),
+                119 - self.bottom.value() - self.lookahead.value(), self.cross.value(), self.ring.value(),
                 self.stable.value())
 
+    def _valid_values(self, values: tuple[int, ...]) -> bool:
+        return 25 <= self.lookahead.value() < 119 - self.bottom.value() and values[5] >= 1
+
     def save_config(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(
-            self, "保存板端视觉参数", str(Path.home() / "board_vision_params.json"),
-            "JSON 文件 (*.json)")
-        if not path:
+        values = self._values()
+        if self.socket.state() != QAbstractSocket.ConnectedState:
+            self.status_label.setText("请连接板端后保存，确保电脑与板端都写入成功。")
             return
-        if not path.lower().endswith(".json"):
-            path += ".json"
+        if not self._valid_values(values):
+            self.status_label.setText("前瞻y必须在25至起扫行上方，请先手动设置。")
+            return
+        self._pending_save = self._pending_apply = values
+        self.socket.write(("SAVE " + " ".join(map(str, values)) + "\n").encode("ascii"))
+        self.status_label.setText("正在保存到板端，等待写盘确认…")
+        self.save_status_label.setText("正在保存，等待板端写盘确认…")
+
+    def _read_config(self, path: Path) -> None:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if payload.get("kind") != "board_vision" or payload.get("version") != 3:
+            raise ValueError("需要V3绝对前瞻y参数文件，旧参数文件不能直接应用")
         names = ("threshold", "auto_threshold", "bottom_skip", "min_width",
-                 "max_shift", "lookahead", "cross_expand", "ring_expand", "stable_limit")
-        payload = {"kind": "board_vision", "version": 2,
-                   "parameters": dict(zip(names, self._values()))}
-        try:
-            Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        except OSError as exc:
-            QMessageBox.warning(self, "板端视觉参数", f"保存失败：{exc}")
-            return
-        self.status_label.setText("参数文件已保存；文件中的值是当前表单值。")
+                 "max_shift", "lookahead_y", "cross_expand", "ring_expand", "stable_limit")
+        values = tuple(payload["parameters"][name] for name in names)
+        widgets = (self.threshold, self.auto, self.bottom, self.width,
+                   self.shift, self.lookahead, self.cross, self.ring, self.stable)
+        for value, widget in zip(values, widgets):
+            low, high = (0, 1) if widget is self.auto else (widget.minimum(), widget.maximum())
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError("参数类型或范围不正确")
+        if not 25 <= values[5] < 119 - values[2]:
+            raise ValueError("前瞻y必须在25至起扫行上方")
+        for widget, value in zip(widgets, values):
+            with QSignalBlocker(widget):
+                widget.setChecked(bool(value)) if widget is self.auto else widget.setValue(value)
+        self.threshold.setEnabled(not self.auto.isChecked())
 
     def load_config(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "读取板端视觉参数", str(Path.home()), "JSON 文件 (*.json)")
+            self, "读取板端视觉参数", str(self.config_path.parent), "JSON 文件 (*.json)")
         if not path:
             return
-        names = ("threshold", "auto_threshold", "bottom_skip", "min_width",
-                 "max_shift", "lookahead", "cross_expand", "ring_expand", "stable_limit")
-        widgets = (self.threshold, self.auto, self.bottom, self.width,
-                   self.shift, self.lookahead, self.cross, self.ring, self.stable)
         try:
-            payload = json.loads(Path(path).read_text(encoding="utf-8"))
-            if payload.get("kind") != "board_vision" or payload.get("version") != 2:
-                raise ValueError("需要160×120板端V2参数文件，旧320×240或电脑预览参数不能直接应用")
-            parameters = payload["parameters"]
-            values = tuple(parameters[name] for name in names)
-            for value, widget in zip(values, widgets):
-                low, high = (0, 1) if widget is self.auto else (widget.minimum(), widget.maximum())
-                if widget is self.lookahead:
-                    low, high = 1, 119  # V2文件保存原生行距，界面显示固定行号65。
-                if type(value) is not int or not low <= value <= high:
-                    raise ValueError("参数类型或范围不正确")
-            if values[5] >= 120 - values[2]:
-                raise ValueError("前瞻距离必须小于 120 减去底部跳过行数")
+            self._read_config(Path(path))
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             QMessageBox.warning(self, "板端视觉参数", f"读取失败：{exc}")
             return
-        for widget, value in zip(widgets, values):
-            with QSignalBlocker(widget):
-                if widget is self.auto:
-                    widget.setChecked(bool(value))
-                else:
-                    widget.setValue(value)
-        self.threshold.setEnabled(not self.auto.isChecked())
-        self.status_label.setText("参数已读入表单；前瞻固定为原图65行，参数单位为160×120原生像素。点击“应用参数到板端”后才生效。")
+        self.status_label.setText("参数已读入表单；点击保存可同时写入电脑和板端。")
 
     def apply_config(self) -> None:
         if self.socket.state() != QAbstractSocket.ConnectedState:
             return
         values = self._values()
-        if values[5] < 1 or values[5] >= 120 - values[2]:
-            self.status_label.setText("起扫行必须在固定前瞻65行下方。")
+        if not self._valid_values(values):
+            self.status_label.setText("前瞻y必须在25至起扫行上方，请先手动设置。")
             return
         self._pending_apply = values
         self.socket.write(("SET " + " ".join(map(str, values)) + "\n").encode("ascii"))
@@ -407,11 +417,40 @@ class BoardVisionDialog(QDialog):
         self.system_status_label.setText(message)
 
     def _handle_line(self, line: str) -> None:
-        if line == "BOARDVISION 2":
+        if line == "BOARDVISION 3":
             return
         if line.startswith("ERR "):
-            self._pending_apply = None
+            if self._pending_save is not None:
+                self.save_status_label.setText("板端保存失败；未更新电脑保存记录：" + line)
+            self._pending_save = self._pending_apply = None
             self.status_label.setText("板端拒绝参数：" + line)
+            return
+        if line.startswith("SAVED 3 "):
+            try:
+                saved = tuple(map(int, line.split()[2:]))
+            except ValueError:
+                return
+            if saved != self._pending_save:
+                return
+            self._pending_save = None
+            # Use the acknowledged values, even if the user edited the form in flight.
+            names = ("threshold", "auto_threshold", "bottom_skip", "min_width", "max_shift",
+                     "lookahead_y", "cross_expand", "ring_expand", "stable_limit")
+            values = list(saved)
+            values[5] = 119 - values[2] - values[5]
+            payload = {"kind": "board_vision", "version": 3, "parameters": dict(zip(names, values))}
+            try:
+                self.config_path.parent.mkdir(parents=True, exist_ok=True)
+                target = QSaveFile(str(self.config_path))
+                data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+                if not target.open(QIODevice.WriteOnly) or target.write(data) != len(data) or not target.commit():
+                    raise OSError(target.errorString())
+            except OSError as exc:
+                self.save_status_label.setText(f"板端已保存，但电脑保存失败：{exc}")
+                self.status_label.setText(self.save_status_label.text())
+                return
+            self.save_status_label.setText(f"最后一次两端保存：前瞻y={values[5]}；重启后恢复此值。")
+            self.status_label.setText("电脑和板端参数均已保存，重启后恢复保存值。")
             return
         parts = line.split()
         if len(parts) == 6 and parts[0] == "SYSTEM":
@@ -444,7 +483,7 @@ class BoardVisionDialog(QDialog):
                     int(item) for item in parts[1:])
             except ValueError:
                 return
-            if version != 2:
+            if version != 3:
                 return
             if valid:
                 width_text = f"赛道宽度 {width}px" if width > 0 else "赛道宽度未测（单边推断）"
@@ -463,8 +502,8 @@ class BoardVisionDialog(QDialog):
             values = tuple(int(item) for item in parts[1:])
         except ValueError:
             return
-        if values[0] != 2:
-            self.status_label.setText("板端诊断协议版本不匹配：需要160×120的V2程序。")
+        if values[0] != 3:
+            self.status_label.setText("板端诊断协议版本不匹配：需要支持手动前瞻及持久保存的V3程序。")
             return
         (version, frame, used, sy, sl, sr, ty, tl, tr, rows,
          left, right, candidate, *config) = values
@@ -473,6 +512,7 @@ class BoardVisionDialog(QDialog):
         self.applied_config = tuple(config)
         self._last_state_at = time.monotonic()
         self.apply_button.setEnabled(True)
+        self.save_config_button.setEnabled(True)
         if frame != self._last_frame:
             self._last_frame = frame
             self._last_frame_at = self._last_state_at
@@ -480,7 +520,9 @@ class BoardVisionDialog(QDialog):
                                    tuple(config) == self._pending_apply):
             widgets = (self.threshold, self.auto, self.bottom, self.width,
                        self.shift, self.lookahead, self.cross, self.ring, self.stable)
-            for widget, value in zip(widgets, config):
+            form_values = list(config)
+            form_values[5] = 119 - config[2] - config[5] if config[5] else 24
+            for widget, value in zip(widgets, form_values):
                 with QSignalBlocker(widget):
                     if widget is self.auto:
                         widget.setChecked(bool(value))
@@ -495,13 +537,15 @@ class BoardVisionDialog(QDialog):
             f"板端第 {frame} 帧 · 实际阈值 {used} · 有效行 {rows} · "
             f"起点 y={sy} [{sl}, {sr}] · 远端参考行 y={ty} [{tl}, {tr}] · "
             f"左外扩 {left:+d}px · 右外扩 {right:+d}px · {label}")
-        if frame == 0:
+        if config[5] == 0:
+            self.status_label.setText("板端前瞻未设置；请手动设置y并保存，不使用固定默认值。")
+        elif frame == 0:
             self.status_label.setText("诊断连接成功，等待板端摄像头有效帧。")
         elif self._pending_apply is None:
             if self._values() != tuple(config):
                 self.status_label.setText("表单参数已修改，点击“应用参数到板端”后才生效。")
             else:
-                self.status_label.setText("已接收板端 C++ 结果；参数仅在本次板端运行期间有效。")
+                self.status_label.setText("已接收板端 C++ 结果；保存按钮会同时持久保存到电脑和板端。")
 
     def _poll_image(self) -> None:
         if self.socket.state() != QAbstractSocket.ConnectedState:

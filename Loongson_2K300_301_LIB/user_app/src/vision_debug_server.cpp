@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 #include <poll.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -9,7 +10,10 @@
 #include <chrono>
 #include <cstring>
 #include <iostream>
+#include <fstream>
+#include <cstdio>
 #include <sstream>
+#include <utility>
 
 namespace vision
 {
@@ -45,8 +49,64 @@ bool send_line(int fd, const std::string& value)
 
 } // namespace
 //========视觉诊断和参数调试服务器=========
-DebugServer::DebugServer(std::atomic<bool>& app_running)
-    : app_running_(app_running), config_(camera_debug_config()), applied_config_(config_) {}
+DebugServer::DebugServer(std::atomic<bool>& app_running, std::string config_path)
+    : config_path_(std::move(config_path)), app_running_(app_running), config_(camera_debug_config())
+{
+    if (config_path_.empty())
+    {
+        char executable[4096];
+        const auto count = readlink("/proc/self/exe", executable, sizeof(executable));
+        if (count > 0 && count < static_cast<ssize_t>(sizeof(executable)))
+        {
+            const std::string path(executable, static_cast<std::size_t>(count));
+            config_path_ = path.substr(0, path.find_last_of('/')) + "/vision_params.conf";
+        }
+    }
+    config_.lookahead = 0; // 无保存文件时未设置，绝不悄悄恢复固定65行。
+    DebugConfig saved;
+    std::ifstream file(config_path_);
+    std::string tag, extra;
+    int version = 0, automatic = -1;
+    if (file >> tag >> version >> saved.threshold >> automatic >> saved.bottom_skip >> saved.min_width
+             >> saved.max_shift >> saved.lookahead >> saved.cross_expand >> saved.ring_expand >> saved.stable_limit)
+    {
+        saved.auto_threshold = automatic == 1;
+        if (tag == "VISION_PARAMS" && version == 3 && (automatic == 0 || automatic == 1) &&
+            !(file >> extra) && valid_debug_config(saved, kCameraHeight)) config_ = saved;
+    }
+    applied_config_ = config_;
+}
+
+bool DebugServer::save_config(const DebugConfig& c)
+{
+    if (config_path_.empty()) return false;
+    std::ostringstream out;
+    out << "VISION_PARAMS 3 " << c.threshold << ' ' << int(c.auto_threshold) << ' '
+        << c.bottom_skip << ' ' << c.min_width << ' ' << c.max_shift << ' ' << c.lookahead << ' '
+        << c.cross_expand << ' ' << c.ring_expand << ' ' << c.stable_limit << '\n';
+    const auto data = out.str(), temp = config_path_ + ".tmp";
+    const int fd = open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    std::size_t offset = 0;
+    while (offset < data.size())
+    {
+        const auto count = write(fd, data.data() + offset, data.size() - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        offset += static_cast<std::size_t>(count);
+    }
+    const bool flushed = offset == data.size() && fsync(fd) == 0;
+    const int closed = close(fd);
+    if (!flushed || closed || rename(temp.c_str(), config_path_.c_str()))
+    { unlink(temp.c_str()); return false; }
+    const auto slash = config_path_.find_last_of('/');
+    const auto parent = slash == std::string::npos ? "." : slash == 0 ? "/" : config_path_.substr(0, slash);
+    const int directory = open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory < 0) return false;
+    const bool durable = fsync(directory) == 0;
+    close(directory);
+    return durable;
+}
 
 //========析构时停止服务线程=========
 DebugServer::~DebugServer()
@@ -104,7 +164,7 @@ bool DebugServer::send_state(int client)
         path = latest_path_;
         }
         std::ostringstream out;
-        out << "STATE 2 " << d.frame << ' ' << d.threshold_used << ' '
+        out << "STATE 3 " << d.frame << ' ' << d.threshold_used << ' '
             << d.start_y << ' ' << d.start_left << ' ' << d.start_right << ' '
             << d.target_y << ' ' << d.target_left << ' ' << d.target_right << ' '
             << d.valid_rows << ' ' << d.left_expand << ' ' << d.right_expand << ' '
@@ -113,7 +173,7 @@ bool DebugServer::send_state(int client)
             << c.lookahead << ' ' << c.cross_expand << ' ' << c.ring_expand << ' '
             << c.stable_limit << '\n';
     std::ostringstream path_out;
-    path_out << "PATH 2 " << path.frame << ' ' << path.timestamp_ms << ' '
+    path_out << "PATH 3 " << path.frame << ' ' << path.timestamp_ms << ' '
              << int(path.valid) << ' ' << path.target_y << ' '
              << path.center_x2 << ' ' << path.deviation_x2 << ' '
              << path.road_width << ' ' << path.valid_rows << '\n';
@@ -131,7 +191,7 @@ bool DebugServer::command(int client, const std::string& line)
         std::string verb, extra;
         DebugConfig c;
         int automatic = -1;
-        if (!(input >> verb) || verb != "SET" ||
+        if (!(input >> verb) || (verb != "SET" && verb != "SAVE") ||
             !(input >> c.threshold >> automatic >> c.bottom_skip >> c.min_width
                     >> c.max_shift >> c.lookahead >> c.cross_expand
                     >> c.ring_expand >> c.stable_limit) ||
@@ -144,9 +204,18 @@ bool DebugServer::command(int client, const std::string& line)
         {
             return send_line(client, "ERR range\n");
         }
+        if (verb == "SAVE" && !save_config(c)) return send_line(client, "ERR persist\n");
         {
             std::lock_guard<std::mutex> lock(mutex_);
             config_ = c;
+        }
+        if (verb == "SAVE")
+        {
+            std::ostringstream reply;
+            reply << "SAVED 3 " << c.threshold << ' ' << automatic << ' ' << c.bottom_skip << ' '
+                  << c.min_width << ' ' << c.max_shift << ' ' << c.lookahead << ' '
+                  << c.cross_expand << ' ' << c.ring_expand << ' ' << c.stable_limit << '\n';
+            if (!send_line(client, reply.str())) return false;
         }
         return send_state(client);
     }
@@ -181,7 +250,7 @@ void DebugServer::serve()
                     if (client >= 0) close(client);
                     client = next;
                     incoming.clear();
-                    if (!send_line(client, "BOARDVISION 2\n"))
+                    if (!send_line(client, "BOARDVISION 3\n"))
                     {
                         close(client);
                         client = -1;

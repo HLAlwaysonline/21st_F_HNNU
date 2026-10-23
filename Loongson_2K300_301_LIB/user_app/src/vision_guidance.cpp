@@ -150,7 +150,7 @@ void connect_meeting(const cv::Mat& binary, const BorderTrace& left, const Borde
         const cv::Point pixel(static_cast<int>(std::lround(x)), y);
         // 封口相遇点本身可不足3像素宽，但固定前瞻行始终要求三点白色核验。
         if (x < 1 || x > binary.cols - 2 || std::abs(pixel.x-previous.x) > config.max_shift ||
-            !white_connection(binary, previous, pixel, y != last_y || y == image_y(kLookaheadY,binary.rows))) return;
+            !white_connection(binary, previous, pixel, y != last_y || y == path.result.target_y)) return;
         extension.emplace_back(x, static_cast<float>(y));
         previous = pixel;
     }
@@ -160,7 +160,7 @@ void connect_meeting(const cv::Mat& binary, const BorderTrace& left, const Borde
     auto& result = path.result;
     result.valid_rows = static_cast<int>(path.center.size());
     for (const auto p : path.center)
-        if (p.y == image_y(kLookaheadY,binary.rows))
+        if (p.y == path.result.target_y)
         {
             result.valid = result.target_found = true;
             result.center_x2 = static_cast<int>(std::lround(2*p.x));
@@ -177,7 +177,7 @@ GuidancePath paired_path(const cv::Mat& binary, const StartLine& start, const Ro
 {
     GuidancePath output;
     output.result.frame = frame; output.result.timestamp_ms = timestamp;
-    output.result.target_y = image_y(kLookaheadY,binary.rows);
+    output.result.target_y = (start.y - config.lookahead);
     const auto count = std::min({trace.left.size(), trace.right.size(), trace.center.size()});
     if (!count) return output;
     if (trace.left.front() != cv::Point(start.left_x, start.y) ||
@@ -201,8 +201,8 @@ GuidancePath paired_path(const cv::Mat& binary, const StartLine& start, const Ro
     }
     if (last < 0) return output;
     output.path_source = PathSource::ObservedPair;
-    if (output.center.front().y >= image_y(kLookaheadY,binary.rows) && output.center.back().y <= image_y(kLookaheadY,binary.rows))
-        output.result = make_vision_result(trace, start, start.y - image_y(kLookaheadY,binary.rows), binary.cols, frame, timestamp);
+    if (output.center.front().y >= (start.y - config.lookahead) && output.center.back().y <= (start.y - config.lookahead))
+        output.result = make_vision_result(trace, start, start.y - (start.y - config.lookahead), binary.cols, frame, timestamp);
     output.result.valid_rows = static_cast<int>(output.center.size());
     output.reason = output.result.valid ? "OBSERVED_PAIR" : "TARGET_MISSING";
     return output;
@@ -261,7 +261,7 @@ GuidancePath normal_path(const cv::Mat& binary, const StartLine& start,
 {
     GuidancePath output;
     output.result.frame = frame; output.result.timestamp_ms = timestamp;
-    output.result.target_y = image_y(kLookaheadY,binary.rows);
+    output.result.target_y = (start.y - config.lookahead);
     const auto ground = project_border_to_ground(segment, H,
         cv::Rect(0, top_y, binary.cols, start.y - top_y + 1), binary.size());
     const auto center = ground_path_to_image(make_ground_centerline(
@@ -287,12 +287,12 @@ GuidancePath normal_path(const cv::Mat& binary, const StartLine& start,
         // 遇到黑块/无效区在近侧终止，不跳过坏行再接后面的白段。
         if (!white_connection(binary, previous, pixel)) break;
         output.center.emplace_back(x, static_cast<float>(y));
-        if (y == image_y(kLookaheadY,binary.rows)) target_x = x;
+        if (y == (start.y - config.lookahead)) target_x = x;
     }
     if (output.center.empty()) return {};
     // 遮挡不算可见支持；以车头上方近端为参考，保留3/4覆盖要求。
     const int visible_near = std::min(start.y, image_y(kVehicleTopY,binary.rows) - 1);
-    if (output.center.front().y < visible_near - (visible_near - image_y(kLookaheadY,binary.rows)) / 4) return {};
+    if (output.center.front().y < visible_near - (visible_near - (start.y - config.lookahead)) / 4) return {};
     output.path_source = left_side ? PathSource::LeftNormal : PathSource::RightNormal;
     output.reason = "TARGET_MISSING";
     output.result.valid_rows = static_cast<int>(output.center.size());
@@ -351,16 +351,14 @@ GuidancePath select_guidance_path(
     {
         GuidancePath invalid;
         invalid.result.frame = frame; invalid.result.timestamp_ms = timestamp;
-        invalid.result.target_y = image_y(kLookaheadY,binary.rows);
+        invalid.result.target_y = config.lookahead > 0 ? binary.rows - 1 - config.bottom_skip - config.lookahead : -1;
         invalid.reason = "BAD_INPUT";
         return invalid;
     }
-    auto bounded = config;
-    if (start.valid) bounded.lookahead = start.y - image_y(kLookaheadY,binary.rows);
-    auto output = select_guidance_path(binary, start, observed, cross, bounded, frame, timestamp, top_y);
-    output.result.target_y = image_y(kLookaheadY,binary.rows);
+    auto output = select_guidance_path(binary, start, observed, cross, config, frame, timestamp, top_y);
+    output.result.target_y = (start.y - config.lookahead);
     if (std::strcmp(output.reason, "BAD_INPUT") == 0) return output;
-    if (cross.candidate && image_y(kLookaheadY,binary.rows) <= cross.entry_y &&
+    if (cross.candidate && (start.y - config.lookahead) <= cross.entry_y &&
         (cross.reason == CrossReason::Ready || cross.reason == CrossReason::UpperExtension) &&
         !cross.trace.left.empty() && !cross.trace.right.empty())
     {
@@ -368,7 +366,7 @@ GuidancePath select_guidance_path(
         auto bridge_start = start;
         bridge_start.left_x = cross.trace.left.front().x;
         bridge_start.right_x = cross.trace.right.front().x;
-        auto bridge = paired_path(binary, bridge_start, cross.trace, bounded, frame, timestamp);
+        auto bridge = paired_path(binary, bridge_start, cross.trace, config, frame, timestamp);
         if (!bridge.center.empty())
         {
             bridge.path_source = PathSource::CrossStraight;
@@ -382,7 +380,7 @@ GuidancePath select_guidance_path(
     if (output.result.source == PathSource::CrossStraight ||
         std::strcmp(output.reason, "CROSS_WAIT") == 0 ||
         (std::strcmp(output.reason, "CENTER_BLOCKED") == 0 && cross.candidate)) return output;
-    auto pair = paired_path(binary, start, observed, bounded, frame, timestamp);
+    auto pair = paired_path(binary, start, observed, config, frame, timestamp);
     if (pair.result.valid) return pair;
     // 原远目标不成立时，只保留已核验的近端连续前缀，不跨黑区取后段。
     if (output.result.valid) output.reason = "NO_PAIR";
@@ -399,8 +397,8 @@ GuidancePath select_guidance_path(
         return std::any_of(segment.points.begin(), segment.points.end(),
             [&](cv::Point p) { return p.y <= target_y; });
     };
-    bool use_left = reaches_target(l, start.y - bounded.lookahead),
-         use_right = reaches_target(r, start.y - bounded.lookahead);
+    bool use_left = reaches_target(l, start.y - config.lookahead),
+         use_right = reaches_target(r, start.y - config.lookahead);
     // 固定目标不可达时仍可生成唯一可信侧的近端中线，但绝不缩短控制前瞻。
     if (!use_left && !use_right)
     {
@@ -410,10 +408,10 @@ GuidancePath select_guidance_path(
     // ponytail: 只处理唯一可信侧；两侧都能覆盖却配对失败时，不用单边绕过原保护。
     if (use_left == use_right) return fallback();
     auto single = normal_path(binary, start, use_left ? l : r, use_left,
-        H, inverse, bounded, frame, timestamp, top_y);
+        H, inverse, config, frame, timestamp, top_y);
     auto selected = single.result.valid || (!single.center.empty() && (pair.center.empty() ||
         single.center.back().y < pair.center.back().y)) ? std::move(single) : fallback();
-    connect_meeting(binary, left.raw, right.raw, bounded, selected, top_y);
+    connect_meeting(binary, left.raw, right.raw, config, selected, top_y);
     return selected;
 }
 }

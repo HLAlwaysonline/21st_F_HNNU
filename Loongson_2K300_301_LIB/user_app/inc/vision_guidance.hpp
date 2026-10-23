@@ -27,7 +27,7 @@ void draw_detected_corners(cv::Mat& image, const std::vector<cv::Point2f>& point
     bool left_side);
 
 // 1像素左右边界和有效选中中线；选中十字时画对应补线，不画旧法线候选。
-// 固定前瞻不可达时仍可显示本帧可靠中线，但不产生控制偏差；不沿用历史路径。
+// 指定前瞻不可达时仍可显示本帧可靠中线，但不产生控制偏差；不沿用历史路径。
 // 显示本帧可靠轮廓的完整范围；前瞻行画红色横线，有效中线交点画紫点。
 void draw_guidance_path(cv::Mat& image,
                         const BorderTrace& left, const BorderTrace& right, const RoadTrace& observed,
@@ -40,8 +40,8 @@ GuidancePath select_guidance_path(
     std::uint64_t frame, std::uint64_t timestamp_ms,
     int top_y = 60);
 
-// 正式入口：完整构造可靠中线，固定在160×120原图65行采样（320参考130）；前瞻不截断中线。
-// config.lookahead保留低层行距协议，正式控制入口不再自适应改变目标。
+// 正式入口：完整构造可靠中线，在用户指定的原图y行采样；前瞻不截断中线。
+// config.lookahead保留低层行距协议：目标y=起扫y−lookahead；不强制覆盖或自适应改变目标。
 // 仅裁掉已知近端车头遮挡；黑区在近侧终止、十字等待仍拒绝，不重扫图。
 GuidancePath select_guidance_path(
     const cv::Mat& binary, const StartLine& start, const RoadTrace& observed,

@@ -290,26 +290,22 @@ class MainBoardWorkspaceTests(unittest.TestCase):
         self.host.source_mode = "image"
         self.assertFalse(self.host._teleop_video_ready())
 
-    def test_board_parameter_file_round_trip_does_not_send_commands(self):
+    def test_board_parameter_import_does_not_send_commands(self):
         panel = self.host.board_debug_dialog
-        panel.bottom.setValue(27)
-        panel.auto.setChecked(False)
         with tempfile.TemporaryDirectory() as directory:
-            path = str(Path(directory) / "board.json")
-            with patch("board_vision_panel.QFileDialog.getSaveFileName", return_value=(path, "")):
-                panel.save_config()
-            payload = json.loads(Path(path).read_text())
-            self.assertEqual(payload["kind"], "board_vision")
-            self.assertEqual(payload["version"], 2)
-            self.assertEqual(payload["parameters"]["bottom_skip"], 27)
-            panel.bottom.setValue(50)
-            panel.auto.setChecked(True)
-            with patch("board_vision_panel.QFileDialog.getOpenFileName", return_value=(path, "")):
+            path = Path(directory) / "board.json"
+            names = ("threshold", "auto_threshold", "bottom_skip", "min_width", "max_shift",
+                     "lookahead_y", "cross_expand", "ring_expand", "stable_limit")
+            payload = {"kind": "board_vision", "version": 3,
+                       "parameters": dict(zip(names, (120, 0, 27, 6, 18, 58, 15, 13, 4)))}
+            path.write_text(json.dumps(payload))
+            with patch("board_vision_panel.QFileDialog.getOpenFileName", return_value=(str(path), "")):
                 panel.load_config()
-            self.assertEqual(panel.bottom.value(), 27)
+            self.assertEqual(panel.lookahead.value(), 58)
             self.assertFalse(panel.auto.isChecked())
-            self.assertTrue(panel.threshold.isEnabled())
             self.assertFalse(self.board.commands)
+            panel.save_config() # 离线不能谎报两端都已保存。
+            self.assertIn("请连接板端后保存", panel.status_label.text())
 
     def test_preview_parameter_file_rejected_without_changing_board_form(self):
         panel = self.host.board_debug_dialog

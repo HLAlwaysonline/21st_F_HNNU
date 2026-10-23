@@ -15,7 +15,7 @@ namespace vision
 class DebugServer
     {
     public:
-        explicit DebugServer(std::atomic<bool>& app_running);
+        explicit DebugServer(std::atomic<bool>& app_running, std::string config_path = "");
         ~DebugServer();
         bool start();
         DebugConfig config() const;
@@ -26,6 +26,8 @@ class DebugServer
         void serve();
         bool command(int client, const std::string& line);
         bool send_state(int client);
+        bool save_config(const DebugConfig& config);
+        std::string config_path_;
         std::atomic<bool>& app_running_;
         std::atomic<bool> stop_{false};
         int listener_ = -1;
