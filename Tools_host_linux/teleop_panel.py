@@ -46,7 +46,7 @@ class TeleopPanel(QGroupBox):
         self._closed = False
         self._service = ""
         self._active_cruise = False
-        self._requested_speed = (300, 300, 300, 4000, 4000, 0, 2000, 4000, 0)
+        self._requested_speed = (300, 300, 300, 5000, 5000, 0, 2000, 4000, 0)
         self._motor_pending = self._motor_stamp = self._motor_query_at = 0.0
         self._motor_pending_at = 0.0
         self._motor_seq = 0
@@ -83,7 +83,7 @@ class TeleopPanel(QGroupBox):
         self.power_spin = QSpinBox()
         # Board handshake supplies the active firmware limit; keep this only
         # as a conservative pre-connection value.
-        self.power_spin.setRange(0, 4000)
+        self.power_spin.setRange(0, 5000)
         self.power_spin.setValue(600)
         self.power_spin.setSingleStep(100)
         self.power_spin.setFixedWidth(86)
@@ -165,8 +165,8 @@ class TeleopPanel(QGroupBox):
         self.left_limit_spin = QSpinBox()
         self.right_limit_spin = QSpinBox()
         for spin in (self.left_limit_spin, self.right_limit_spin):
-            spin.setRange(1, 4000)
-            spin.setValue(4000)
+            spin.setRange(1, 5000)
+            spin.setValue(5000)
             spin.setSingleStep(50)
             spin.setFixedWidth(86)
             spin.setToolTip("本轮正反向PWM绝对值上限；停车修改，手动/巡航启动时由板端确认")
@@ -509,7 +509,7 @@ class TeleopPanel(QGroupBox):
             self.power_spin.setMaximum(int(match[1]))
             self._service = match[3] or ""
             if self._service:
-                maximum = min(int(match[1]), 4000)
+                maximum = min(int(match[1]), 5000)
                 self.left_limit_spin.setMaximum(maximum)
                 self.right_limit_spin.setMaximum(maximum)
                 self._motor_text = "板端PWM：等待回传"

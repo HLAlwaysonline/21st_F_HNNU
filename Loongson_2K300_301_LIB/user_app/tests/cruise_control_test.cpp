@@ -19,6 +19,7 @@ int main()
     using namespace cruise;
     Config config;
     config.gyro_z_sign = 1;
+    assert(config.max_pwm == 5000 && config.left_limit == 5000 && config.right_limit == 5000);
     std::uint64_t now = 1000000000;
     Controller c(config);
     auto in = fresh(now);
@@ -94,8 +95,9 @@ int main()
         const auto time = now + i * 5000000ULL;
         in = fresh(time); in.deviation_px = 100;
         out = turning.step(in, time);
-        assert(std::abs(out.left_pwm) <= 4000 && std::abs(out.right_pwm) <= 4000);
+        assert(std::abs(out.left_pwm) <= 5000 && std::abs(out.right_pwm) <= 5000);
     }
+    assert(out.left_pwm == 5000 && out.right_pwm == -5000); // 两轮正负输出可到新上限，不再卡在4000。
 
     Controller loss(config);
     loss.step(fresh(now), now);
@@ -126,6 +128,9 @@ int main()
         assert(out.status != Status::Ready && out.left_pwm == 0 && out.right_pwm == 0);
     }
     assert(!c.configure_speed(900, 0.3)); // 旧PWM数值不能作为米/秒目标。
+    assert(c.configure_speed(0.3, 0.3, 3, 5000, 5000));
+    assert(!c.configure_speed(0.3, 0.3, 3, 5001, 5000));
+    assert(!c.configure_speed(0.3, 0.3, 3, 5000, 5001));
     assert(!c.configure_speed(0.3, 0.3, 3, 4000, 4000, 0, {0, 0, 0}));
     assert(std::abs(wheel_speed_mps(2, 512, 1) - 3.14159265358979323846 * 0.064 / 2.26) < 1e-12);
     assert(wheel_speed_mps(-2, 512, -1) > 0);

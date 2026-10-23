@@ -33,7 +33,7 @@ bool valid_config(const Config& c)
     {
         return c.gyro_z_sign >= -1 && c.gyro_z_sign <= 1 &&
             std::isfinite(c.target_mps) && c.target_mps > 0 && c.target_mps <= 7.0 &&
-            c.max_pwm > 0 && c.max_pwm <= 4000 &&
+            c.max_pwm > 0 && c.max_pwm <= 5000 &&
             c.left_limit > 0 && c.left_limit <= c.max_pwm &&
             c.right_limit > 0 && c.right_limit <= c.max_pwm &&
             std::isfinite(c.max_turn_mps) && c.max_turn_mps > 0 && c.max_turn_mps <= 7.0 &&

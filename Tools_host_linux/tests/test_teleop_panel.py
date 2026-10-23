@@ -195,6 +195,17 @@ class TeleopPanelTests(unittest.TestCase):
         self.wait_for(lambda: "DISARM" in self.board.lines and not self.panel._disarming)
         self.assertFalse(self.panel._armed)
 
+    def test_cruise_5000_limits_and_request(self):
+        self.board.banner = b"VH2 READY 5000 300 CONTROL_AUTO_SPEED_CHECK\n"
+        self.panel.mode_combo.setCurrentIndex(1)
+        self.connect()
+        self.assertEqual(self.panel.power_spin.maximum(), 5000)
+        self.assertEqual(self.panel.left_limit_spin.value(), 5000)
+        self.assertEqual(self.panel.right_limit_spin.value(), 5000)
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: self.panel._armed)
+        self.assertIn("ARM_SPEED 300 300 300 5000 5000 0 2000 4000 0", self.board.lines)
+
     def test_cruise_4000_limits_and_request(self):
         self.board.banner = b"VH2 READY 4000 300 CONTROL_AUTO_SPEED_CHECK\n"
         self.panel.mode_combo.setCurrentIndex(1)

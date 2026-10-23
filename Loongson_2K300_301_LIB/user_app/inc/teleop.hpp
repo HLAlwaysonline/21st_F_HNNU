@@ -20,7 +20,7 @@ struct ControlRequest
     CruiseAction action;
     int speed_mmps = 0, turn_mmps = 0, kp100 = 300, kd1000 = 0;
     cruise::PidGains speed_gains{2000, 4000, 0};
-    int left_limit = 4000, right_limit = 4000;
+    int left_limit = 5000, right_limit = 5000;
     int left = 0, right = 0;
 };
 using CruiseCommand = std::function<const char*(const ControlRequest&)>;
