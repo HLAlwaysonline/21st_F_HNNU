@@ -163,10 +163,12 @@ void connect_meeting(const cv::Mat& binary, const StartLine& start,
         const bool check_width = y != last_y || y == path.result.target_y;
         if (x < (check_width ? 1 : 0) || x > binary.cols - (check_width ? 2 : 1) ||
             std::abs(pixel.x-previous.x) > config.max_shift ||
-            !white_connection(binary, previous, pixel, check_width)) return;
+            !white_connection(binary, previous, pixel, check_width)) break;
+        // 与普通中线一致，碰黑只终止；不能丢弃此前已核验且可能覆盖前瞻的前缀。
         extension.emplace_back(x, static_cast<float>(y));
         previous = pixel;
     }
+    if (extension.empty()) return;
     if (seed_bridge)
     {
         if (extension.size() < 3) return;

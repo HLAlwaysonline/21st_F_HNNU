@@ -123,7 +123,17 @@ CrossStraightPath extend_exit(const cv::Mat& binary, const StartLine& start,
                     return output;
             }
             else if (!inside(lower, binary))
+            {
                 x[side] = intercepts[side] + slopes[side] * y;
+                // 下角离场且该侧起点确实贴框：只裁近端推断线，不裁出口实测点。
+                // 仍由append_row和最终中线逐行核验白区，不把画框当实测边界。
+                if (std::isfinite(x[side]))
+                {
+                    if (side == 0 && start.left_x == 0) x[side] = std::max(1.0f, x[side]);
+                    if (side == 1 && start.right_x == binary.cols - 1)
+                        x[side] = std::min(float(binary.cols - 2), x[side]);
+                }
+            }
             else if (lower.y - upper.y < 8 * image_scale(binary.cols)) return output;
             else if (y < lower.y) x[side] = line_x(lower, upper, y);
             else if (!sample_border_row(side ? right : left, near_indices[side], y, x[side]))
