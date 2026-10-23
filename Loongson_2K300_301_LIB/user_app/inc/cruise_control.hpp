@@ -48,7 +48,7 @@ bool valid_config(const Config& config);
 struct Output
 {
     Status status = Status::BadVision;
-    std::uint64_t vision_loss_deadline_ns = 0; // 仅识别丢线缓降期间有效，不放宽图像时效。
+    std::uint64_t vision_loss_deadline_ns = 0; // 停帧/识别丢线时有效，最后有效板端视觉帧后500ms截止。
     double target_mps = 0.0, max_turn_mps = 0.0; // 当前实际采用的速度配置。
     double turn_kp = 0.0;
     double turn_kd = 0.0;
@@ -99,7 +99,7 @@ private:
     double turn_error_ = 0.0, turn_integral_ = 0.0;
     bool turn_initialized_ = false;
     double last_deviation_px_ = 0.0;
-    std::uint64_t vision_loss_ns_ = 0;
+    std::uint64_t vision_loss_ns_ = 0, last_vision_ns_ = 0;
 };
 
 // 网络启停与控制步进共享一把锁；停车回调与PWM写入不可交错。write不可回调本对象。

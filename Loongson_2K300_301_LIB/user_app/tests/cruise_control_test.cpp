@@ -72,7 +72,7 @@ int main()
         in = fresh(now); in.deviation_px = side * 100;
         out = yaw_limit.step(in, now);
         assert(out.target_yaw_dps == side * 120);
-        in.deviation_px = side * 50;
+        in = fresh(now + 5000000); in.deviation_px = side * 50;
         out = yaw_limit.step(in, now + 5000000);
         assert(out.target_yaw_dps == side * 100); // 90以上、120以内的目标不被提前截断。
     }
@@ -103,14 +103,14 @@ int main()
     loss.step(fresh(now), now);
     in = fresh(now + 5000000); in.vision_valid = false;
     assert(loss.step(in, now + 5000000).status == Status::VisionGrace);
-    for (int i = 2; i <= 61; ++i)
+    for (int i = 2; i <= 100; ++i)
     {
         const auto time = now + i * 5000000ULL;
         in = fresh(time); in.vision_valid = false;
         out = loss.step(in, time);
     }
     assert(out.status == Status::BadVision && out.left_pwm == 0 && out.right_pwm == 0);
-    out = loss.step(fresh(now + 310000000), now + 310000000);
+    out = loss.step(fresh(now + 505000000), now + 505000000);
     assert(out.left_pwm == initial.left_pwm); // 失效后速度积分已清空。
 
     for (int fault = 0; fault < 5; ++fault)
@@ -119,7 +119,7 @@ int main()
         invalid.step(fresh(now), now);
         auto time = now + 5000000;
         in = fresh(time);
-        if (fault == 0) in.vision_ns -= 100000001;
+        if (fault == 0) in.deviation_px = std::numeric_limits<double>::quiet_NaN();
         if (fault == 1) in.imu_ns -= 20000001;
         if (fault == 2) in.left_mps = std::numeric_limits<double>::quiet_NaN();
         if (fault == 3) in.vision_ns = time + 1;

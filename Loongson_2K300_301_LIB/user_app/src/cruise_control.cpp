@@ -8,7 +8,7 @@ namespace cruise
 {
 namespace
 {
-constexpr std::uint64_t kVisionLossGraceNs = 300000000;
+constexpr std::uint64_t kVisionLossGraceNs = 500000000;
 // 限幅函数，返回 value 限制在 [low, high] 范围内的值。
 double limit(double value, double low, double high)
     {
@@ -51,11 +51,11 @@ const char* status_name(Status status)
         case Status::Ready: return "控制有效";
         case Status::BadConfig: return "控制参数非法";
         case Status::UnknownDirection: return "Z轴方向待确认";
-        case Status::BadVision: return "视觉无效或超过100毫秒";
+        case Status::BadVision: return "视觉未就绪、数据非法或连续无有效结果达到500毫秒";
         case Status::BadImu: return "IMU无效或超过20毫秒";
         case Status::BadEncoder: return "编码器速度异常";
         case Status::BadPeriod: return "控制间隔异常或超过20毫秒";
-        case Status::VisionGrace: return "视觉丢失，300毫秒内目标速度缓降";
+        case Status::VisionGrace: return "视觉停帧或丢线，500毫秒内目标速度缓降";
         }
         return "未知状态";
     }
@@ -76,7 +76,7 @@ void Controller::reset()
         turn_error_ = turn_integral_ = 0;
         turn_initialized_ = false;
         last_deviation_px_ = 0.0;
-        vision_loss_ns_ = 0;
+        vision_loss_ns_ = last_vision_ns_ = 0;
     }
 bool Controller::configure_speed(double target_mps, double max_turn_mps, double turn_kp, int left_limit, int right_limit, double turn_kd, PidGains speed)
 {
@@ -119,8 +119,7 @@ Output Controller::step(const Input& in, std::uint64_t now)
     out.turn_kd = config_.turn.kd;
     Status status = Status::Ready;
     if (!valid_config(config_)) status = Status::BadConfig;
-    else if (!fresh(in.vision_ns, now, 100000000) ||
-             !std::isfinite(in.deviation_px) || std::abs(in.deviation_px) > 320)
+    else if (in.vision_ns > now || !std::isfinite(in.deviation_px) || std::abs(in.deviation_px) > 320)
         status = Status::BadVision;
     else if (!in.imu_valid || !fresh(in.imu_ns, now, 20000000) ||
              !std::isfinite(in.gyro_z_dps) || std::abs(in.gyro_z_dps) > 2000)
@@ -131,10 +130,28 @@ Output Controller::step(const Input& in, std::uint64_t now)
     else if (config_.gyro_z_sign == 0) status = Status::UnknownDirection;
     else if (previous_ns_ && (now <= previous_ns_ || now - previous_ns_ > 20000000))
         status = Status::BadPeriod;
-    // 仅新画面识别丢线享有缓降；相机、IMU、编码器和控制周期故障仍立即停车。
-    if (status == Status::Ready && !in.vision_valid)
+    // 两种情况共用最后有效帧的500ms期限：新帧识别丢线，或相机停帧超过100ms。
+    // 同一旧帧、倒序帧和重复无效帧都不能刷新期限；恢复必须收到新的有效帧。
+    const bool observed = in.vision_valid && fresh(in.vision_ns, now, kVisionLossGraceNs) &&
+        in.vision_ns >= last_vision_ns_;
+    const bool new_frame = observed && in.vision_ns > last_vision_ns_;
+    if (status == Status::Ready && new_frame)
     {
-        if (!previous_ns_) status = Status::BadVision;
+        if (last_vision_ns_ && in.vision_ns - last_vision_ns_ > kVisionLossGraceNs)
+            status = Status::BadVision; // 迟到的恢复帧不能撤销已经到期的停车。
+        else if (last_vision_ns_ || fresh(in.vision_ns, now, 100000000))
+        {
+            last_deviation_px_ = in.deviation_px;
+            last_vision_ns_ = in.vision_ns;
+            if (vision_loss_ns_) { turn_initialized_ = false; turn_integral_ = 0; }
+        }
+    }
+    const bool usable = observed && fresh(in.vision_ns, now, 100000000) &&
+        (!vision_loss_ns_ || new_frame);
+    if (status == Status::Ready && !usable)
+    {
+        if (!last_vision_ns_ || now - last_vision_ns_ >= kVisionLossGraceNs)
+            status = Status::BadVision;
         else
         {
             if (!vision_loss_ns_)
@@ -143,7 +160,7 @@ Output Controller::step(const Input& in, std::uint64_t now)
                 turn_initialized_ = false;
                 turn_integral_ = 0;
             }
-            status = now - vision_loss_ns_ >= kVisionLossGraceNs ? Status::BadVision : Status::VisionGrace;
+            status = Status::VisionGrace;
         }
     }
     out.status = status;
@@ -156,20 +173,15 @@ Output Controller::step(const Input& in, std::uint64_t now)
     double deviation = last_deviation_px_;
     if (status == Status::Ready)
     {
-        if (vision_loss_ns_)
-        {
-            turn_initialized_ = false; // 恢复首拍不制造D项跳变。
-            turn_integral_ = 0;
-        }
-        last_deviation_px_ = deviation = in.deviation_px;
         vision_loss_ns_ = 0;
     }
     else
     {
-        const double scale = 1.0 - double(now - vision_loss_ns_) / kVisionLossGraceNs;
+        out.vision_loss_deadline_ns = last_vision_ns_ + kVisionLossGraceNs;
+        const double scale = double(out.vision_loss_deadline_ns - now) /
+            double(out.vision_loss_deadline_ns - vision_loss_ns_);
         out.target_mps = config_.target_mps * scale;
         out.max_turn_mps = config_.max_turn_mps * scale;
-        out.vision_loss_deadline_ns = vision_loss_ns_ + kVisionLossGraceNs;
     }
 
     const double dt = previous_ns_ ? (now - previous_ns_) * 1e-9 : 0.005;
@@ -296,7 +308,7 @@ const char* RemoteSession::fault(std::uint64_t now)
     {
         if (!fresh(updated_ns_, now, 20000000)) fault_ = "period";
         else if (latest_.vision_loss_deadline_ns && now >= latest_.vision_loss_deadline_ns) fault_ = "vision";
-        else if (!fresh(input_.vision_ns, now, 100000000)) fault_ = "vision";
+        else if (!latest_.vision_loss_deadline_ns && !fresh(input_.vision_ns, now, kVisionLossGraceNs)) fault_ = "vision";
         else if (!fresh(input_.imu_ns, now, 20000000)) fault_ = "imu";
         if (fault_)
         {

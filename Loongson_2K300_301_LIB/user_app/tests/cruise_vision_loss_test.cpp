@@ -1,6 +1,8 @@
 #include "cruise_control.hpp"
 #include <cassert>
+#include <cmath>
 #include <iostream>
+#include <limits>
 
 namespace
 {
@@ -16,75 +18,102 @@ cruise::Input sample(std::uint64_t now, bool visible = true)
 int main()
 {
     using namespace cruise;
-    Config config; config.gyro_z_sign = 1;
-    constexpr std::uint64_t start = 1000000000, tick = 5000000, grace = 300000000;
+    Config config; config.gyro_z_sign = 1; config.speed.ki = 0;
+    constexpr std::uint64_t start = 1000000000, tick = 5000000, timeout = 500000000;
     Controller controller(config);
     assert(controller.step(sample(start, false), start).status == Status::BadVision);
-    assert(controller.step(sample(start), start).left_pwm == 1400);
-    const auto lost = start + tick;
-    int previous = 1400;
-    for (std::uint64_t elapsed = 0; elapsed < grace; elapsed += tick)
+    for (bool camera_stalled : {false, true})
     {
-        const auto out = controller.step(sample(lost + elapsed, false), lost + elapsed);
-        assert(out.status == Status::VisionGrace);
-        assert(out.vision_loss_deadline_ns == lost + grace);
-        assert(out.left_pwm > 0 && out.left_pwm <= previous && out.right_pwm == out.left_pwm);
-        if (elapsed == grace / 2) assert(out.left_pwm == 700);
-        previous = out.left_pwm;
+        controller.reset();
+        auto first = sample(start); first.deviation_px = 10;
+        assert(controller.step(first, start).status == Status::Ready);
+        double previous = config.target_mps;
+        for (std::uint64_t elapsed = tick; elapsed < timeout; elapsed += tick)
+        {
+            auto input = sample(start + elapsed, camera_stalled);
+            if (camera_stalled) input.vision_ns = start;
+            input.deviation_px = -20; // 重复旧帧/无效结果不得替换最后有效偏差。
+            input.gyro_z_dps = 3;
+            const auto out = controller.step(input, start + elapsed);
+            assert(out.target_yaw_dps == 20 && out.measured_yaw_dps == 3);
+            if (!camera_stalled || elapsed > 100000000)
+            {
+                assert(out.status == Status::VisionGrace);
+                assert(out.vision_loss_deadline_ns == start + timeout);
+                assert(out.target_mps > 0 && out.target_mps <= previous);
+                previous = out.target_mps;
+            }
+        }
+        auto input = sample(start + timeout, camera_stalled);
+        if (camera_stalled) input.vision_ns = start;
+        const auto out = controller.step(input, start + timeout);
+        assert(out.status == Status::BadVision && out.left_pwm == 0 && out.right_pwm == 0);
     }
-    const auto expired = controller.step(sample(lost + grace, false), lost + grace);
-    assert(expired.status == Status::BadVision && expired.left_pwm == 0 && expired.right_pwm == 0);
 
-    // A fresh valid result clears the continuous-loss timer and the old D history.
-    controller.reset();
-    assert(controller.step(sample(start), start).status == Status::Ready);
-    assert(controller.step(sample(lost, false), lost).status == Status::VisionGrace);
-    assert(controller.step(sample(lost + tick), lost + tick).left_pwm == 1400);
-    const auto next = controller.step(sample(lost + 2 * tick, false), lost + 2 * tick);
-    assert(next.vision_loss_deadline_ns == lost + 2 * tick + grace);
+    controller.reset(); controller.step(sample(start), start);
+    assert(controller.step(sample(start + tick, false), start + tick).status == Status::VisionGrace);
+    assert(controller.step(sample(start + 2*tick), start + 2*tick).status == Status::Ready);
+    const auto next = controller.step(sample(start + 3*tick, false), start + 3*tick);
+    assert(next.vision_loss_deadline_ns == start + 2*tick + timeout);
+    // 丢线和停帧相互切换、旧帧重新声称有效，都不能刷新500ms期限。
+    auto old = sample(start + 4*tick); old.vision_ns = start + 2*tick;
+    assert(controller.step(old, start + 4*tick).vision_loss_deadline_ns == next.vision_loss_deadline_ns);
+
+    // 延迟到达、但仍在500ms以内的新有效画面也采用其偏差，不能丢弃更新。
+    controller.reset(); controller.step(sample(start), start);
+    for (std::uint64_t elapsed = tick; elapsed <= 300000000; elapsed += tick)
+        controller.step(sample(start + elapsed, false), start + elapsed);
+    auto delayed = sample(start + 200000000); delayed.imu_ns = start + 305000000;
+    delayed.deviation_px = 15;
+    auto held = controller.step(delayed, start + 305000000);
+    assert(held.status == Status::VisionGrace && held.target_yaw_dps == 30);
+    assert(held.vision_loss_deadline_ns == start + 700000000);
+    controller.reset(); controller.step(sample(start), start);
+    for (std::uint64_t elapsed = tick; elapsed < timeout; elapsed += tick)
+        controller.step(sample(start + elapsed, false), start + elapsed);
+    held = controller.step(sample(start + timeout + 1), start + timeout + 1);
+    assert(held.status == Status::BadVision && held.left_pwm == 0); // 不能被超时后的新帧绕过。
 
     Config derivative = config; derivative.turn = {0, 0, 0.05};
-    Controller pd(derivative);
-    pd.step(sample(start), start);
-    auto turning = sample(lost); turning.deviation_px = 10;
-    assert(pd.step(turning, lost).turn_pwm > 0);
-    assert(pd.step(sample(lost + tick, false), lost + tick).turn_pwm == 0);
-    turning = sample(lost + 2 * tick); turning.deviation_px = 20;
-    assert(pd.step(turning, lost + 2 * tick).turn_pwm == 0); // 恢复时不产生D冲击。
+    Controller pd(derivative); pd.step(sample(start), start);
+    auto turning = sample(start + tick); turning.deviation_px = 10;
+    assert(pd.step(turning, start + tick).turn_mps > 0);
+    assert(pd.step(sample(start + 2*tick, false), start + 2*tick).turn_mps == 0);
+    turning = sample(start + 3*tick); turning.deviation_px = 20;
+    assert(pd.step(turning, start + 3*tick).turn_mps == 0);
 
-    for (int fault = 0; fault < 4; ++fault)
+    for (int fault = 0; fault < 5; ++fault)
     {
         controller.reset(); controller.step(sample(start), start);
-        auto input = sample(lost, false);
-        if (fault == 0) input.vision_ns = lost - 100000001;
-        if (fault == 1) input.imu_ns = lost - 20000001;
+        auto input = sample(start + tick, false);
+        if (fault == 0) input.vision_ns = start + tick + 1;
+        if (fault == 1) input.imu_ns -= 20000001;
         if (fault == 2) input.left_mps = 8;
-        const auto out = controller.step(input, fault == 3 ? lost + 20000001 : lost);
+        if (fault == 3) input.deviation_px = std::numeric_limits<double>::quiet_NaN();
+        const auto out = controller.step(input, fault == 4 ? start + 20000001 : start + tick);
         assert(out.status != Status::VisionGrace && out.left_pwm == 0 && out.right_pwm == 0);
     }
 
     int left = 0, right = 0;
     RemoteSession session(config, true, [&](int l, int r) { left = l; right = r; });
     session.step(sample(start), start);
-    assert(session.arm(start) == nullptr && session.heartbeat() == nullptr);
+    assert(session.arm(start) == nullptr); // 不需要网络心跳。
     session.step(sample(start + tick), start + tick);
-    const auto lost_at = start + 2 * tick;
-    for (std::uint64_t elapsed = 0; elapsed < grace; elapsed += tick)
+    const auto last_valid = start + tick;
+    for (std::uint64_t elapsed = tick; elapsed < timeout; elapsed += tick)
     {
-        session.step(sample(lost_at + elapsed, false), lost_at + elapsed);
-        assert(session.fault(lost_at + elapsed) == nullptr && left > 0 && right > 0);
+        auto input = sample(last_valid + elapsed, false);
+        if (elapsed > 100000000) input.vision_ns = 0;
+        const auto out = session.step(input, last_valid + elapsed);
+        assert(out.status == Status::VisionGrace && out.target_mps > 0);
+        assert(session.fault(last_valid + elapsed) == nullptr);
     }
-    // The network fault check must enforce the same deadline between control ticks.
-    assert(session.fault(lost_at + grace) != nullptr && left == 0 && right == 0);
-    session.step(sample(lost_at + grace + tick), lost_at + grace + tick);
+    assert(session.fault(last_valid + timeout) != nullptr && left == 0 && right == 0);
+    session.step(sample(last_valid + timeout + tick), last_valid + timeout + tick);
     assert(left == 0 && right == 0 && session.heartbeat() != nullptr);
-    assert(session.arm(lost_at + grace + tick) == nullptr);
-    assert(session.heartbeat() == nullptr);
-    session.step(sample(lost_at + grace + 2 * tick), lost_at + grace + 2 * tick);
-    assert(left == 1400 && right == 1400);
-    session.step(sample(lost_at + grace + 3 * tick, false), lost_at + grace + 3 * tick);
-    assert(session.arm(lost_at + grace + 3 * tick) != nullptr && left == 0 && right == 0);
-    session.stop();
-    assert(left == 0 && right == 0);
-    std::cout << "PASS: fresh-frame track loss ramps PWM for 300 ms; hard faults and manual rearm retained\n";
+    assert(session.arm(last_valid + timeout + tick) == nullptr);
+    session.step(sample(last_valid + timeout + 2*tick), last_valid + timeout + 2*tick);
+    assert(left > 0 && right > 0);
+    session.stop(); assert(left == 0 && right == 0);
+    std::cout << "PASS: camera stall and recognition loss share 500ms deadline, cached deviation, speed ramp and hard-fault guards\n";
 }
