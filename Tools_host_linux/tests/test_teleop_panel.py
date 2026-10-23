@@ -40,8 +40,14 @@ class FakeBoard:
         self.client.write(self.banner)
 
     def send(self, text):
-        if text.startswith("STOPPED "):
-            self.motor_mode = self.motor_left = self.motor_right = 0
+        for response in text.splitlines():
+            if response.startswith("SPEED_ARMED "):
+                fields = list(map(int, response.split()[1:]))
+                self.left_limit, self.right_limit = fields[3:5]
+                self.target_mmps = fields[0]
+                self.motor_mode = 2
+            elif response == "DISARMED" or response.startswith("STOPPED "):
+                self.motor_mode = self.motor_left = self.motor_right = 0
         self.client.write(text.encode("ascii"))
         self.client.flush()
 
@@ -55,10 +61,6 @@ class FakeBoard:
             if line == "ARM" and self.send_arm:
                 self.send("ARMED\n")
             elif line.startswith("ARM_SPEED ") and self.send_arm:
-                fields = list(map(int, line.split()[1:]))
-                self.left_limit, self.right_limit = fields[3:5]
-                self.target_mmps = fields[0]
-                self.motor_mode = 2
                 self.send("SPEED_ARMED " + " ".join(line.split()[1:]) + "\n")
             elif line.startswith("ARM_MANUAL ") and self.send_arm:
                 self.left_limit, self.right_limit = map(int, line.split()[1:])
