@@ -2,6 +2,7 @@
 #define USER_APP_VISION_DEBUG_SERVER_HPP
 
 #include "vision.hpp"
+#include "cruise_control.hpp"
 #include "board_system_monitor.hpp"
 
 #include <atomic>
@@ -15,10 +16,18 @@ namespace vision
 class DebugServer
     {
     public:
-        explicit DebugServer(std::atomic<bool>& app_running, std::string config_path = "");
+        struct CameraStatus
+        {
+            unsigned sequence = 0;
+            int requested = 0, actual_x1000 = 0, state = 0; // 0就绪、1等待、2完成、3失败
+        };
+        explicit DebugServer(std::atomic<bool>& app_running, std::string config_path = "",
+                             std::function<cruise::MotorState()> motor_read = {});
         ~DebugServer();
         bool start();
         DebugConfig config() const;
+        CameraStatus camera_status() const;
+        void publish_camera(unsigned sequence, int requested, double actual, bool success);
     void publish(const ElementDiagnostic& result, const VisionResult& path,
                  const DebugConfig& applied);
 
@@ -28,6 +37,8 @@ class DebugServer
         bool send_state(int client);
         bool save_config(const DebugConfig& config);
         std::string config_path_;
+        const std::function<cruise::MotorState()> motor_read_;
+        CameraStatus camera_;
         std::atomic<bool>& app_running_;
         std::atomic<bool> stop_{false};
         int listener_ = -1;

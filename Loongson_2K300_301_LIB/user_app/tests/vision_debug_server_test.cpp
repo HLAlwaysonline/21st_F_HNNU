@@ -34,7 +34,18 @@ int main(int argc, char** argv)
     assert(argc == 2); // 测试路径由调用者放在已授权的Data目录。
     unlink(argv[1]);
     std::atomic<bool> running{true};
-    vision::DebugServer server(running, argv[1]);
+    std::atomic<bool> moving{false};
+    vision::DebugServer server(running, argv[1], [&] {
+        cruise::MotorState state;
+        state.mode = moving.load() ? cruise::MotorMode::Cruise : cruise::MotorMode::Stopped;
+        state.powered = true;
+        state.age_ms = 5;
+        state.left_target_mps = 0.3; state.right_target_mps = 0.25;
+        state.left_mps = 0.29; state.right_mps = 0.24;
+        state.left_pwm = 600; state.right_pwm = 500;
+        return state;
+    });
+    server.publish_camera(0, 90, 90, true);
     assert(server.config().lookahead == 0); // 首次无保存值不强制默认前瞻。
     assert(server.start());
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -51,6 +62,8 @@ int main(int argc, char** argv)
     assert(read_line(fd).find("STATE 3 0 ") == 0);
     assert(read_line(fd).find("PATH 3 0 ") == 0);
     assert(read_line(fd).find("SYSTEM 1 ") == 0);
+    assert(read_line(fd) == "CAMERA 1 0 90 90000 2");
+    assert(read_line(fd) == "MOTION 1 5 1 0 300 250 290 240 600 500");
     assert(server.config().lookahead == 34);
     vision::DebugServer restarted(running, argv[1]);
     assert(restarted.config().lookahead == 34 && restarted.config().bottom_skip == 27);
@@ -67,6 +80,27 @@ int main(int argc, char** argv)
     assert(rmdir(temp.c_str()) == 0);
     vision::DebugServer after_failure(running, argv[1]);
     assert(after_failure.config().lookahead == 34);
+    send_text(fd, "CAMERA_FPS 0\n");
+    assert(read_line(fd) == "ERR camera_range");
+    send_text(fd, "CAMERA_FPS 181\n");
+    assert(read_line(fd) == "ERR camera_range");
+    moving.store(true);
+    send_text(fd, "CAMERA_FPS 60\n");
+    assert(read_line(fd) == "ERR camera_moving");
+    moving.store(false);
+    send_text(fd, "CAMERA_FPS 60\n");
+    for (int i = 0; i < 3; ++i) assert(!read_line(fd).empty());
+    assert(read_line(fd) == "CAMERA 1 1 60 90000 1"); // 排队尚未改变摄像头。
+    assert(read_line(fd).find("MOTION 1 ") == 0);
+    assert(server.camera_status().requested == 60);
+    server.publish_camera(1, 60, 30000.0 / 1001, true);
+    server.publish_camera(0, 90, 90, true); // 迟到的旧确认不能覆盖新请求。
+    send_text(fd, "GET\n");
+    for (int i = 0; i < 3; ++i) assert(!read_line(fd).empty());
+    assert(read_line(fd) == "CAMERA 1 1 60 29970 2");
+    assert(read_line(fd).find("MOTION 1 ") == 0);
+    send_text(fd, "DRIVE 9000 9000\n");
+    assert(read_line(fd) == "ERR syntax"); // 诊断连接没有底盘控制入口。
     // 默认位置按真实可执行文件定位，与工作目录无关。测试二进制也位于Data。
     char executable[4096];
     const auto count = readlink("/proc/self/exe", executable, sizeof(executable));

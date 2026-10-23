@@ -32,7 +32,7 @@
 #include <sys/ioctl.h>
 #include <memory>
 
-#include <opencv2/opencv.hpp>
+#include <opencv2/core.hpp>
 
 /****************************************************************************************************
  * @brief   宏定义
@@ -146,7 +146,9 @@ public:
     // 获取摄像头信息
     uint16_t get_camera_width()  const; // 摄像头宽度
     uint16_t get_camera_height() const; // 摄像头高度
-    uint16_t get_camera_fps()    const; // 摄像头帧率
+    double get_camera_fps()      const; // 驱动回读帧率，0表示未知
+    // 仅由采集线程调用；停止流、设置帧间隔、重新入队并恢复采集。
+    bool set_camera_fps(uint16_t fps);
     
     // 检查摄像头是否已打开
     bool is_cam_opened() const;

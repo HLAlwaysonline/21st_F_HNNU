@@ -12,6 +12,7 @@
 #include <iostream>
 #include <fstream>
 #include <cstdio>
+#include <cmath>
 #include <sstream>
 #include <utility>
 
@@ -49,8 +50,10 @@ bool send_line(int fd, const std::string& value)
 
 } // namespace
 //========视觉诊断和参数调试服务器=========
-DebugServer::DebugServer(std::atomic<bool>& app_running, std::string config_path)
-    : config_path_(std::move(config_path)), app_running_(app_running), config_(camera_debug_config())
+DebugServer::DebugServer(std::atomic<bool>& app_running, std::string config_path,
+                         std::function<cruise::MotorState()> motor_read)
+    : config_path_(std::move(config_path)), motor_read_(std::move(motor_read)),
+      app_running_(app_running), config_(camera_debug_config())
 {
     if (config_path_.empty())
     {
@@ -142,6 +145,20 @@ DebugConfig DebugServer::config() const
         std::lock_guard<std::mutex> lock(mutex_);
         return config_;
     }
+DebugServer::CameraStatus DebugServer::camera_status() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return camera_;
+}
+void DebugServer::publish_camera(unsigned sequence, int requested, double actual, bool success)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (sequence != camera_.sequence) return;
+    camera_.requested = requested;
+    camera_.actual_x1000 = std::isfinite(actual) && actual > 0 && actual <= 1000 ?
+        static_cast<int>(std::lround(actual * 1000)) : 0;
+    camera_.state = success && camera_.actual_x1000 > 0 ? 2 : 3;
+}
 //========发布最新诊断结果=========
 void DebugServer::publish(const ElementDiagnostic& result,
                           const VisionResult& path, const DebugConfig& applied)
@@ -181,12 +198,47 @@ bool DebugServer::send_state(int client)
         std::ostringstream system_out;
         system_out << "SYSTEM 1 " << usage.timestamp_ms << ' ' << usage.cpu_x100 << ' '
                    << usage.memory_used_kib << ' ' << usage.memory_total_kib << '\n';
-        return send_line(client, out.str() + path_out.str() + system_out.str());
+        const auto camera = camera_status();
+        std::ostringstream extra;
+        extra << "CAMERA 1 " << camera.sequence << ' ' << camera.requested << ' '
+              << camera.actual_x1000 << ' ' << camera.state << '\n';
+        if (motor_read_)
+        {
+            const auto motor = motor_read_(); // 只复制板端快照，不在诊断线程运行闭环。
+            extra << "MOTION 1 " << motor.age_ms << ' ' << int(motor.powered) << ' '
+                  << static_cast<int>(motor.mode) << ' '
+                  << std::lround(motor.left_target_mps * 1000) << ' '
+                  << std::lround(motor.right_target_mps * 1000) << ' '
+                  << std::lround(motor.left_mps * 1000) << ' '
+                  << std::lround(motor.right_mps * 1000) << ' '
+                  << motor.left_pwm << ' ' << motor.right_pwm << '\n';
+        }
+        return send_line(client, out.str() + path_out.str() + system_out.str() + extra.str());
     }
 //========处理客户端命令=========
 bool DebugServer::command(int client, const std::string& line)
     {
         if (line == "GET") return send_state(client);
+        if (line.compare(0, 11, "CAMERA_FPS ") == 0)
+        {
+            std::istringstream request(line.substr(11));
+            int fps = 0;
+            std::string trailing;
+            if (!(request >> fps) || (request >> trailing) || fps < 1 || fps > 180)
+                return send_line(client, "ERR camera_range\n");
+            if (motor_read_ && motor_read_().mode != cruise::MotorMode::Stopped)
+                return send_line(client, "ERR camera_moving\n");
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (camera_.state != 1)
+                {
+                    ++camera_.sequence;
+                    camera_.requested = fps;
+                    camera_.state = 1;
+                }
+            }
+            return send_state(client); // 排队不等于已生效，由采集线程执行并回报。
+        }
         std::istringstream input(line);
         std::string verb, extra;
         DebugConfig c;

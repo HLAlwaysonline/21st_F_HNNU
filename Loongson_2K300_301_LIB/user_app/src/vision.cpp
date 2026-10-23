@@ -95,7 +95,8 @@ bool capture_and_save()
 
 //========通过 HTTP 流式传输旋转后的灰度图像=========
 bool stream_gray_http(void (*on_frame)(),
-    const std::function<void(const VisionResult&)>& on_result)
+    const std::function<void(const VisionResult&)>& on_result,
+    const std::function<cruise::MotorState()>& motor_read)
     {
         try
         {
@@ -109,7 +110,8 @@ bool stream_gray_http(void (*on_frame)(),
                 << " driver_reported=" << camera.get_camera_width() << 'x' << camera.get_camera_height()
                 << '@' << camera.get_camera_fps() << " stream_target_fps=" << kStreamFps << '\n';
             lq_http_image_server raw_server(8080), debug_stream(8081);
-            DebugServer debug_control(ls_system_running);
+            DebugServer debug_control(ls_system_running, "", motor_read);
+            debug_control.publish_camera(0, kCameraFps, camera.get_camera_fps(), true);
             if (!raw_server.is_running() || !debug_stream.is_running() || !debug_control.start())
             {
                 std::cerr << "[vision] debug services 8080/8081/8091 start failed\n";
@@ -131,6 +133,21 @@ bool stream_gray_http(void (*on_frame)(),
 
             while (ls_system_running.load())
             {
+                const auto request = debug_control.camera_status();
+                if (request.state == 1)
+                {
+                    const bool stopped = !motor_read || motor_read().mode == cruise::MotorMode::Stopped;
+                    const bool applied = stopped && camera.set_camera_fps(request.requested);
+                    debug_control.publish_camera(request.sequence, request.requested,
+                                                 camera.get_camera_fps(), applied);
+                    if (!camera.is_cam_opened())
+                    {
+                        std::cerr << "[vision] camera stream restart failed\n";
+                        return false;
+                    }
+                    cross_tracker = {};
+                    predictor = {};
+                }
                 cv::Mat gray = camera.get_frame_gray();
                 if (gray.empty()) continue;
                 if (gray.size() != cv::Size(kCameraWidth,kCameraHeight) || gray.type() != CV_8UC1)
@@ -219,7 +236,7 @@ bool stream_gray_http(void (*on_frame)(),
                     if (debug_stream.has_clients())
                     {
                         cv::Mat overlay;
-                        cv::cvtColor(upright, overlay, cv::COLOR_GRAY2BGR);
+                        cv::cvtColor(binary, overlay, cv::COLOR_GRAY2BGR);
                         draw_guidance_path(overlay, left_border, right_border, trace, cross, guidance);
                         draw_detected_corners(overlay, left_path, left_corners, left_types, true);
                         draw_detected_corners(overlay, right_path, right_corners, right_types, false);

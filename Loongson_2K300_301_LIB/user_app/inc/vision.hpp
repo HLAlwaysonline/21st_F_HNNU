@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <opencv2/core.hpp>
 
+namespace cruise { struct MotorState; }
+
 namespace vision
 {
     constexpr int kCameraWidth = 160, kCameraHeight = 120;
@@ -293,10 +295,11 @@ namespace vision
         const StartLine& start, int image_width, const DebugConfig& config, int top_y = 0);
     //========捕获图像并保存为 vision_gray.png 和 vision_binary.png=========
     bool capture_and_save();
-    //========通过 HTTP 流式传输旋转后的灰度图像=========
+    //========HTTP 原始灰度图 / 板端二值扫线图；只读速度快照用于诊断=========
     // 路径回调在每帧识别后调用，包括无效结果；接收方只复制数据，不能阻塞控制线程。
     bool stream_gray_http(void (*on_frame)() = nullptr,
-        const std::function<void(const VisionResult&)>& on_result = {});
+        const std::function<void(const VisionResult&)>& on_result = {},
+        const std::function<cruise::MotorState()>& motor_read = {});
 }
 
 #endif

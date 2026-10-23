@@ -1,4 +1,6 @@
 #include "lq_camera_ex.hpp"
+#include <opencv2/imgproc.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include "lq_assert.hpp"
 #include "lq_utils.hpp"
 #include <sys/mman.h>
@@ -32,7 +34,7 @@ struct lq_camera_ex::lq_camera_ex_Impl {
     int         dev_id    = -1;         // 设备 ID
     uint16_t    width     = 0;          // 图像宽度
     uint16_t    height    = 0;          // 图像高度
-    uint16_t    fps       = 0;          // 帧率
+    double      fps       = 0;          // 帧率
     bool        is_string = false;      // 是否正在采集
     bool        is_open   = false;      // 摄像头是否已打开
 
@@ -285,11 +287,12 @@ int lq_camera_ex::init(uint16_t _width, uint16_t _height, uint16_t _fps, lq_came
     struct v4l2_streamparm getparm = {};
     getparm.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     if (ioctl(this->pImpl->dev_id, VIDIOC_G_PARM, &getparm) == 0) {
-        double actual_fps = static_cast<double>(getparm.parm.capture.timeperframe.denominator / getparm.parm.capture.timeperframe.numerator);
-        this->pImpl->fps  = static_cast<uint16_t>(actual_fps);
+        const auto interval = getparm.parm.capture.timeperframe;
+        this->pImpl->fps = interval.numerator ?
+            double(interval.denominator) / interval.numerator : 0;
     } else {
         lq_log_error("获取摄像头帧率参数失败");
-        this->pImpl->fps = _fps;
+        this->pImpl->fps = 0; // 不能用请求值冒充驱动回读。
     }
     // 申请缓冲区
     if (this->pImpl->init_buffers(3) < 0) {
@@ -597,7 +600,7 @@ uint16_t lq_camera_ex::get_camera_height() const
  * @return  返回摄像头帧率信息.
  * @note    none.
  ********************************************************************************/
-uint16_t lq_camera_ex::get_camera_fps() const
+double lq_camera_ex::get_camera_fps() const
 {
     return this->pImpl->fps;
 }
@@ -611,4 +614,43 @@ uint16_t lq_camera_ex::get_camera_fps() const
 bool lq_camera_ex::is_cam_opened() const
 {
     return this->pImpl->is_open;
+}
+
+// 采集线程独占调用；STREAMOFF会清空队列，恢复前必须重新QBUF。
+bool lq_camera_ex::set_camera_fps(uint16_t fps)
+{
+    if (!fps || !pImpl->is_cam_valid()) return false;
+    const bool streaming = pImpl->is_string;
+    if (streaming && stop_collect() < 0) return false;
+    v4l2_streamparm parameters{};
+    parameters.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    parameters.parm.capture.timeperframe.numerator = 1;
+    parameters.parm.capture.timeperframe.denominator = fps;
+    bool ok = ioctl(pImpl->dev_id, VIDIOC_S_PARM, &parameters) == 0;
+    parameters = {};
+    parameters.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    const bool read = ioctl(pImpl->dev_id, VIDIOC_G_PARM, &parameters) == 0;
+    const auto interval = parameters.parm.capture.timeperframe;
+    pImpl->fps = read && interval.numerator ? double(interval.denominator) / interval.numerator : 0;
+    ok = ok && pImpl->fps > 0;
+    if (streaming)
+    {
+        bool queued = true;
+        for (std::size_t i = 0; i < pImpl->bufs.size(); ++i)
+        {
+            v4l2_buffer buffer{};
+            buffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+            buffer.memory = V4L2_MEMORY_MMAP;
+            buffer.index = static_cast<uint32_t>(i);
+            if (ioctl(pImpl->dev_id, VIDIOC_QBUF, &buffer) < 0) queued = false;
+        }
+        const bool resumed = start_collect() == 0;
+        if (!queued || !resumed)
+        {
+            pImpl->uninit_buffers();
+            pImpl->fps = 0; // 采集恢复失败，交给调用方停止运行，不能空转冒充采集。
+        }
+        ok = ok && queued && resumed;
+    }
+    return ok;
 }

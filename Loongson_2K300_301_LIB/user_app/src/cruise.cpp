@@ -238,7 +238,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
             session.stop();
             ls_system_running.store(false);
         });
-        vision_ok = vision::stream_gray_http(nullptr, publish_path);
+        vision_ok = vision::stream_gray_http(nullptr, publish_path,
+            [&] { return session.motor_state(now_ns()); });
     }
     catch (const std::exception& error)
     {
