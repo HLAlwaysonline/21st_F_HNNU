@@ -190,7 +190,7 @@ class BoardVisionPanelTests(unittest.TestCase):
     def test_single_border_path_does_not_claim_measured_width(self):
         self.dialog._handle_line("PATH 3 43 123457 1 65 162 2 0 30")
         self.assertIn("偏差 +1.0 px", self.dialog.path_label.text())
-        self.assertIn("赛道宽度未测（单边推断）", self.dialog.path_label.text())
+        self.assertIn("赛道宽度未测（推断路径）", self.dialog.path_label.text())
         self.assertNotIn("宽度 0px", self.dialog.path_label.text())
 
     def test_old_pixel_protocol_cannot_enable_native_parameters(self):

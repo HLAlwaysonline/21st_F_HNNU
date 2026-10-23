@@ -177,6 +177,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     current.right_mps = wheel_speed_mps(current.right_sdk, LQ_NUM_ENCODER_LINE, 1);
                     Input input;
                     input.vision_valid = path.valid;
+                    input.vision_predicted = path.source == vision::PathSource::TrendPrediction;
                     input.vision_ns = path.timestamp_ms * 1000000;
                     input.deviation_px = vision::control_deviation_px(path);
                     input.imu_valid = sample.timestamp_ns != 0;

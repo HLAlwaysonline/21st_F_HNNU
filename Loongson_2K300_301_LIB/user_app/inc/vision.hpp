@@ -252,14 +252,14 @@ namespace vision
             int candidate = 4;
         };
 
-    enum class PathSource : std::uint8_t { None, ObservedPair, CrossStraight, LeftNormal, RightNormal, EdgeMeeting };
+    enum class PathSource : std::uint8_t { None, ObservedPair, CrossStraight, LeftNormal, RightNormal, EdgeMeeting, TrendPrediction };
     // 供后续控制模块读取的单帧路径结果。无效时不使用偏差值。
     struct VisionResult
         {
             std::uint64_t frame = 0;
             std::uint64_t timestamp_ms = 0; // steady_clock 单调时间
             bool valid = false;
-            bool target_found = false;   // 是否扫描到合法的前瞻行数据
+            bool target_found = false;   // 选中路径是否覆盖合法前瞻，预测须同时检查source。
             bool left_visible = false;   // 实测前瞻左边界未碰边；十字推断边界不标可见
             bool right_visible = false;  // 实测前瞻右边界未碰边；十字推断边界不标可见
             int target_y = -1;//前瞻行数

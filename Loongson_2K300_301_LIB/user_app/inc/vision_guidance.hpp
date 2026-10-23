@@ -17,8 +17,20 @@ struct GuidancePath
 {
     VisionResult result;
     PathSource path_source = PathSource::None; // 当前可显示路径；不代表固定目标可用于控制。
-    std::vector<cv::Point2f> center; // 已核验的选中双边/单边连续中线，不含近端车头遮挡。
+    std::vector<cv::Point2f> center; // 已核验白区的连续中线；预测续段另标来源，不含车头遮挡。
     const char* reason = "NO_PATH";
+};
+
+// 只保存最近两次可靠偏差，不缓存旧中线；原生160最多续20行，预测不刷新历史。
+class GuidancePredictor
+{
+public:
+    void update(const cv::Mat& binary, const StartLine& start, const CrossStraightPath& cross,
+        const DebugConfig& config, GuidancePath& path, int top_y);
+private:
+    VisionResult previous_, latest_;
+    std::uint64_t frame_ = 0, timestamp_ = 0;
+    int width_ = 0, start_y_ = -1;
 };
 
 // 仅显示本帧已有拐点：L/R为左右，D/U为下/上，?为分类未定；无效点不画。
@@ -27,7 +39,7 @@ void draw_detected_corners(cv::Mat& image, const std::vector<cv::Point2f>& point
     bool left_side);
 
 // 1像素左右边界和有效选中中线；选中十字时画对应补线，不画旧法线候选。
-// 指定前瞻不可达时仍可显示本帧可靠中线，但不产生控制偏差；不沿用历史路径。
+// 未采用预测且指定前瞻不可达时，仅显示本帧可靠前缀；不绘制历史路径。
 // 显示本帧可靠轮廓的完整范围；前瞻行画红色横线，有效中线交点画紫点。
 void draw_guidance_path(cv::Mat& image,
                         const BorderTrace& left, const BorderTrace& right, const RoadTrace& observed,

@@ -77,6 +77,7 @@ void Controller::reset()
         turn_initialized_ = false;
         last_deviation_px_ = 0.0;
         vision_loss_ns_ = last_vision_ns_ = 0;
+        prediction_ns_ = 0; prediction_deviation_px_ = 0;
     }
 bool Controller::configure_speed(double target_mps, double max_turn_mps, double turn_kp, int left_limit, int right_limit, double turn_kd, PidGains speed)
 {
@@ -132,7 +133,7 @@ Output Controller::step(const Input& in, std::uint64_t now)
         status = Status::BadPeriod;
     // 两种情况共用最后有效帧的500ms期限：新帧识别丢线，或相机停帧超过100ms。
     // 同一旧帧、倒序帧和重复无效帧都不能刷新期限；恢复必须收到新的有效帧。
-    const bool observed = in.vision_valid && fresh(in.vision_ns, now, kVisionLossGraceNs) &&
+    const bool observed = in.vision_valid && !in.vision_predicted && fresh(in.vision_ns, now, kVisionLossGraceNs) &&
         in.vision_ns >= last_vision_ns_;
     const bool new_frame = observed && in.vision_ns > last_vision_ns_;
     if (status == Status::Ready && new_frame)
@@ -143,6 +144,7 @@ Output Controller::step(const Input& in, std::uint64_t now)
         {
             last_deviation_px_ = in.deviation_px;
             last_vision_ns_ = in.vision_ns;
+            prediction_ns_ = 0;
             if (vision_loss_ns_) { turn_initialized_ = false; turn_integral_ = 0; }
         }
     }
@@ -177,6 +179,14 @@ Output Controller::step(const Input& in, std::uint64_t now)
     }
     else
     {
+        // 预测只改变缓降期间的转向依据；不更新last_vision_ns_或失效截止时间。
+        if (in.vision_valid && in.vision_predicted && fresh(in.vision_ns, now, 100000000) &&
+            in.vision_ns > last_vision_ns_ && in.vision_ns >= prediction_ns_)
+        {
+            if (in.vision_ns > prediction_ns_)
+            { prediction_ns_ = in.vision_ns; prediction_deviation_px_ = in.deviation_px; }
+            deviation = prediction_deviation_px_;
+        }
         out.vision_loss_deadline_ns = last_vision_ns_ + kVisionLossGraceNs;
         const double scale = double(out.vision_loss_deadline_ns - now) /
             double(out.vision_loss_deadline_ns - vision_loss_ns_);
@@ -245,7 +255,7 @@ const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_
     if (fatal_) return fault_;
     if (!fresh(updated_ns_, now, 20000000)) return "control_not_ready";
     if (const char* reason = fault_code(latest_.status)) return reason;
-    if (!input_.vision_valid || latest_.status == Status::VisionGrace) return "vision";
+    if (!input_.vision_valid || input_.vision_predicted || latest_.status == Status::VisionGrace) return "vision";
     if (!fresh(input_.vision_ns, now, 100000000)) return "vision";
     if (!fresh(input_.imu_ns, now, 20000000)) return "imu";
     if (!controller_.configure_speed(target_mps, max_turn_mps, turn_kp, left_limit, right_limit, turn_kd, speed)) return "config";

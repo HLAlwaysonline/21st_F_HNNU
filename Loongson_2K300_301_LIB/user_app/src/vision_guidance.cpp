@@ -326,6 +326,70 @@ GuidancePath normal_path(const cv::Mat& binary, const StartLine& start,
 }
 }
 
+void GuidancePredictor::update(const cv::Mat& binary, const StartLine& start,
+    const CrossStraightPath& cross, const DebugConfig& config, GuidancePath& path, int top_y)
+{
+    const auto& result = path.result;
+    if (binary.type() != CV_8UC1 || !supported_image_size(binary.size()) ||
+        !valid_debug_config(config, binary.rows) || !start.valid || start.y >= binary.rows ||
+        top_y < 0 || result.target_y < top_y || result.target_y != start.y - config.lookahead ||
+        !result.frame || !result.timestamp_ms || cross.candidate ||
+        cross.phase != CrossPhase::Normal || cross.reason != CrossReason::NoCorners)
+    { *this = GuidancePredictor{}; return; }
+    const bool changed = frame_ && (width_ != binary.cols || start_y_ != start.y ||
+        latest_.target_y != result.target_y);
+    const bool discontinuity = frame_ && (result.frame <= frame_ || result.timestamp_ms <= timestamp_ ||
+        result.timestamp_ms - timestamp_ > 500);
+    if (changed || discontinuity) *this = GuidancePredictor{};
+    frame_ = result.frame; timestamp_ = result.timestamp_ms;
+    width_ = binary.cols; start_y_ = start.y;
+    if (discontinuity) return;
+    if (result.valid)
+    {
+        if (result.source != PathSource::None && result.source != PathSource::TrendPrediction &&
+            result.target_found && result.center_x2 >= 2 && result.center_x2 <= 2 * (binary.cols - 2))
+        { previous_ = latest_; latest_ = result; }
+        return;
+    }
+    if (!previous_.valid || !latest_.valid || latest_.timestamp_ms <= previous_.timestamp_ms ||
+        latest_.timestamp_ms - previous_.timestamp_ms > 100 ||
+        timestamp_ - latest_.timestamp_ms >= 500 || path.center.size() < 3 ||
+        (std::strcmp(path.reason, "TARGET_MISSING") && std::strcmp(path.reason, "EDGE_MEETING"))) return;
+    const auto end = path.center.back();
+    if (!std::isfinite(end.x) || !std::isfinite(end.y) || end.x < 1 || end.x > binary.cols - 2 ||
+        end.y != std::floor(end.y) ||
+        end.y > start.y || end.y <= result.target_y || end.y - result.target_y > 20 * binary.rows / 120 ||
+        std::abs(latest_.center_x2 - previous_.center_x2) > 2 * config.max_shift) return;
+    // ponytail: 只作两帧线性趋势，横向增量沿用max_shift限幅；不引入滤波/轨迹框架。
+    const double trend = (latest_.center_x2 - previous_.center_x2) * 0.5 *
+        (timestamp_ - latest_.timestamp_ms) / (latest_.timestamp_ms - previous_.timestamp_ms);
+    const float target_x = latest_.center_x2 * 0.5 +
+        std::max(-double(config.max_shift), std::min(double(config.max_shift), trend));
+    if (target_x < 1 || target_x > binary.cols - 2 ||
+        std::abs(target_x - end.x) > config.max_shift) return;
+    cv::Point previous(static_cast<int>(std::lround(end.x)), static_cast<int>(end.y));
+    std::vector<cv::Point2f> extension;
+    extension.reserve(static_cast<std::size_t>(end.y - result.target_y));
+    for (int y = previous.y - 1; y >= result.target_y; --y)
+    {
+        const float x = end.x + (end.y - y) / (end.y - result.target_y) * (target_x - end.x);
+        const cv::Point pixel(static_cast<int>(std::lround(x)), y);
+        if (std::abs(pixel.x - previous.x) > config.max_shift ||
+            !white_connection(binary, previous, pixel)) return;
+        extension.emplace_back(x, y); previous = pixel;
+    }
+    path.center.insert(path.center.end(), extension.begin(), extension.end());
+    path.path_source = PathSource::TrendPrediction;
+    path.reason = "TREND_PREDICT";
+    path.result.valid = path.result.target_found = true;
+    path.result.center_x2 = static_cast<int>(std::lround(2 * target_x));
+    path.result.deviation_x2 = path.result.center_x2 - binary.cols;
+    path.result.source = PathSource::TrendPrediction;
+    path.result.left_visible = path.result.right_visible = false;
+    path.result.road_width = 0;
+    path.result.valid_rows = static_cast<int>(path.center.size());
+}
+
 GuidancePath select_guidance_path(
     const cv::Mat& binary, const StartLine& start, const RoadTrace& observed,
     const CrossStraightPath& cross, const DebugConfig& config,

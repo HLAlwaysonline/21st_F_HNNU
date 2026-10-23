@@ -116,6 +116,7 @@ bool stream_gray_http(void (*on_frame)(),
                 return false;
             }
             CrossTracker cross_tracker;
+            GuidancePredictor predictor;
             DebugConfig previous_config = debug_control.config();
             std::uint64_t frame_number = 0, last_log_ms = 0, last_log_frame = 0;
             StreamCadence stream_cadence;
@@ -151,8 +152,11 @@ bool stream_gray_http(void (*on_frame)(),
                     config.auto_threshold != previous_config.auto_threshold ||
                     config.bottom_skip != previous_config.bottom_skip ||
                     config.min_width != previous_config.min_width ||
-                    config.lookahead != previous_config.lookahead)
+                    config.lookahead != previous_config.lookahead || config.max_shift != previous_config.max_shift)
+                {
                     cross_tracker = CrossTracker{};
+                    predictor = GuidancePredictor{};
+                }
                 previous_config = config;
 
                 cv::Mat binary;
@@ -176,11 +180,12 @@ bool stream_gray_http(void (*on_frame)(),
                     cross_entry_corner(left_path, left_corners, left_types),
                     cross_entry_corner(right_path, right_corners, right_types),
                     config, RingPhase::Normal, frame_number + 1, timestamp_ms, border_top_y);
-                const auto guidance = select_guidance_path(
+                auto guidance = select_guidance_path(
                     binary, start, trace, cross,
                     {left_border, left_path, left_corners, left_types},
                     {right_border, right_path, right_corners, right_types},
                     ground_H, ground_inverse, config, frame_number + 1, timestamp_ms, border_top_y);
+                predictor.update(binary, start, cross, config, guidance, border_top_y);
                 const auto& path = guidance.result;
                 if (on_result) on_result(path);
 
@@ -220,7 +225,8 @@ bool stream_gray_http(void (*on_frame)(),
                         draw_detected_corners(overlay, right_path, right_corners, right_types, false);
                         cv::putText(overlay, std::string("GUIDE ") + guidance.reason,
                             {3, 8}, cv::FONT_HERSHEY_SIMPLEX, 0.25,
-                            path.valid ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 1);
+                            path.valid && path.source != PathSource::TrendPrediction ?
+                                cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 1);
                         cv::putText(overlay, std::string("CROSS ") + cross_phase_name(cross.phase) +
                             "/" + cross_reason_name(cross.reason),
                             {3, 17}, cv::FONT_HERSHEY_SIMPLEX, 0.25, cv::Scalar(255, 255, 255), 1);

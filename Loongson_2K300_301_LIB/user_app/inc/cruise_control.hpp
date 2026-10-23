@@ -39,6 +39,7 @@ struct Input
     double gyro_z_dps = 0.0; // 已扣零偏，尚未变换安装方向。
     double left_mps = 0.0;
     double right_mps = 0.0;
+    bool vision_predicted = false; // 可参与缓降期转向，但不能刷新最后可靠视觉帧时间。
 };
 
 enum class Status { Ready, BadConfig, UnknownDirection, BadVision, BadImu, BadEncoder, BadPeriod, VisionGrace };
@@ -100,6 +101,8 @@ private:
     bool turn_initialized_ = false;
     double last_deviation_px_ = 0.0;
     std::uint64_t vision_loss_ns_ = 0, last_vision_ns_ = 0;
+    std::uint64_t prediction_ns_ = 0;
+    double prediction_deviation_px_ = 0;
 };
 
 // 网络启停与控制步进共享一把锁；停车回调与PWM写入不可交错。write不可回调本对象。

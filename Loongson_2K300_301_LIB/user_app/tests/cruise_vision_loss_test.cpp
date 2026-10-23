@@ -55,6 +55,37 @@ int main()
     assert(controller.step(sample(start + 2*tick), start + 2*tick).status == Status::Ready);
     const auto next = controller.step(sample(start + 3*tick, false), start + 3*tick);
     assert(next.vision_loss_deadline_ns == start + 2*tick + timeout);
+    // 预测带有当前图像时间戳和有效偏差，也必须是缓降而非新的可靠识别。
+    {
+        Controller predicted(config);
+        auto alone = sample(start); alone.vision_predicted = true;
+        assert(predicted.step(alone, start).status == Status::BadVision); // 预测不能冷启动。
+        auto real = sample(start); real.deviation_px = 10;
+        assert(predicted.step(real, start).status == Status::Ready);
+        for (std::uint64_t elapsed = tick; elapsed <= timeout; elapsed += tick)
+        {
+            auto input = sample(start + elapsed); input.vision_predicted = true;
+            input.deviation_px = 15;
+            const auto out = predicted.step(input, start + elapsed);
+            if (elapsed < timeout)
+            {
+                assert(out.status == Status::VisionGrace && out.target_yaw_dps == 30);
+                assert(out.vision_loss_deadline_ns == start + timeout);
+                assert(out.target_mps <= config.target_mps && out.max_turn_mps <= config.max_turn_mps);
+            }
+            else assert(out.status == Status::BadVision && out.left_pwm == 0 && out.right_pwm == 0);
+        }
+    }
+    {
+        Controller predicted(config); auto real=sample(start); real.deviation_px=10;
+        predicted.step(real,start);
+        auto in=sample(start+tick); in.vision_predicted=true; in.deviation_px=15;
+        assert(predicted.step(in,start+tick).target_yaw_dps==30);
+        in.imu_ns=start+2*tick; in.deviation_px=-20; // 同一预测帧不能改写其历史值。
+        assert(predicted.step(in,start+2*tick).target_yaw_dps==30);
+        in.vision_ns=start; in.imu_ns=start+3*tick;
+        assert(predicted.step(in,start+3*tick).target_yaw_dps==20);
+    }
     // 丢线和停帧相互切换、旧帧重新声称有效，都不能刷新500ms期限。
     auto old = sample(start + 4*tick); old.vision_ns = start + 2*tick;
     assert(controller.step(old, start + 4*tick).vision_loss_deadline_ns == next.vision_loss_deadline_ns);
@@ -115,5 +146,28 @@ int main()
     session.step(sample(last_valid + timeout + 2*tick), last_valid + timeout + 2*tick);
     assert(left > 0 && right > 0);
     session.stop(); assert(left == 0 && right == 0);
-    std::cout << "PASS: camera stall and recognition loss share 500ms deadline, cached deviation, speed ramp and hard-fault guards\n";
+    {
+        RemoteSession predicted(config,true,[&](int l,int r){left=l;right=r;});
+        predicted.step(sample(start),start); assert(predicted.arm(start)==nullptr);
+        auto trusted=sample(start); trusted.imu_ns=start+tick;
+        predicted.step(trusted,start+tick); // ARM重置控制器后先消费可靠图像，不能用预测冷启动。
+        for(std::uint64_t elapsed=2*tick;elapsed<timeout;elapsed+=tick) {
+            auto in=sample(start+elapsed); in.vision_predicted=true; in.deviation_px=15;
+            const auto out=predicted.step(in,start+elapsed);
+            assert(out.status==Status::VisionGrace && out.vision_loss_deadline_ns==start+timeout);
+            assert(predicted.fault(start+elapsed)==nullptr);
+        }
+        assert(predicted.fault(start+timeout)!=nullptr && left==0 && right==0);
+        predicted.step(sample(start+timeout+tick),start+timeout+tick);
+        assert(left==0 && right==0); // 真实图像恢复也不自动解除已发生的锁停。
+    }
+    {
+        RemoteSession predicted(config,true,[&](int l,int r){left=l;right=r;});
+        predicted.step(sample(start),start); assert(predicted.arm(start)==nullptr);
+        auto trusted=sample(start); trusted.imu_ns=start+tick; predicted.step(trusted,start+tick);
+        auto in=sample(start+2*tick); in.vision_predicted=true;
+        assert(predicted.step(in,start+2*tick).status==Status::VisionGrace);
+        assert(predicted.arm(start+2*tick)!=nullptr && left==0 && right==0);
+    }
+    std::cout << "PASS: 500ms deadline, prediction steering/no-rearm/no-refresh, speed ramp and hard-fault guards\n";
 }

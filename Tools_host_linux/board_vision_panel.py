@@ -486,7 +486,7 @@ class BoardVisionDialog(QDialog):
             if version != 3:
                 return
             if valid:
-                width_text = f"赛道宽度 {width}px" if width > 0 else "赛道宽度未测（单边推断）"
+                width_text = f"赛道宽度 {width}px" if width > 0 else "赛道宽度未测（推断路径）"
                 self.path_label.setText(
                     f"板端路径第 {frame} 帧 · 实际前瞻行 y={target} · "
                     f"中线 x={center2 / 2:.1f} · 偏差 {deviation2 / 2:+.1f} px · "
