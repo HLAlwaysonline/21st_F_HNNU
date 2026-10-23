@@ -4,17 +4,24 @@
 
 namespace vision
 {
+DebugConfig camera_debug_config()
+{
+    DebugConfig c;
+    c.bottom_skip=27; c.lookahead=27; c.min_width=6; c.max_shift=18;
+    c.cross_expand=15; c.ring_expand=13; c.stable_limit=4;
+    return c;
+}
 //========检查调试参数是否有效=========
 bool valid_debug_config(const DebugConfig& c, int image_height)
     {
         return c.threshold >= 0 && c.threshold <= 255 &&
             c.bottom_skip >= 0 && c.bottom_skip < image_height &&
-            c.min_width >= 1 && c.min_width <= 320 &&
-            c.max_shift >= 1 && c.max_shift <= 320 &&
-            c.lookahead >= 1 && c.lookahead < image_height - c.bottom_skip - kScanTopY &&
-            c.cross_expand >= 1 && c.cross_expand <= 320 &&
-            c.ring_expand >= 1 && c.ring_expand <= 320 &&
-            c.stable_limit >= 0 && c.stable_limit <= 320;
+            c.min_width >= 1 && c.min_width <= image_height * 4 / 3 &&
+            c.max_shift >= 1 && c.max_shift <= image_height * 4 / 3 &&
+            c.lookahead >= 1 && c.lookahead < image_height - c.bottom_skip - image_y(kScanTopY,image_height) &&
+            c.cross_expand >= 1 && c.cross_expand <= image_height * 4 / 3 &&
+            c.ring_expand >= 1 && c.ring_expand <= image_height * 4 / 3 &&
+            c.stable_limit >= 0 && c.stable_limit <= image_height * 4 / 3;
     }
 //========在二值图像中查找起始线=========
 ElementDiagnostic diagnose_elements(

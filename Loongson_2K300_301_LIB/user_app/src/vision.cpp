@@ -99,12 +99,15 @@ bool stream_gray_http(void (*on_frame)(),
     {
         try
         {
-            lq_camera_ex camera(320, 240, 60, LQ_CAMERA_0CPU_MJPG, "/dev/video0");
+            lq_camera_ex camera(kCameraWidth, kCameraHeight, kCameraFps, LQ_CAMERA_0CPU_MJPG, "/dev/video0");
             if (!camera.is_cam_opened())
             {
                 std::cerr << "[vision] camera open failed\n";
                 return false;
             }
+            std::cout << "[vision] requested=" << kCameraWidth << 'x' << kCameraHeight << '@' << kCameraFps
+                << " driver_reported=" << camera.get_camera_width() << 'x' << camera.get_camera_height()
+                << '@' << camera.get_camera_fps() << " stream_target_fps=" << kStreamFps << '\n';
             lq_http_image_server raw_server(8080), debug_stream(8081);
             DebugServer debug_control(ls_system_running);
             if (!raw_server.is_running() || !debug_stream.is_running() || !debug_control.start())
@@ -114,12 +117,14 @@ bool stream_gray_http(void (*on_frame)(),
             }
             CrossTracker cross_tracker;
             DebugConfig previous_config = debug_control.config();
-            std::uint64_t frame_number = 0, last_log_ms = 0;
+            std::uint64_t frame_number = 0, last_log_ms = 0, last_log_frame = 0;
+            StreamCadence stream_cadence;
 
             // 固定安装姿态的已有点标定；只初始化一次，不逐帧逆透视整幅图。
             const cv::Mat ground_H = make_ground_homography({
-                {134.49f, 125.89f}, {177.63f, 124.57f},
-                {184.23f, 148.47f}, {129.40f, 151.15f}}, 200.0f, 125.0f);
+                {67.245f, 62.945f}, {88.815f, 62.285f},
+                {92.115f, 74.235f}, {64.70f, 75.575f}}, 200.0f, 125.0f,
+                cv::Size(kCameraWidth,kCameraHeight));
             cv::Mat ground_inverse;
             if (!ground_H.empty()) cv::invert(ground_H, ground_inverse);
 
@@ -127,15 +132,16 @@ bool stream_gray_http(void (*on_frame)(),
             {
                 cv::Mat gray = camera.get_frame_gray();
                 if (gray.empty()) continue;
-                if (gray.size() != cv::Size(320, 240) || gray.type() != CV_8UC1)
+                if (gray.size() != cv::Size(kCameraWidth,kCameraHeight) || gray.type() != CV_8UC1)
                 {
                     std::cerr << "[vision] unexpected frame format\n";
                     return false;
                 }
                 const auto started = std::chrono::steady_clock::now();
-                const auto timestamp_ms = static_cast<std::uint64_t>(
-                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                const auto timestamp_ns = static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
                         started.time_since_epoch()).count());
+                const auto timestamp_ms = timestamp_ns / 1000000;
                 cv::Mat upright;
                 cv::rotate(gray, upright, cv::ROTATE_180);
                 if (on_frame) on_frame();
@@ -154,11 +160,11 @@ bool stream_gray_http(void (*on_frame)(),
                     upright, binary, config.auto_threshold ? 0.0 : config.threshold,
                     255, cv::THRESH_BINARY | (config.auto_threshold ? cv::THRESH_OTSU : 0));
                 const auto start = find_start_line(binary, config.bottom_skip, config.min_width);
-                const int border_top_y = kScanTopY;
+                const int border_top_y = image_y(kScanTopY,binary.rows);
                 BorderTrace left_border, right_border;
                 trace_borders(binary, start, left_border, right_border, border_top_y);
-                const auto left_path = process_border(left_border);
-                const auto right_path = process_border(right_border);
+                const auto left_path = process_border(left_border,binary.size());
+                const auto right_path = process_border(right_border,binary.size());
                 const auto left_corners = find_corner_candidates(calculate_border_turns(left_path), true);
                 const auto right_corners = find_corner_candidates(calculate_border_turns(right_path), false);
                 const auto left_types = classify_corners(left_path, left_corners);
@@ -179,7 +185,7 @@ bool stream_gray_http(void (*on_frame)(),
                 if (on_result) on_result(path);
 
                 auto target_config = config;
-                target_config.lookahead = start.y - kLookaheadY;
+                target_config.lookahead = start.y - image_y(kLookaheadY,binary.rows);
                 auto diagnostic = diagnose_elements(trace, start, target_config);
                 diagnostic.frame = frame_number + 1;
                 diagnostic.threshold_used = static_cast<int>(std::lround(threshold));
@@ -188,10 +194,14 @@ bool stream_gray_http(void (*on_frame)(),
                 // ponytail: 每秒一条必要日志，避免拐点抖动时逐帧输出堵住终端。
                 if (!frame_number || timestamp_ms - last_log_ms >= 1000)
                 {
+                    const double processing_fps = last_log_ms ?
+                        (diagnostic.frame-last_log_frame)*1000.0/(timestamp_ms-last_log_ms) : 0.0;
                     last_log_ms = timestamp_ms;
+                    last_log_frame = diagnostic.frame;
                     const auto processing_us = std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now() - started).count();
                     std::cout << "[vision] frame=" << diagnostic.frame
+                            << " processing_fps=" << processing_fps
                             << " processing_us=" << processing_us
                             << " guide=" << guidance.reason
                             << " cross=" << cross_reason_name(cross.reason)
@@ -200,7 +210,7 @@ bool stream_gray_http(void (*on_frame)(),
                 }
 
                 // 识别逐帧运行；图传显示本帧完整可靠边线和中线，前瞻仅作标记。
-                if (frame_number % 4 == 0)
+                if (stream_cadence.due(timestamp_ns))
                 {
                     if (debug_stream.has_clients())
                     {
@@ -210,14 +220,14 @@ bool stream_gray_http(void (*on_frame)(),
                         draw_detected_corners(overlay, left_path, left_corners, left_types, true);
                         draw_detected_corners(overlay, right_path, right_corners, right_types, false);
                         cv::putText(overlay, std::string("GUIDE ") + guidance.reason,
-                            {5, 14}, cv::FONT_HERSHEY_SIMPLEX, 0.35,
+                            {3, 8}, cv::FONT_HERSHEY_SIMPLEX, 0.25,
                             path.valid ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 1);
                         cv::putText(overlay, std::string("CROSS ") + cross_reason_name(cross.reason),
-                            {5, 28}, cv::FONT_HERSHEY_SIMPLEX, 0.35, cv::Scalar(255, 255, 255), 1);
+                            {3, 17}, cv::FONT_HERSHEY_SIMPLEX, 0.25, cv::Scalar(255, 255, 255), 1);
                         const std::string deviation = path.valid
                             ? cv::format("DEV %+.1f", path.deviation_x2 / 2.0) : "DEV INVALID";
                         cv::putText(overlay, deviation + " F" + std::to_string(diagnostic.frame),
-                            {5, 235}, cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(255, 255, 255), 1);
+                            {3, kCameraHeight-3}, cv::FONT_HERSHEY_SIMPLEX, 0.3, cv::Scalar(255, 255, 255), 1);
                         if (!debug_stream.push_frame(overlay, 75))
                         {
                             std::cerr << "[vision] debug image push failed\n";

@@ -178,7 +178,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     Input input;
                     input.vision_valid = path.valid;
                     input.vision_ns = path.timestamp_ms * 1000000;
-                    input.deviation_px = path.deviation_x2 / 2.0;
+                    input.deviation_px = vision::control_deviation_px(path);
                     input.imu_valid = sample.timestamp_ns != 0;
                     input.imu_ns = sample.timestamp_ns;
                     input.gyro_z_dps = current.z_dps;

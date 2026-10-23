@@ -137,16 +137,16 @@ class BoardVisionDialog(QDialog):
         self.threshold = self._spin(0, 255, 120)
         self.auto = QCheckBox("大津自动阈值")
         self.auto.setChecked(True)
-        self.bottom = self._spin(0, 188, 55)
-        self.width = self._spin(1, 320, 12)
-        self.shift = self._spin(1, 320, 35)
-        self.lookahead = self._spin(130, 130, 130)
+        self.bottom = self._spin(0, 93, 27)
+        self.width = self._spin(1, 160, 6)
+        self.shift = self._spin(1, 160, 18)
+        self.lookahead = self._spin(65, 65, 65)
         self.lookahead.setReadOnly(True)
         self.threshold.setToolTip("固定二值化阈值；开启大津法时使用板端自动计算值")
-        self.bottom.setToolTip("默认跳过底部55行，从原图184行的最宽连续白段起扫；扫描终点为50，不再使用138/182双锚点")
+        self.bottom.setToolTip("160×120原生图；默认跳过底部27行，从92行最宽白段起扫到25行")
         self.width.setToolTip("允许跟踪的连续白色区域最小宽度，单位为原始图像像素")
         self.shift.setToolTip("相邻扫描行的白色区域中心最大位移，单位为像素")
-        self.lookahead.setToolTip("固定前瞻为原图y=130，仅采样控制偏差。中线按完整可靠扫线长度生成，不受前瞻行截断；不足130行时控制无效，仍显示已有中线。协议仍发送起扫行到130的行距")
+        self.lookahead.setToolTip("固定前瞻为160×120原图y=65（对应旧图130行）。中线不受前瞻行截断；不足65行时控制无效。协议V2发送原生像素行距，默认92−65=27")
         self.auto.toggled.connect(lambda checked: self.threshold.setEnabled(not checked))
         self.threshold.setEnabled(not self.auto.isChecked())
         basic_items = (("固定阈值", self.threshold), ("底部跳过行数", self.bottom),
@@ -166,9 +166,9 @@ class BoardVisionDialog(QDialog):
         elements = QGroupBox("元素候选条件（向远处观察左右边界的外扩像素）")
         element_layout = QVBoxLayout(elements)
         element_layout.setSpacing(8)
-        self.cross = self._spin(1, 320, 30)
-        self.ring = self._spin(1, 320, 25)
-        self.stable = self._spin(0, 320, 8)
+        self.cross = self._spin(1, 160, 15)
+        self.ring = self._spin(1, 160, 13)
+        self.stable = self._spin(0, 160, 4)
         self.cross.setToolTip("左右边界都向外展开达到此值时，判为十字候选")
         self.ring.setToolTip("一侧向外展开达到此值时，检查环岛候选")
         self.stable.setToolTip("环岛候选的另一侧允许的最大外扩像素；不是帧数")
@@ -321,7 +321,7 @@ class BoardVisionDialog(QDialog):
     def _values(self) -> tuple[int, ...]:
         return (self.threshold.value(), int(self.auto.isChecked()),
                 self.bottom.value(), self.width.value(), self.shift.value(),
-                239 - self.bottom.value() - 130, self.cross.value(), self.ring.value(),
+                119 - self.bottom.value() - 65, self.cross.value(), self.ring.value(),
                 self.stable.value())
 
     def save_config(self) -> None:
@@ -334,7 +334,7 @@ class BoardVisionDialog(QDialog):
             path += ".json"
         names = ("threshold", "auto_threshold", "bottom_skip", "min_width",
                  "max_shift", "lookahead", "cross_expand", "ring_expand", "stable_limit")
-        payload = {"kind": "board_vision", "version": 1,
+        payload = {"kind": "board_vision", "version": 2,
                    "parameters": dict(zip(names, self._values()))}
         try:
             Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -354,18 +354,18 @@ class BoardVisionDialog(QDialog):
                    self.shift, self.lookahead, self.cross, self.ring, self.stable)
         try:
             payload = json.loads(Path(path).read_text(encoding="utf-8"))
-            if payload.get("kind") != "board_vision" or payload.get("version") != 1:
-                raise ValueError("请选择板端参数文件，电脑预览参数不能直接应用到板端")
+            if payload.get("kind") != "board_vision" or payload.get("version") != 2:
+                raise ValueError("需要160×120板端V2参数文件，旧320×240或电脑预览参数不能直接应用")
             parameters = payload["parameters"]
             values = tuple(parameters[name] for name in names)
             for value, widget in zip(values, widgets):
                 low, high = (0, 1) if widget is self.auto else (widget.minimum(), widget.maximum())
                 if widget is self.lookahead:
-                    low, high = 1, 239  # 旧协议/文件保存行距，界面显示固定的原图行号。
+                    low, high = 1, 119  # V2文件保存原生行距，界面显示固定行号65。
                 if type(value) is not int or not low <= value <= high:
                     raise ValueError("参数类型或范围不正确")
-            if values[5] >= 240 - values[2]:
-                raise ValueError("前瞻距离必须小于 240 减去底部跳过行数")
+            if values[5] >= 120 - values[2]:
+                raise ValueError("前瞻距离必须小于 120 减去底部跳过行数")
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             QMessageBox.warning(self, "板端视觉参数", f"读取失败：{exc}")
             return
@@ -376,14 +376,14 @@ class BoardVisionDialog(QDialog):
                 else:
                     widget.setValue(value)
         self.threshold.setEnabled(not self.auto.isChecked())
-        self.status_label.setText("参数已读入表单；前瞻固定为原图130行，旧行距不沿用。点击“应用参数到板端”后才生效。")
+        self.status_label.setText("参数已读入表单；前瞻固定为原图65行，参数单位为160×120原生像素。点击“应用参数到板端”后才生效。")
 
     def apply_config(self) -> None:
         if self.socket.state() != QAbstractSocket.ConnectedState:
             return
         values = self._values()
-        if values[5] < 1 or values[5] >= 240 - values[2]:
-            self.status_label.setText("起扫行必须在固定前瞻130行下方。")
+        if values[5] < 1 or values[5] >= 120 - values[2]:
+            self.status_label.setText("起扫行必须在固定前瞻65行下方。")
             return
         self._pending_apply = values
         self.socket.write(("SET " + " ".join(map(str, values)) + "\n").encode("ascii"))
@@ -407,7 +407,7 @@ class BoardVisionDialog(QDialog):
         self.system_status_label.setText(message)
 
     def _handle_line(self, line: str) -> None:
-        if line == "BOARDVISION 1":
+        if line == "BOARDVISION 2":
             return
         if line.startswith("ERR "):
             self._pending_apply = None
@@ -444,7 +444,7 @@ class BoardVisionDialog(QDialog):
                     int(item) for item in parts[1:])
             except ValueError:
                 return
-            if version != 1:
+            if version != 2:
                 return
             if valid:
                 width_text = f"赛道宽度 {width}px" if width > 0 else "赛道宽度未测（单边推断）"
@@ -463,8 +463,8 @@ class BoardVisionDialog(QDialog):
             values = tuple(int(item) for item in parts[1:])
         except ValueError:
             return
-        if values[0] != 1:
-            self.status_label.setText("板端诊断协议版本不匹配。")
+        if values[0] != 2:
+            self.status_label.setText("板端诊断协议版本不匹配：需要160×120的V2程序。")
             return
         (version, frame, used, sy, sl, sr, ty, tl, tr, rows,
          left, right, candidate, *config) = values

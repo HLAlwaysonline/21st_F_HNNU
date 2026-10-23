@@ -10,16 +10,39 @@
 
 namespace vision
 {
+    constexpr int kCameraWidth = 160, kCameraHeight = 120;
+    constexpr int kCameraFps = 90, kStreamFps = 30;
+    // 320×240只作为既有参数/回归的参考坐标，不把小图放大后计算。
+    inline int image_y(int reference_y, int height) { return reference_y * height / 240; }
+    inline float image_scale(int width) { return width / 320.0f; }
+    inline bool supported_image_size(cv::Size size)
+    { return size == cv::Size(160,120) || size == cv::Size(320,240); }
+    class StreamCadence
+    {
+    public:
+        bool due(std::uint64_t now_ns)
+        {
+            if (now_ns < next_ns_) return false;
+            constexpr std::uint64_t period_ns = 1000000000ULL / kStreamFps;
+            // 固定节拍，迟到时跳过错过的时隙，不逐帧累积等待误差或突发补发。
+            next_ns_ = now_ns + period_ns - (now_ns - next_ns_) % period_ns;
+            return true;
+        }
+    private:
+        std::uint64_t next_ns_ = 0;
+    };
     // 道路像素的三种状态。
     constexpr int kRoadBlack = 0;
     constexpr int kRoadWhite = 255;
     constexpr int kRoadInvalid = 125;
-    constexpr int kScanTopY = 50; // 原图上边界；默认由184行起扫，共135行。
-    constexpr int kLookaheadY = 130; // 只采样控制偏差，不截断中线。
+    constexpr int kScanTopY = 50; // 320参考行号；160原生为25，起扫92。
+    constexpr int kLookaheadY = 130; // 320参考行号；160原生为65，只采样不截断中线。
     constexpr int kVehicleTopY = 180;
     // 固定相机的车头遮挡：只表示不可观测，绝不把它改成白色道路。
-    inline bool vehicle_occluded(int x, int y)
-    { return x >= 139 && x <= 181 && y >= kVehicleTopY && y <= 239; }
+    inline bool vehicle_occluded(int x, int y, cv::Size size = cv::Size(320,240))
+    { return supported_image_size(size) &&
+        x * 320 >= 139 * size.width && x * 320 <= 181 * size.width &&
+        y * 240 >= kVehicleTopY * size.height && y < size.height; }
 
     // 安全读取道路像素。
     // valid_mask 为空时，只检查图像类型、坐标和像素值。
@@ -83,6 +106,8 @@ namespace vision
     //========只对无效侧方采样之前的连续轮廓滤波、重采样=========
     std::vector<cv::Point2f> process_border(
         const BorderTrace& border, int filter_window = 5, float spacing = 3.0f);
+    inline std::vector<cv::Point2f> process_border(const BorderTrace& border, cv::Size size)
+    { return process_border(border, size.width == 160 ? 3 : 5, 3.0f * image_scale(size.width)); }
         // 一个局部转角及其对应的轮廓点位置。
         struct BorderTurn
         {
@@ -199,14 +224,16 @@ namespace vision
         {
             int threshold = 135;// 二值化阈值
             bool auto_threshold = true;// 是否自动阈值
-            int bottom_skip = 55;// 默认起扫原图184行
+            int bottom_skip = 55;// 320参考参数；正式小图用camera_debug_config。
             int min_width = 12;// 起点白段/轮廓同行配对的最小宽度
             int max_shift = 35;// 轮廓同行中点的最大相邻行偏移
-            int lookahead = 54;// 协议仍传行距；正式入口固定采样原图130行。
+            int lookahead = 54;// 参考行距；正式小图行距27、固定目标65。
             int cross_expand = 30;// 车道线扩展距离
             int ring_expand = 25;// 环岛扩展距离
             int stable_limit = 8;// 稳定元素数量阈值
         };
+    // 正式160×120参数；DebugConfig默认值保留给320×240参考回放。
+    DebugConfig camera_debug_config();
     // 每帧的诊断结果；上位机的“板端调试”窗口只读。
     struct ElementDiagnostic
         {
@@ -240,8 +267,10 @@ namespace vision
             int deviation_x2 = 0;// 相对图像中心的偏差两倍；正值向右
             int road_width = 0;// 实测像素路宽；单边法线推断时为0（未测得）
             int valid_rows = 0; // 有效行数
-            PathSource source = PathSource::None; // 内部来源标记；不改PATH 1线协议
+            PathSource source = PathSource::None; // 内部来源标记，不单独在线协议传输。
         };
+    inline double control_deviation_px(const VisionResult& result)
+    { return result.deviation_x2 * (160.0 / kCameraWidth); } // 保留原320像素标尺的转向增益。
     //========根据轨迹和起始线生成路径结果=========
     VisionResult make_vision_result(
         const RoadTrace& trace,// 轨迹结果

@@ -34,9 +34,9 @@ cv::Mat make_ground_homography(
             }
 
             // 拒绝交叉、反序或过小的四边形。
-            // 100像素²只是初始退化保护，不是地面尺寸。
+            // 320参考100像素²，160原生25像素²；只是退化保护，不是地面尺寸。
             if (!cv::isContourConvex(image_corners) ||
-                cv::contourArea(image_corners, true) < 100.0)
+                cv::contourArea(image_corners, true) < (image_size == cv::Size(160,120) ? 25.0 : 100.0))
             {
                 return {};
             }

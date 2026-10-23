@@ -255,12 +255,12 @@ class MainBoardWorkspaceTests(unittest.TestCase):
         self.host.connect_stream()
         panel = self.host.board_debug_dialog
         self.wait_for(lambda: panel.apply_button.isEnabled())
-        panel.bottom.setValue(55)
+        panel.bottom.setValue(27)
         QTest.qWait(110)
         self.assertFalse(any(line.startswith("SET ") for line in self.board.commands))
         self.assertIn("点击", panel.status_label.text())
         panel.apply_config()
-        self.wait_for(lambda: self.board.config[2] == 55 and panel._pending_apply is None)
+        self.wait_for(lambda: self.board.config[2] == 27 and panel._pending_apply is None)
         self.host.open_demo()
         self.assertEqual(self.host.workspace_tabs.currentIndex(), 1)
         self.assertIsNotNone(self.host.current_result)
@@ -292,7 +292,7 @@ class MainBoardWorkspaceTests(unittest.TestCase):
 
     def test_board_parameter_file_round_trip_does_not_send_commands(self):
         panel = self.host.board_debug_dialog
-        panel.bottom.setValue(55)
+        panel.bottom.setValue(27)
         panel.auto.setChecked(False)
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "board.json")
@@ -300,12 +300,13 @@ class MainBoardWorkspaceTests(unittest.TestCase):
                 panel.save_config()
             payload = json.loads(Path(path).read_text())
             self.assertEqual(payload["kind"], "board_vision")
-            self.assertEqual(payload["parameters"]["bottom_skip"], 55)
+            self.assertEqual(payload["version"], 2)
+            self.assertEqual(payload["parameters"]["bottom_skip"], 27)
             panel.bottom.setValue(50)
             panel.auto.setChecked(True)
             with patch("board_vision_panel.QFileDialog.getOpenFileName", return_value=(path, "")):
                 panel.load_config()
-            self.assertEqual(panel.bottom.value(), 55)
+            self.assertEqual(panel.bottom.value(), 27)
             self.assertFalse(panel.auto.isChecked())
             self.assertTrue(panel.threshold.isEnabled())
             self.assertFalse(self.board.commands)
@@ -321,6 +322,20 @@ class MainBoardWorkspaceTests(unittest.TestCase):
                 panel.load_config()
             warning.assert_called_once()
         self.assertEqual(panel._values(), original)
+
+    def test_old_board_parameter_file_rejected_without_changing_native_form(self):
+        panel = self.host.board_debug_dialog
+        original = panel._values()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "old_board.json"
+            path.write_text(json.dumps({"kind": "board_vision", "version": 1,
+                                        "parameters": {"bottom_skip": 55}}))
+            with patch("board_vision_panel.QFileDialog.getOpenFileName", return_value=(str(path), "")), \
+                    patch("board_vision_panel.QMessageBox.warning") as warning:
+                panel.load_config()
+            warning.assert_called_once()
+        self.assertEqual(panel._values(), original)
+        self.assertFalse(self.board.commands)
 
 
 if __name__ == "__main__":

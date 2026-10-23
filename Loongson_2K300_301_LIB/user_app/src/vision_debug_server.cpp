@@ -46,7 +46,7 @@ bool send_line(int fd, const std::string& value)
 } // namespace
 //========视觉诊断和参数调试服务器=========
 DebugServer::DebugServer(std::atomic<bool>& app_running)
-    : app_running_(app_running) {}
+    : app_running_(app_running), config_(camera_debug_config()), applied_config_(config_) {}
 
 //========析构时停止服务线程=========
 DebugServer::~DebugServer()
@@ -104,7 +104,7 @@ bool DebugServer::send_state(int client)
         path = latest_path_;
         }
         std::ostringstream out;
-        out << "STATE 1 " << d.frame << ' ' << d.threshold_used << ' '
+        out << "STATE 2 " << d.frame << ' ' << d.threshold_used << ' '
             << d.start_y << ' ' << d.start_left << ' ' << d.start_right << ' '
             << d.target_y << ' ' << d.target_left << ' ' << d.target_right << ' '
             << d.valid_rows << ' ' << d.left_expand << ' ' << d.right_expand << ' '
@@ -113,7 +113,7 @@ bool DebugServer::send_state(int client)
             << c.lookahead << ' ' << c.cross_expand << ' ' << c.ring_expand << ' '
             << c.stable_limit << '\n';
     std::ostringstream path_out;
-    path_out << "PATH 1 " << path.frame << ' ' << path.timestamp_ms << ' '
+    path_out << "PATH 2 " << path.frame << ' ' << path.timestamp_ms << ' '
              << int(path.valid) << ' ' << path.target_y << ' '
              << path.center_x2 << ' ' << path.deviation_x2 << ' '
              << path.road_width << ' ' << path.valid_rows << '\n';
@@ -140,7 +140,7 @@ bool DebugServer::command(int client, const std::string& line)
             return send_line(client, "ERR syntax\n");
         }
         c.auto_threshold = automatic == 1;
-        if (!valid_debug_config(c))
+        if (!valid_debug_config(c,kCameraHeight))
         {
             return send_line(client, "ERR range\n");
         }
@@ -181,7 +181,7 @@ void DebugServer::serve()
                     if (client >= 0) close(client);
                     client = next;
                     incoming.clear();
-                    if (!send_line(client, "BOARDVISION 1\n"))
+                    if (!send_line(client, "BOARDVISION 2\n"))
                     {
                         close(client);
                         client = -1;

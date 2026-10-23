@@ -40,7 +40,7 @@ GuidancePath select_guidance_path(
     std::uint64_t frame, std::uint64_t timestamp_ms,
     int top_y = 60);
 
-// 正式入口：完整构造可靠中线，固定在原图130行采样；前瞻不截断中线。
+// 正式入口：完整构造可靠中线，固定在160×120原图65行采样（320参考130）；前瞻不截断中线。
 // config.lookahead保留低层行距协议，正式控制入口不再自适应改变目标。
 // 仅裁掉已知近端车头遮挡；黑区在近侧终止、十字等待仍拒绝，不重扫图。
 GuidancePath select_guidance_path(

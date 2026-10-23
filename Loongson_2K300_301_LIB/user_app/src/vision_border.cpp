@@ -6,7 +6,7 @@ namespace vision
 StartLine find_start_line(const cv::Mat& binary, int bottom_skip, int min_width)
 {
     StartLine result;
-    if (binary.empty() || binary.type() != CV_8UC1 || binary.cols != 320 ||
+    if (binary.empty() || binary.type() != CV_8UC1 || !supported_image_size(binary.size()) ||
         bottom_skip < 0 || bottom_skip >= binary.rows || min_width < 1 || min_width > binary.cols)
         return result;
     result.y = binary.rows - 1 - bottom_skip;
