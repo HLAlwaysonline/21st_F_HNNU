@@ -43,6 +43,7 @@ GuidancePath select_guidance_path(
 // 正式入口：完整构造可靠中线，在用户指定的原图y行采样；前瞻不截断中线。
 // config.lookahead保留低层行距协议：目标y=起扫y−lookahead；不强制覆盖或自适应改变目标。
 // 仅裁掉已知近端车头遮挡；黑区在近侧终止、十字等待仍拒绝，不重扫图。
+// 贴框两侧实际相遇、缺少中线时，可从起扫白段中点直连相遇点；整段白区核验后才采用。
 GuidancePath select_guidance_path(
     const cv::Mat& binary, const StartLine& start, const RoadTrace& observed,
     const CrossStraightPath& cross, const GuidanceBorder& left, const GuidanceBorder& right,

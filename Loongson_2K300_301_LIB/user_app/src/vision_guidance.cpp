@@ -128,33 +128,51 @@ bool white_connection(const cv::Mat& binary, cv::Point from, cv::Point to, bool 
     return true;
 }
 
-void connect_meeting(const cv::Mat& binary, const BorderTrace& left, const BorderTrace& right,
+void connect_meeting(const cv::Mat& binary, const StartLine& start,
+                     const BorderTrace& left, const BorderTrace& right,
                      const DebugConfig& config, GuidancePath& path, int top_y)
 {
-    if (path.center.size() < 3 || left.stop_reason != BorderStopReason::MetOther ||
+    if (left.stop_reason != BorderStopReason::MetOther ||
         right.stop_reason != BorderStopReason::MetOther || left.points.empty() || right.points.empty() ||
+        left.points.front() != cv::Point(start.left_x,start.y) ||
+        right.points.front() != cv::Point(start.right_x,start.y) ||
         (!left.frame_edge_samples && !right.frame_edge_samples) ||
         drawable_border_size(left) != left.points.size() ||
         drawable_border_size(right) != right.points.size()) return;
     const auto l = left.points.back(), r = right.points.back();
     if (std::abs(l.x-r.x) >= 2 || std::abs(l.y-r.y) >= 2) return;
     const cv::Point2f end = (cv::Point2f(l) + cv::Point2f(r)) * 0.5f;
-    const auto from = path.center.back();
+    const bool seed_bridge = path.center.size() < 3;
+    if (seed_bridge && path.result.valid) return; // 不替换已经有效的短中线。
+    // 无现成中线时，以起扫白段中点兜底；不把画框当作实测赛道宽度。
+    const cv::Point2f from = seed_bridge ?
+        cv::Point2f((start.left_x+start.right_x)*0.5f,start.y) : path.center.back();
     const int last_y = static_cast<int>(std::ceil(end.y));
-    if (last_y < top_y || last_y >= from.y || end.x < 1 || end.x > binary.cols - 2) return;
+    if (last_y < top_y || last_y >= from.y || end.x < 0 || end.x > binary.cols - 1) return;
     std::vector<cv::Point2f> extension;
+    extension.reserve(static_cast<std::size_t>(from.y-last_y+1));
     cv::Point previous(static_cast<int>(std::lround(from.x)), static_cast<int>(from.y));
-    for (int y = previous.y - 1; y >= last_y; --y)
+    bool visible = !seed_bridge;
+    for (int y = previous.y - (seed_bridge ? 0 : 1); y >= last_y; --y)
     {
         const float x = from.x + (from.y-y) / (from.y-end.y) * (end.x-from.x);
         const cv::Point pixel(static_cast<int>(std::lround(x)), y);
+        if (!visible && center_occluded(pixel,binary.size())) continue; // 只裁近端已知遮挡。
+        if (!visible) { previous = pixel; visible = true; }
         // 封口相遇点本身可不足3像素宽，但固定前瞻行始终要求三点白色核验。
-        if (x < 1 || x > binary.cols - 2 || std::abs(pixel.x-previous.x) > config.max_shift ||
-            !white_connection(binary, previous, pixel, y != last_y || y == path.result.target_y)) return;
+        const bool check_width = y != last_y || y == path.result.target_y;
+        if (x < (check_width ? 1 : 0) || x > binary.cols - (check_width ? 2 : 1) ||
+            std::abs(pixel.x-previous.x) > config.max_shift ||
+            !white_connection(binary, previous, pixel, check_width)) return;
         extension.emplace_back(x, static_cast<float>(y));
         previous = pixel;
     }
-    path.center.insert(path.center.end(), extension.begin(), extension.end());
+    if (seed_bridge)
+    {
+        if (extension.size() < 3) return;
+        path.center = std::move(extension);
+    }
+    else path.center.insert(path.center.end(), extension.begin(), extension.end());
     path.path_source = PathSource::EdgeMeeting;
     path.reason = "EDGE_MEETING";
     auto& result = path.result;
@@ -385,7 +403,11 @@ GuidancePath select_guidance_path(
     // 原远目标不成立时，只保留已核验的近端连续前缀，不跨黑区取后段。
     if (output.result.valid) output.reason = "NO_PAIR";
     output.result.valid = false; output.result.source = PathSource::None;
-    const auto fallback = [&]() { return !pair.center.empty() ? pair : output; };
+    const auto fallback = [&]() {
+        auto selected = !pair.center.empty() ? pair : output;
+        connect_meeting(binary,start,left.raw,right.raw,config,selected,top_y);
+        return selected;
+    };
     if (H.type() != CV_64FC1 || H.size() != cv::Size(3, 3) || !cv::checkRange(H) ||
         inverse.type() != CV_64FC1 || inverse.size() != cv::Size(3, 3) || !cv::checkRange(inverse))
         return fallback();
@@ -411,7 +433,7 @@ GuidancePath select_guidance_path(
         H, inverse, config, frame, timestamp, top_y);
     auto selected = single.result.valid || (!single.center.empty() && (pair.center.empty() ||
         single.center.back().y < pair.center.back().y)) ? std::move(single) : fallback();
-    connect_meeting(binary, left.raw, right.raw, config, selected, top_y);
+    connect_meeting(binary, start, left.raw, right.raw, config, selected, top_y);
     return selected;
 }
 }
