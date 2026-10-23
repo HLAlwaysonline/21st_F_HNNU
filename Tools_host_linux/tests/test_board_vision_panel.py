@@ -34,6 +34,8 @@ class FakeVisionBoard:
         self.config = (120, 1, 25, 6, 18, 29, 15, 13, 4)
         self.system_line = None
         self.send_state = True
+        self.camera_line = None
+        self.motion_line = None
 
     def accept(self):
         self.client = self.server.nextPendingConnection()
@@ -59,6 +61,10 @@ class FakeVisionBoard:
             self.client.write(b"PATH 3 42 123456 1 65 161 1 91 33\n")
             if self.system_line:
                 self.client.write(self.system_line)
+            if self.camera_line:
+                self.client.write(self.camera_line)
+            if self.motion_line:
+                self.client.write(self.motion_line)
 
     def close(self):
         if self.client:
@@ -85,6 +91,41 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.board.close()
         QTest.qWait(5)
         self.directory.cleanup()
+
+    def test_camera_fps_requires_board_support_and_confirms_driver_value(self):
+        self.dialog.connect_board()
+        self.wait_for(lambda: self.dialog.apply_button.isEnabled())
+        self.assertFalse(self.dialog.camera_apply.isEnabled())
+        self.board.camera_line = b"CAMERA 1 0 90 90000 2\n"
+        self.wait_for(lambda: self.dialog.camera_apply.isEnabled())
+        self.dialog.camera_fps.setValue(60)
+        self.board.camera_line = b"CAMERA 1 1 60 90000 1\n"
+        self.dialog.camera_apply.click()
+        self.dialog._handle_line("CAMERA 1 0 90 90000 2")
+        self.assertTrue(self.dialog._camera_pending)
+        self.assertFalse(self.dialog.camera_apply.isEnabled())
+        self.wait_for(lambda: "CAMERA_FPS 60" in self.board.commands)
+        self.assertFalse(self.dialog.camera_apply.isEnabled())
+        self.board.camera_line = b"CAMERA 1 1 60 29970 2\n"
+        self.wait_for(lambda: self.dialog.camera_apply.isEnabled())
+        self.assertIn("29.97 FPS", self.dialog.camera_status_label.text())
+        self.assertEqual(self.dialog.camera_fps.value(), 60)
+        self.dialog._handle_line("ERR camera_moving")
+        self.assertIn("先停车", self.dialog.camera_status_label.text())
+        self.dialog.disconnect_board()
+        self.assertFalse(self.dialog.camera_apply.isEnabled())
+
+    def test_motion_is_board_data_and_expires_without_invented_values(self):
+        self.dialog._handle_line("MOTION 1 5 1 2 300 250 290 240 600 -500")
+        text = "\n".join(self.dialog.motion_lines())
+        self.assertIn("+0.300", text)
+        self.assertIn("+0.290", text)
+        self.assertIn("-500", text)
+        self.dialog._motion_at -= 0.6
+        self.assertIn("数据过期", "\n".join(self.dialog.motion_lines()))
+        self.assertNotIn("+0.300", "\n".join(self.dialog.motion_lines()))
+        self.dialog.disconnect_board()
+        self.assertIsNone(self.dialog.motion_data)
 
     def test_scan_window_defaults(self):
         self.assertEqual(self.dialog.bottom.value(), 27)

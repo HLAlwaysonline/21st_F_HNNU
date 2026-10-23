@@ -116,11 +116,10 @@ class MainBoardWorkspaceTests(unittest.TestCase):
             self.assertFalse(self.overlay_stream.active)
             self.assertIsNone(self.host.board_debug_dialog.canvas._image)
             self.assertEqual(self.host.board_debug_dialog.socket.state(),
-                             QAbstractSocket.UnconnectedState)
-            self.wait_for(lambda: self.board.client.state() == QAbstractSocket.UnconnectedState)
+                             QAbstractSocket.ConnectedState)
             count = len(self.board.commands)
-            QTest.qWait(150)
-            self.assertEqual(len(self.board.commands), count)
+            self.wait_for(lambda: len(self.board.commands) > count)  # 仅保留只读诊断。
+            self.assertTrue(all(command == "GET" for command in self.board.commands))
             self.assertIsNotNone(self.host.current_frame)
             self.host.workspace_tabs.setCurrentIndex(0)
             self.assertFalse(self.raw_stream.active)
@@ -176,8 +175,8 @@ class MainBoardWorkspaceTests(unittest.TestCase):
                 if not ok:
                     break
                 decoded += 1
-                self.assertEqual(frame.shape, (960, 1280, 3))
-                footer = frame[-100:]
+                self.assertEqual(frame.shape, (sample.shape[0], 1280, 3))
+                footer = frame[-45:]
                 self.assertGreater(np.mean(np.max(footer, axis=2) < 40), 0.7)
                 self.assertGreater(np.count_nonzero(np.min(footer, axis=2) > 200), 100)
                 self.assertGreater(np.count_nonzero((frame[:, :, 2] > 180)
@@ -198,13 +197,18 @@ class MainBoardWorkspaceTests(unittest.TestCase):
     def test_local_preview_records_gray_original_and_tab_switch_stops(self):
         self.host.connect_stream()
         self.wait_for(self.host._teleop_video_ready)
+        self.board.motion_line = b"MOTION 1 5 1 2 300 250 290 240 600 500\n"
         self.host.workspace_tabs.setCurrentIndex(1)
         self.wait_for(self.host._teleop_video_ready)
+        self.wait_for(lambda: self.host.board_debug_dialog.motion_data is not None)
+        self.assertIn("+600", "\n".join(self.host.board_debug_dialog.motion_lines()))
         self.assertFalse(self.overlay_stream.active)
+        with patch("app.analyze") as analyze:
+            self.host.refresh_analysis()
+            analyze.assert_not_called()
         expected = cv2.cvtColor(self.host.current_frame, cv2.COLOR_BGR2GRAY)
-        np.testing.assert_array_equal(self.host._recording_frame(), expected)
-        self.assertFalse(np.array_equal(self.host.current_result.overlay,
-                                       self.host.current_frame))
+        np.testing.assert_array_equal(self.host._recording_frame()[:240], expected)
+        self.assertIsNone(self.host.current_result)
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "preview.avi")
             with patch("app.QFileDialog.getSaveFileName", return_value=(path, "")):
@@ -216,9 +220,34 @@ class MainBoardWorkspaceTests(unittest.TestCase):
             ok, frame = video.read()
             video.release()
             self.assertTrue(ok)
-            self.assertEqual(frame.shape, (240, 320, 3))
+            self.assertEqual(frame.shape[1:], (320, 3))
+            self.assertGreater(frame.shape[0], 240)
             for channel in range(3):
-                np.testing.assert_allclose(frame[:, :, channel], expected, atol=2)
+                np.testing.assert_allclose(frame[:240, :, channel], expected, atol=2)
+
+    def test_recording_uses_live_board_motion_not_manual_pwm_or_form(self):
+        self.host.connect_stream()
+        self.wait_for(self.host._teleop_video_ready)
+        panel = self.host.board_debug_dialog
+        self.host.teleop_panel.power_spin.setValue(1600)
+        panel._handle_line("MOTION 1 5 1 2 300 250 290 240 600 500")
+        with patch("app.QTextDocument") as factory:
+            # Capture text on the real rendering path, retaining Qt's actual painter.
+            from PySide6.QtGui import QTextDocument
+            document = QTextDocument()
+            factory.return_value = document
+            first = self.host._recording_frame()
+            self.assertIn("+600", document.toPlainText())
+            self.assertIn("+0.290", document.toPlainText())
+            self.assertNotIn("1600", document.toPlainText())
+            self.assertNotIn("固定阈值", document.toPlainText())
+            panel._handle_line("MOTION 1 5 1 2 400 350 380 340 900 800")
+            second = self.host._recording_frame()
+            self.assertIn("+900", document.toPlainText())
+            self.assertFalse(np.array_equal(first[-100:], second[-100:]))
+            panel._motion_at -= 0.6
+            self.host._recording_frame()
+            self.assertIn("数据过期", document.toPlainText())
 
     def test_board_recording_requires_fresh_board_image(self):
         self.host.connect_stream()

@@ -54,12 +54,21 @@ class BoardVisionDialog(QDialog):
         self._pending_save: tuple[int, ...] | None = None
         self.config_path = config_path or Path("/home/hl/05_AI/01_codex/03_Data/vision-host/board_vision_params.json")
         self._error_text = ""
+        self._camera_sequence = -1
+        self._camera_pending = False
+        self._camera_pending_sequence = 0
+        self._camera_pending_at = 0.0
+        self.motion_data = None
+        self._motion_at = 0.0
+        self._motion_age = 0.0
+        self._last_query_at = 0.0
         self.image_fps = 0.0
         self._image_count = 0
         self._image_fps_since = time.monotonic()
         self._stream_status = ""
         self._last_system_at = 0.0
         self._last_system_timestamp = -1
+        self._image_enabled = True
         self.stream = MjpegStream()
         self.stream_sequence = 0
         self.debug_port = debug_port
@@ -132,6 +141,26 @@ class BoardVisionDialog(QDialog):
         resource_layout.addWidget(self.system_status_label)
         parameter_layout.addWidget(resources)
         self._clear_system_display("未连接板端")
+
+        camera = QGroupBox("板端摄像头采集")
+        camera_layout = QVBoxLayout(camera)
+        camera_row = QHBoxLayout()
+        self.camera_fps = self._spin(1, 180, 90)
+        self.camera_apply = QPushButton("同步到板端")
+        self.camera_apply.setEnabled(False)
+        self.camera_apply.clicked.connect(self.apply_camera_fps)
+        camera_row.addWidget(QLabel("采集帧率"))
+        camera_row.addWidget(self.camera_fps)
+        camera_row.addWidget(self.camera_apply)
+        camera_row.addStretch(1)
+        camera_layout.addLayout(camera_row)
+        self.camera_status_label = QLabel("等待板端回读；需停车后调整，仅本次运行有效。")
+        self.camera_status_label.setWordWrap(True)
+        camera_layout.addWidget(self.camera_status_label)
+        parameter_layout.addWidget(camera)
+        self.motion_label = QLabel("板端速度 / PWM：等待回传")
+        self.motion_label.setWordWrap(True)
+        parameter_layout.addWidget(self.motion_label)
 
         basic = QGroupBox("基础扫线参数（修改后点击应用到板端）")
         basic_layout = QVBoxLayout(basic)
@@ -255,8 +284,41 @@ class BoardVisionDialog(QDialog):
         self.socket.connectToHost(host, self.debug_port)
         self.status_label.setText("正在连接板端诊断服务…")
 
+    def _clear_board_telemetry(self) -> None:
+        self._camera_sequence = -1
+        self._camera_pending = False
+        self.camera_apply.setEnabled(False)
+        self.camera_status_label.setText("等待板端回读；需停车后调整，仅本次运行有效。")
+        self.motion_data = None
+        self._motion_at = self._motion_age = self._last_query_at = 0.0
+        self.motion_label.setText("板端速度 / PWM：等待回传")
+
+    def apply_camera_fps(self) -> None:
+        if self.socket.state() != QAbstractSocket.ConnectedState or not self.camera_apply.isEnabled():
+            return
+        self._camera_pending = True
+        self._camera_pending_sequence = self._camera_sequence + 1
+        self._camera_pending_at = time.monotonic()
+        self.camera_apply.setEnabled(False)
+        self.camera_status_label.setText("等待采集线程执行并回读；调整可能短暂停帧。")
+        self.socket.write(f"CAMERA_FPS {self.camera_fps.value()}\n".encode("ascii"))
+
+    def motion_lines(self) -> list[str]:
+        fresh = (self.motion_data is not None and
+                 time.monotonic() - self._motion_at + self._motion_age <= 0.5)
+        if not fresh:
+            reason = "数据过期" if self.motion_data is not None else "未收到板端数据"
+            return [f"目标速度 m/s：左 — / 右 —（{reason}）",
+                    "实际速度 m/s：左 — / 右 —", "板端PWM指令：左 — / 右 —"]
+        powered, mode, lt, rt, lm, rm, left, right = self.motion_data
+        return [f"目标速度 m/s：左 {lt / 1000:+.3f} / 右 {rt / 1000:+.3f}",
+                f"实际速度 m/s：左 {lm / 1000:+.3f} / 右 {rm / 1000:+.3f}",
+                f"板端PWM指令：左 {left:+d} / 右 {right:+d}" +
+                ("（仅联调，无电机输出）" if not powered else "")]
+
     def _connected(self) -> None:
         host = self.host_edit.text().strip()
+        self._clear_board_telemetry()
         self._connected_at = time.monotonic()
         self._image_fps_since = self._connected_at
         self._image_count = 0
@@ -268,13 +330,16 @@ class BoardVisionDialog(QDialog):
         self.apply_button.setEnabled(False)
         self.save_config_button.setEnabled(False)
         self.stream_sequence = 0
-        self.stream.start(f"http://{host}:{self.image_port}/stream")
+        if self._image_enabled:
+            self.stream.start(f"http://{host}:{self.image_port}/stream")
         self._get_pending = True
         self._request_sent_at = time.monotonic()
+        self._last_query_at = time.monotonic()
         self.socket.write(b"GET\n")
         self.status_label.setText("已连接板端，等待 C++ 扫线结果…")
 
     def _disconnected(self) -> None:
+        self._clear_board_telemetry()
         self._request_sent_at = 0.0
         self.image_fps = 0.0
         self._clear_system_display("板端连接已断开")
@@ -296,6 +361,7 @@ class BoardVisionDialog(QDialog):
     def _recover_connection(self, message: str) -> None:
         if not self._want_connection:
             return
+        self._clear_board_telemetry()
         self._error_text = message + "；正在重连，遥控需手动重新启用。"
         self._request_sent_at = 0.0
         self.socket.abort()
@@ -314,6 +380,7 @@ class BoardVisionDialog(QDialog):
             self._initial_state = False
 
     def disconnect_board(self) -> None:
+        self._clear_board_telemetry()
         self._want_connection = False
         self.retry_timer.stop()
         self._request_sent_at = 0.0
@@ -419,6 +486,13 @@ class BoardVisionDialog(QDialog):
     def _handle_line(self, line: str) -> None:
         if line == "BOARDVISION 3":
             return
+        if line.startswith("ERR camera_"):
+            self._camera_pending = False
+            self.camera_apply.setEnabled(self._camera_sequence >= 0)
+            self.camera_status_label.setText(
+                "板端拒绝：请先停车并停用遥控/巡航，再调整帧率。"
+                if line == "ERR camera_moving" else "板端拒绝帧率设置：" + line)
+            return
         if line.startswith("ERR "):
             if self._pending_save is not None:
                 self.save_status_label.setText("板端保存失败；未更新电脑保存记录：" + line)
@@ -453,6 +527,43 @@ class BoardVisionDialog(QDialog):
             self.status_label.setText("电脑和板端参数均已保存，重启后恢复保存值。")
             return
         parts = line.split()
+        if len(parts) == 6 and parts[0] == "CAMERA":
+            try:
+                version, sequence, requested, actual, state = map(int, parts[1:])
+            except ValueError:
+                return
+            if (version != 1 or sequence < self._camera_sequence or not 0 <= requested <= 180 or
+                    not 0 <= actual <= 1000000 or state not in (0, 1, 2, 3)):
+                return
+            if self._camera_pending and sequence < self._camera_pending_sequence:
+                return  # 不能用请求前已在途的旧状态冒充本次调帧确认。
+            if self._camera_sequence < 0 and requested:
+                self.camera_fps.setValue(requested)
+            self._camera_sequence = sequence
+            self.camera_apply.setEnabled(state != 1)
+            if state != 1:
+                self._camera_pending = False
+            reported = f"{actual / 1000:.2f} FPS" if actual else "未知"
+            status = ("就绪", "等待采集线程", "已完成", "失败，请检查板端摄像头日志")[state]
+            self.camera_status_label.setText(
+                f"请求 {requested} FPS · 驱动回读 {reported} · {status}\n"
+                "采集帧率≠图传/显示帧率；请停车后调整。")
+            return
+        if len(parts) == 11 and parts[0] == "MOTION":
+            try:
+                version, age, powered, mode, lt, rt, lm, rm, left, right = map(int, parts[1:])
+            except ValueError:
+                return
+            if (version != 1 or not 0 <= age <= 999999999 or powered not in (0, 1) or
+                    mode not in (0, 1, 2) or max(abs(lt), abs(rt), abs(lm), abs(rm)) > 7000 or
+                    max(abs(left), abs(right)) > 10000 or (not powered and (left or right))):
+                return
+            self.motion_data = powered, mode, lt, rt, lm, rm, left, right
+            now = time.monotonic()
+            self._motion_at = now
+            self._motion_age = age / 1000 + (now - self._last_query_at if self._last_query_at else 0)
+            self.motion_label.setText("\n".join(self.motion_lines()))
+            return
         if len(parts) == 6 and parts[0] == "SYSTEM":
             try:
                 version, timestamp, cpu, used, total = map(int, parts[1:])
@@ -547,7 +658,19 @@ class BoardVisionDialog(QDialog):
             else:
                 self.status_label.setText("已接收板端 C++ 结果；保存按钮会同时持久保存到电脑和板端。")
 
+    def set_image_enabled(self, enabled: bool) -> None:
+        self._image_enabled = enabled
+        self.stream.stop()
+        self.canvas.set_frame(None)
+        self.image_fps = 0.0
+        self._last_image_at = 0.0
+        self.stream_sequence = 0
+        if enabled and self.socket.state() == QAbstractSocket.ConnectedState:
+            self.stream.start(f"http://{self.host_edit.text().strip()}:{self.image_port}/stream")
+
     def _poll_image(self) -> None:
+        if not self._image_enabled:
+            return
         if self.socket.state() != QAbstractSocket.ConnectedState:
             return
         sequence, data, status = self.stream.latest(self.stream_sequence)
@@ -577,7 +700,11 @@ class BoardVisionDialog(QDialog):
         if not self._get_pending:
             self._get_pending = True
             self._request_sent_at = now
+            self._last_query_at = now
             self.socket.write(b"GET\n")
+        self.motion_label.setText("\n".join(self.motion_lines()))
+        if self._camera_pending and now - self._camera_pending_at > 3:
+            self.camera_status_label.setText("超过3秒未确认；结果未知，请等待回读或重连。")
         if self._last_system_at and now - self._last_system_at > 3:
             self._clear_system_display("资源数据超过 3 秒未更新")
         elif not self._last_system_at and self._connected_at and now - self._connected_at > 3:
@@ -587,10 +714,10 @@ class BoardVisionDialog(QDialog):
             self.status_label.setText("板端诊断超过 2 秒无应答。")
         elif self._last_frame_at and now - self._last_frame_at > 2:
             self.status_label.setText("板端摄像头超过 2 秒没有新处理帧。")
-        elif (self._connected_at and now - self._connected_at > 2 and
+        elif (self._image_enabled and self._connected_at and now - self._connected_at > 2 and
               (not self._last_image_at or now - self._last_image_at > 2)):
             self.status_label.setText("板端 8081 叠加图超过 2 秒没有新画面。")
-        elif "正在重连" in self._stream_status:
+        elif self._image_enabled and "正在重连" in self._stream_status:
             self.status_label.setText("板端叠加图中断，正在重连：" + self._stream_status)
 
     def closeEvent(self, event) -> None:

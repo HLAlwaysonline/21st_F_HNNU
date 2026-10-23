@@ -339,7 +339,8 @@ class VisionHost(QMainWindow):
         self.main_splitter.setSizes([1060, 350])
         self._apply_view_layout()
 
-        controls = QGroupBox("视觉预览参数（只影响电脑显示）")
+        controls = QGroupBox("离线视觉预览参数（不用于小车控制）")
+        self.offline_controls = controls
         control_layout = QVBoxLayout(controls)
         control_layout.setSpacing(7)
         self.threshold_spin = self._spin(0, 255, 120)
@@ -514,7 +515,15 @@ class VisionHost(QMainWindow):
             self.view_preset.setCurrentIndex(index)
 
     def _apply_view_layout(self) -> None:
-        selected = [key for key in self.view_order if self.view_checks[key].isChecked()]
+        live = self.source_mode == "live"
+        for key in ("binary", "overlay", "bird"):
+            self.view_checks[key].setEnabled(not live)
+        for index in range(3, 7):
+            self.view_preset.model().item(index).setEnabled(not live)
+        selected = [key for key in self.view_order if self.view_checks[key].isChecked()
+                    and (not live or key in ("raw", "gray"))]
+        if not selected:
+            selected = ["gray"]
         top_count = len(selected) if len(selected) <= 2 else (len(selected) + 1) // 2
         for index, key in enumerate(selected):
             target = self.top_splitter if index < top_count else self.bottom_splitter
@@ -558,10 +567,11 @@ class VisionHost(QMainWindow):
         if self.source_mode == "live" and self._board_raw_url:
             self._pending_raw_action = None
             self.stream.stop()
+            self.board_debug_dialog.set_image_enabled(index == 0)
             if index == 0:
-                self.board_debug_dialog.connect_board()
+                if not self.board_debug_dialog._want_connection:
+                    self.board_debug_dialog.connect_board()
             else:
-                self.board_debug_dialog.disconnect_board()
                 self._clear_display()
                 self.stream_sequence = 0
                 self.stream.start(self._board_raw_url)
@@ -645,13 +655,26 @@ class VisionHost(QMainWindow):
             self.corner_frame_size = None
             self.selecting_corners = False
             self.statusBar().showMessage("图像尺寸改变，已取消俯视图标定。", 5000)
+        if self.current_frame is None:
+            self._apply_view_layout()
         self.current_frame = frame.copy()
         self.refresh_analysis()
         if self.source_mode == "live" and self.workspace_tabs.currentIndex() != 0:
             self._write_recording_frame()
 
     def refresh_analysis(self) -> None:
+        self.offline_controls.setEnabled(self.source_mode != "live")
         if self.current_frame is None or self.workspace_tabs.currentIndex() == 0:
+            return
+        if self.source_mode == "live":
+            self.current_result = None
+            gray = (self.current_frame if self.current_frame.ndim == 2 else
+                    cv2.cvtColor(self.current_frame, cv2.COLOR_BGR2GRAY))
+            self.raw_canvas.set_frame(self.current_frame)
+            self.gray_canvas.set_frame(gray)
+            for canvas in (self.binary_canvas, self.overlay_canvas, self.bird_canvas):
+                canvas.set_frame(None)
+            self.info_label.setText("实时图仅作预览；二值化、扫线、偏差及底盘闭环全部由板端执行。请在板端标签查看。")
             return
         try:
             result = analyze(self.current_frame, self._params())
@@ -827,6 +850,7 @@ class VisionHost(QMainWindow):
         self.source_label.setText(f"来源：实时图像  {address}")
         if board_mode:
             self.board_debug_dialog.host_edit.setText(host)
+            self.board_debug_dialog.set_image_enabled(True)
             self.board_debug_dialog.connect_board()
             self.source_label.setText(f"板端：{host} · 扫线画面 8081 · 诊断/调参 8091 · 原图 {parsed.port or 8080} 按需接收")
         self.statusBar().showMessage("正在连接图像源…")
@@ -963,42 +987,33 @@ class VisionHost(QMainWindow):
         self.statusBar().showMessage(f"正在录制{content}：{path}", 6000)
 
     def _recording_frame(self) -> np.ndarray:
-        if self.workspace_tabs.currentIndex() == 0:
-            panel = self.board_debug_dialog
+        board_mode = self.workspace_tabs.currentIndex() == 0
+        panel = self.board_debug_dialog
+        if board_mode:
             snapshot = panel.canvas._image.scaledToWidth(MAX_PREVIEW_WIDTH, Qt.FastTransformation)
-            snapshot.setDevicePixelRatio(1.0)
-            notes = [f"录制时间：{time.strftime('%Y-%m-%d %H:%M:%S')} · "
-                     f"遥控：{self.teleop_panel.status_label.text()} · PWM：{self.teleop_panel.power_spin.value()}",
-                     panel.result_label.text(), panel.path_label.text()]
-            titles = ("固定阈值", "大津法", "底部跳过", "最小白宽", "最大位移",
-                      "前瞻行数", "十字外扩", "环岛外扩", "另一侧外扩")
-            for name, values in (("板端已应用参数", panel.applied_config),
-                                 ("界面参数表单（修改后需应用）", panel._values())):
-                notes.append(name + "：" + (" · ".join(f"{key}={value}" for key, value
-                             in zip(titles, values)) if values is not None else "等待板端回传"))
-            notes.append(f"{panel.cpu_bar.text()} · {panel.memory_bar.text()} · "
-                         f"{panel.system_status_label.text()} · 图传显示 {panel.image_fps:.1f} 帧/秒")
-            notes.append("图像与诊断独立回传，诊断帧号见以上数据，不保证逐帧同步。")
-            document = QTextDocument()
-            document.setDefaultFont(panel.font())
-            document.setPlainText("\n".join(notes))
-            document.setTextWidth(snapshot.width())
-            image = snapshot.toImage().convertToFormat(QImage.Format_RGB888)
-            painter = QPainter(image)
-            text_height = math.ceil(document.size().height())
-            text_top = max(0, image.height() - text_height)
-            painter.fillRect(0, text_top, image.width(), text_height, Qt.black)
-            painter.translate(0, text_top)
-            context = QAbstractTextDocumentLayout.PaintContext()
-            context.palette.setColor(QPalette.Text, Qt.white)
-            document.documentLayout().draw(painter, context)
-            painter.end()
-            pixels = np.ndarray((image.height(), image.width(), 3), np.uint8,
-                                buffer=image.bits(), strides=(image.bytesPerLine(), 3, 1))
-            frame = cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
         else:
-            frame = self.current_frame
-            frame = frame.copy() if frame.ndim == 2 else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            raw = self.current_frame
+            gray = raw if raw.ndim == 2 else cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY)
+            snapshot = to_pixmap(gray)
+        snapshot.setDevicePixelRatio(1.0)
+        document = QTextDocument()
+        document.setDefaultFont(panel.font())
+        document.setPlainText("\n".join(panel.motion_lines()))
+        document.setTextWidth(snapshot.width())
+        text_height = math.ceil(document.size().height())
+        # 独立黑底栏，不遮住摄像头画面和扫线；仅复制显示与板端快照。
+        image = QImage(snapshot.width(), snapshot.height() + text_height, QImage.Format_RGB888)
+        image.fill(Qt.black)
+        painter = QPainter(image)
+        painter.drawPixmap(0, 0, snapshot)
+        painter.translate(0, snapshot.height())
+        context = QAbstractTextDocumentLayout.PaintContext()
+        context.palette.setColor(QPalette.Text, Qt.white)
+        document.documentLayout().draw(painter, context)
+        painter.end()
+        pixels = np.ndarray((image.height(), image.width(), 3), np.uint8,
+                            buffer=image.bits(), strides=(image.bytesPerLine(), 3, 1))
+        frame = cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR if board_mode else cv2.COLOR_RGB2GRAY)
         # MJPEG要求偶数尺寸；只复制最外侧一行/列，不改变原图构图。
         return cv2.copyMakeBorder(frame, 0, frame.shape[0] % 2,
                                  0, frame.shape[1] % 2, cv2.BORDER_REPLICATE)
