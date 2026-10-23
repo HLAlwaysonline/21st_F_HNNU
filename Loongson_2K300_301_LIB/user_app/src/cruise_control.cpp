@@ -238,7 +238,7 @@ const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_
     if (!fresh(input_.imu_ns, now, 20000000)) return "imu";
     if (!controller_.configure_speed(target_mps, max_turn_mps, turn_kp, left_limit, right_limit, turn_kd, speed)) return "config";
     left_limit_ = left_limit; right_limit_ = right_limit;
-    armed_ = true; permitted_ = false; fault_ = nullptr;
+    armed_ = permitted_ = true; fault_ = nullptr;
     return nullptr;
 }
 const char* RemoteSession::arm_manual(int left_limit, int right_limit)

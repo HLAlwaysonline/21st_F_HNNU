@@ -24,7 +24,7 @@ public:
         address.sin_port = htons(port); address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         assert(connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
         timeval timeout{2, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        assert(line() == "VH2 READY 4000 300 CONTROL_SPEED_PD");
+        assert(line() == "VH2 READY 4000 300 CONTROL_AUTO_SPEED");
     }
     ~Client() { close(fd); }
     void send_text(const std::string& text)
@@ -110,7 +110,7 @@ int main(int argc, char** argv)
             Client client(port);
             client.send_text("ARM_SPEED 300 300 300 4000 4000 0 2000 4000 0\n");
             assert(client.line() == "SPEED_ARMED 300 300 300 4000 4000 0 2000 4000 0");
-            wait_pwm(false);
+            wait_pwm(true);
             client.send_text("CRUISE 1\n"); assert(client.line() == "ACK 1"); wait_pwm(true);
             client.send_text("GET_MOTOR 1\n");
             std::istringstream state(client.line());
@@ -119,6 +119,25 @@ int main(int argc, char** argv)
             assert(verb == "MOTOR" && lt == 300 && rt == 300 && lm == 0 && rm == 0 && l > 0 && r > 0);
             client.send_text("DISARM\n"); assert(client.line() == "DISARMED"); wait_pwm(false);
             client.send_text("CRUISE 2\n"); assert(client.line().find("STOPPED") == 0); wait_pwm(false);
+        }
+        {
+            Client client(port);
+            client.send_text("ARM_SPEED 300 300 300 4000 4000 0 2000 4000 0\n");
+            assert(client.line().find("SPEED_ARMED ") == 0);
+            wait_pwm(true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(450));
+            wait_pwm(true); // 无CRUISE心跳也持续由板端控制。
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        wait_pwm(true); // TCP断开不停止自动巡航。
+        {
+            Client observer(port);
+            observer.send_text("GET_MOTOR 2\n");
+            assert(observer.line().find("MOTOR 2 ") == 0);
+            wait_pwm(true); // 重连不调用neutral。
+            observer.send_text("DISARM\n");
+            assert(observer.line() == "DISARMED");
+            wait_pwm(false);
         }
         for (const std::string bad : {"ARM_CRUISE 1400 2000 5000 4000 4000 0",
              "ARM_SPEED 900000 300 300 4000 4000 0 2000 4000 0",

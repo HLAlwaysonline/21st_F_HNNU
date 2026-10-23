@@ -16,7 +16,8 @@ class TeleopDock(QFrame):
         layout.setSpacing(3)
         header = QHBoxLayout()
         header.addWidget(QLabel("小车遥控"), 1)
-        self.close_button = QPushButton("收起并停车")
+        self.close_button = QPushButton("收起控制面板")
+        self.close_button.setToolTip("手动遥控收起即停车；自主巡航收起后继续由板端运行")
         self.close_button.setFocusPolicy(Qt.NoFocus)
         self.close_button.clicked.connect(self.hide_controls)
         header.addWidget(self.close_button)
@@ -31,5 +32,5 @@ class TeleopDock(QFrame):
         self.panel.setFocus(Qt.OtherFocusReason)
 
     def hide_controls(self):
-        self.panel.disarm("遥控面板已收起，请重新启用")
+        self.panel.context_lost("遥控面板已收起，请重新启用")
         self.hide()

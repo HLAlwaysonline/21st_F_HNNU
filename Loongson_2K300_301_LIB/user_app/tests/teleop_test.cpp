@@ -244,7 +244,7 @@ int main(int argc, char** argv)
         await_output(left, right, 0, 0);
     }
     close(listener);
-    // 同一TCP入口的巡航能力明确公布；ARM确认前和首次心跳前都不得输出。
+    // 验证巡航能力公布及可选旧CRUISE消息分发；自主运行另由真实控制器测试覆盖。
     const int cruise_listener = teleop::make_listener(0, INADDR_LOOPBACK);
     assert(cruise_listener >= 0);
     const int cruise_port = port_of(cruise_listener);
@@ -262,7 +262,7 @@ int main(int argc, char** argv)
     std::thread cruise_worker([&] { cruise_server.run(); });
     {
         Client client(cruise_port);
-        assert(client.line() == "VH2 READY 4000 300 CONTROL_SPEED_PD_CHECK");
+        assert(client.line() == "VH2 READY 4000 300 CONTROL_AUTO_SPEED_CHECK");
         assert(!cruise_output.load());
         client.send_text("ARM_SPEED 1500 400 650 1700 1800 50 2000 4000 0\n");
         assert(client.line() == "SPEED_ARMED 1500 400 650 1700 1800 50 2000 4000 0" && !cruise_output.load());

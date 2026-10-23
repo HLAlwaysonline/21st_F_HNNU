@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QEvent, QTimer, Qt
+from PySide6.QtCore import QEvent, QSignalBlocker, QTimer, Qt
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QComboBox, QDoubleSpinBox, QGroupBox, QHBoxLayout,
@@ -92,7 +92,7 @@ class TeleopPanel(QGroupBox):
         self.stop_button.setStyleSheet(
             "QPushButton { background:#b8272e;color:white;font-weight:bold;padding:5px 9px; }"
         )
-        self.stop_button.clicked.connect(lambda: self.disarm("已急停，请重新启用"))
+        self.stop_button.clicked.connect(lambda: self.disarm("已急停，请重新启用", force=True))
         for widget in (
             QLabel("板子 IP"), self.host_edit, QLabel("端口"), self.port_spin,
             self.connect_button, self.arm_button, QLabel("手动 PWM"),
@@ -233,6 +233,10 @@ class TeleopPanel(QGroupBox):
             spin.valueChanged.connect(self._pwm_edited)
         self._refresh_controls()
 
+    def context_lost(self, reason: str) -> None:
+        if not (self._active_cruise and self._service.startswith("CONTROL_AUTO_SPEED")):
+            self.disarm(reason)
+
     def _pwm_edited(self) -> None:
         self.disarm("控制参数已修改，已停用；重新启用才应用")
 
@@ -253,7 +257,7 @@ class TeleopPanel(QGroupBox):
 
     def _refresh_controls(self) -> None:
         manual = self.mode_combo.currentIndex() == 0
-        self.setTitle("小车遥控（按住行驶，松开停车）" if manual else "自动巡航（需持续连接）")
+        self.setTitle("小车遥控（按住行驶，松开停车）" if manual else "自动巡航（板端独立运行）")
         self.cruise_controls.setVisible(not manual)
         connected = self.socket.state() != QAbstractSocket.UnconnectedState
         self.connect_button.setText("断开遥控" if connected else "连接遥控")
@@ -276,15 +280,15 @@ class TeleopPanel(QGroupBox):
         self.left_limit_spin.setEnabled(limits_editable)
         self.right_limit_spin.setEnabled(limits_editable)
         self.cruise_start_button.setEnabled(
-            not manual and bool(self._service) and self._ready and not self._disarming)
+            not manual and self._service.startswith("CONTROL_AUTO_SPEED") and self._ready and not self._disarming)
         self.cruise_start_button.setText("停止巡航" if self._active_cruise and (self._armed or self._arming)
                                          else "启动巡航")
         values = ("已确认" if self._armed else "待应用") + (
             f"目标{self.cruise_speed_spin.value():.3f}m/s，转向速度差±{self.turn_speed_spin.value():.3f}m/s，KP{self.turn_kp_spin.value():g}，KD{self.turn_kd_spin.value():g}")
         if self.turn_kp_spin.value() < 0:
             values += "；警告：负KP反转P项，勿直接落地运行"
-        self.cruise_note.setText("只联调：实际PWM=0；" + values if self._service == "CONTROL_SPEED_PD_CHECK"
-            else "动力巡航：" + values + f"；单轮限幅±{self.left_limit_spin.maximum()}；先架空验收" if self._service == "CONTROL_SPEED_PD"
+        self.cruise_note.setText("只联调：实际PWM=0；" + values if self._service.endswith("_CHECK")
+            else "动力巡航：" + values + f"；单轮限幅±{self.left_limit_spin.maximum()}；先架空验收" if self._service in ("CONTROL_SPEED_PD", "CONTROL_AUTO_SPEED")
             else "当前服务仅支持手动遥控；板端须以巡航模式启动。")
 
     def _clear_inputs(self) -> None:
@@ -320,7 +324,9 @@ class TeleopPanel(QGroupBox):
 
     def _drop_connection(self, reason: str) -> None:
         print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] {reason}", flush=True)
-        # abort discards Qt's queued motion commands; the board stops on EOF.
+        if self._active_cruise and self._service.startswith("CONTROL_AUTO_SPEED"):
+            reason += "；观察连接已断开，板端巡航可能仍在运行"
+        # 手动断开停车；自主巡航连接只影响观察。
         self._ready = self._arming = self._armed = self._disarming = False
         self._clear_inputs()
         self._deadline = 0.0
@@ -341,7 +347,7 @@ class TeleopPanel(QGroupBox):
         self._pending_drives.clear()
         self._motor_pending = self._motor_stamp = 0.0
         self.motor_label.setText("板端PWM：未知（连接已断开）")
-        self.status_label.setText("遥控连接已断开，已停用")
+        self.status_label.setText("观察连接已断开；板端巡航状态未知，可能仍在运行" if self._active_cruise and self._service.startswith("CONTROL_AUTO_SPEED") else "遥控连接已断开，已停用")
         self._refresh_controls()
 
     def _socket_error(self, _error: QAbstractSocket.SocketError) -> None:
@@ -370,6 +376,8 @@ class TeleopPanel(QGroupBox):
         return False
 
     def _context_ok(self) -> bool:
+        if self._active_cruise and self._service.startswith("CONTROL_AUTO_SPEED"):
+            return True
         app = QApplication.instance()
         return (
             (self.mode_combo.currentIndex() == 1) == self._active_cruise
@@ -384,7 +392,7 @@ class TeleopPanel(QGroupBox):
         )
 
     def _toggle_arm(self, cruise: bool = False) -> None:
-        if (self.mode_combo.currentIndex() == 1) != cruise or (cruise and not self._service):
+        if (self.mode_combo.currentIndex() == 1) != cruise or (cruise and not self._service.startswith("CONTROL_AUTO_SPEED")):
             return
         if self._armed or self._arming:
             self.disarm("遥控已停用")
@@ -411,8 +419,8 @@ class TeleopPanel(QGroupBox):
             self.status_label.setText("正在启用，等待板端确认…")
         self._refresh_controls()
 
-    def disarm(self, reason: str = "遥控已停用") -> None:
-        was_active = self._armed or self._arming
+    def disarm(self, reason: str = "遥控已停用", force: bool = False) -> None:
+        was_active = self._armed or self._arming or (force and self._ready)
         if was_active:
             print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] {reason}", flush=True)
         self._clear_inputs()
@@ -429,7 +437,7 @@ class TeleopPanel(QGroupBox):
         self._refresh_controls()
 
     def _send_drive(self) -> None:
-        if not self._armed:
+        if not self._armed or (self._active_cruise and self._service.startswith("CONTROL_AUTO_SPEED")):
             return
         left, right = (wheel_pwm(self._keys | self._mouse_keys, self.power_spin.value())
                        if self.mode_combo.currentIndex() == 0 else (0, 0))
@@ -443,9 +451,9 @@ class TeleopPanel(QGroupBox):
                 return
             speed, turn, kp100, _, _, kd1000, _, _, _ = self._requested_speed
             confirmation = f"已确认车速{speed / 1000:.3f}m/s · 转向速度差±{turn / 1000:.3f}m/s · KP{kp100 / 100:g} · KD{kd1000 / 1000:g}"
-            self.status_label.setText((("巡航只联调 · 实际PWM=0 · " if self._service == "CONTROL_SPEED_PD_CHECK"
+            self.status_label.setText((("巡航只联调 · 实际PWM=0 · " if self._service.endswith("_CHECK")
                 else "巡航已启用 · ") + confirmation) if self._active_cruise
-                else f"{'手动只联调 · 实际PWM=0 · ' if self._service == 'CONTROL_SPEED_PD_CHECK' else '遥控已启用 · '}请求左轮 {left} / 右轮 {right} · 松键停车")
+                else f"{'手动只联调 · 实际PWM=0 · ' if self._service.endswith('_CHECK') else '遥控已启用 · '}请求左轮 {left} / 右轮 {right} · 松键停车")
 
     def _mouse_direction(self, key: str, pressed: bool) -> None:
         if not self._armed or self._active_cruise:
@@ -494,7 +502,7 @@ class TeleopPanel(QGroupBox):
             if re.fullmatch(r"VH2 READY [0-9]+ [0-9]+ CONTROL_PD(?:_CHECK)?", line):
                 self._drop_connection("板端仍是PWM巡航，请更新为编码器速度闭环版main")
                 return
-            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CONTROL_SPEED_PD|CONTROL_SPEED_PD_CHECK))?", line)
+            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CONTROL_SPEED_PD|CONTROL_SPEED_PD_CHECK|CONTROL_AUTO_SPEED|CONTROL_AUTO_SPEED_CHECK))?", line)
             if not match or not 1 <= int(match[1]) <= 10000 or not 100 <= int(match[2]) <= 300:
                 self._drop_connection("不是兼容的遥控服务，请检查板端程序和端口")
                 return
@@ -523,10 +531,20 @@ class TeleopPanel(QGroupBox):
             cap = self.left_limit_spin.maximum()
             if (seq != self._motor_seq or not self._motor_pending or not (1 <= lcap <= cap and 1 <= rcap <= cap) or
                     abs(left) > lcap or abs(right) > rcap or max(abs(lt), abs(rt), abs(lm), abs(rm)) > 7000 or
-                    powered != int(self._service == "CONTROL_SPEED_PD") or (not powered and (left or right))):
+                    powered != int(self._service in ("CONTROL_SPEED_PD", "CONTROL_AUTO_SPEED")) or (not powered and (left or right))):
                 self._drop_connection("板端PWM回传异常，已断开停车")
                 return
             self._motor_pending = 0.0
+            if self._service.startswith("CONTROL_AUTO_SPEED") and not (self._arming or self._disarming):
+                if mode == 2:
+                    self._active_cruise = self._armed = True
+                    with QSignalBlocker(self.mode_combo):
+                        self.mode_combo.setCurrentIndex(1)
+                    self.status_label.setText("板端自主巡航中；上位机仅观察，网络延迟不参与控制")
+                elif self._active_cruise:
+                    self._armed = False
+                    self.status_label.setText("板端已停止巡航；恢复有效数据后需手动启动")
+                self._refresh_controls()
             self._motor_stamp = now - min(age / 1000.0 + now - self._motor_pending_at, 999)
             self._motor_text = f"板端指令PWM：左 {left:+d} / 右 {right:+d} · " + ("停车", "手动", "巡航")[mode]
             self._motor_text += f"\n轮速m/s：目标左{lt / 1000:+.3f}/右{rt / 1000:+.3f} · 实测左{lm / 1000:+.3f}/右{rm / 1000:+.3f}"
@@ -556,6 +574,8 @@ class TeleopPanel(QGroupBox):
             self._pending_drives.clear()
             self._clear_inputs()
             self._send_drive()
+            if self._active_cruise and self._service.startswith("CONTROL_AUTO_SPEED"):
+                self.status_label.setText("板端自主巡航已启动；上位机仅观察，网络延迟不参与控制")
             self._refresh_controls()
         elif line == "DISARMED":
             self._armed = self._arming = self._disarming = False
@@ -622,7 +642,7 @@ class TeleopPanel(QGroupBox):
                             if not self._can_drive() else
                             "窗口失焦、面板不可见或正在编辑，遥控已停用")
                 return
-        if self._armed:
+        if self._armed and not (self._active_cruise and self._service.startswith("CONTROL_AUTO_SPEED")):
             oldest_pending = next(iter(self._pending_drives.values()), now)
             if (gap >= 0.30 or now - self._last_ack > self.ACK_TIMEOUT_SECONDS
                     or now - oldest_pending > self.ACK_TIMEOUT_SECONDS):
@@ -644,6 +664,8 @@ class TeleopPanel(QGroupBox):
                 if kind == QEvent.KeyPress:
                     self.disarm("已急停，请重新启用")
                 return True
+            if self._active_cruise and self._service.startswith("CONTROL_AUTO_SPEED"):
+                return False
             if kind == QEvent.KeyPress and event.modifiers() & (
                 Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
             ):
@@ -662,6 +684,8 @@ class TeleopPanel(QGroupBox):
                     self._keys.discard(name)
                 self._send_drive()
                 return True
+        elif self._active_cruise and self._service.startswith("CONTROL_AUTO_SPEED"):
+            return False
         elif kind in (QEvent.FocusIn, QEvent.MouseButtonPress) and self._is_editor(watched):
             self.disarm("正在编辑参数，遥控已停用")
         elif kind == QEvent.WindowDeactivate and watched is self._main_window:

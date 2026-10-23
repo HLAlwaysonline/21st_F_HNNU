@@ -598,7 +598,7 @@ class VisionHost(QMainWindow):
 
     def _stop_previous_source(self) -> None:
         self._pending_raw_action = None
-        self.teleop_panel.disarm("切换图像源，遥控已停止")
+        self.teleop_panel.context_lost("切换图像源，遥控已停止")
         self.board_debug_dialog.disconnect_board()
         self._stop_recording()
         self._release_video()
@@ -833,7 +833,7 @@ class VisionHost(QMainWindow):
 
     def disconnect_stream(self) -> None:
         self._pending_raw_action = None
-        self.teleop_panel.disarm("图像流已断开，遥控已停止")
+        self.teleop_panel.context_lost("图像流已断开，遥控已停止")
         self.board_debug_dialog.disconnect_board()
         if self.source_mode == "live":
             self._stop_recording()

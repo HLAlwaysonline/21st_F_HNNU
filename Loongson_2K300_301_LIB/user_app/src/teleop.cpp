@@ -121,7 +121,7 @@ class ControlServer
             : listener_(listener), running_(running), camera_frame_(camera_frame),
             output_(std::move(output)), cruise_(std::move(cruise)), drive_(drive), read_motor_(std::move(read_motor)) {}
 
-        ~ControlServer() { disconnect(); }
+        ~ControlServer() { neutral(); disconnect(); }
 
         void run()
         {
@@ -150,6 +150,7 @@ class ControlServer
                 if (sockets[1].revents & POLLIN) receive();
                 flush();
             }
+            neutral(); // 程序退出仍强制停车，只有观察连接断开可继续巡航。
             disconnect();
         }
 
@@ -170,7 +171,7 @@ class ControlServer
 
         void disconnect()
         {
-            neutral();
+            if (!cruise_active_) neutral();
             if (client_ >= 0) close(client_);
             client_ = -1;
             incoming_.clear();
@@ -181,9 +182,9 @@ class ControlServer
 
         void fail(const char* reason)
         {
-            neutral();
+            if (!cruise_active_) neutral();
             const std::string message = std::string("ERROR ") + reason + "\n";
-            // 非阻塞尽力发送错误；无论发送结果如何都立即断开并停车。
+            // 非阻塞回告错误并断开；自主巡航的观察连接错误不改变底盘运行。
             if (client_ >= 0) send(client_, message.data(), message.size(), MSG_NOSIGNAL);
             disconnect();
         }
@@ -192,8 +193,8 @@ class ControlServer
         {
             if (!armed_) return;
             const char* reason = nullptr;
-            if (!camera_ready()) reason = "camera";
-            else if (now_ms() - last_command_ms_ >= kCommandTimeoutMs) reason = "timeout";
+            if (!cruise_active_ && !camera_ready()) reason = "camera";
+            else if (!cruise_active_ && now_ms() - last_command_ms_ >= kCommandTimeoutMs) reason = "timeout";
             else if (cruise_) reason = cruise_(ControlRequest(CruiseAction::Check));
             if (reason)
             {
@@ -223,9 +224,9 @@ class ControlServer
             client_ = fd;
             incoming_.clear();
             outgoing_ = "VH2 READY " + std::to_string(kMaxPwm) + " 300" +
-                (cruise_ ? (drive_ ? " CONTROL_SPEED_PD\n" : " CONTROL_SPEED_PD_CHECK\n") : "\n");
+                (cruise_ ? (drive_ ? " CONTROL_AUTO_SPEED\n" : " CONTROL_AUTO_SPEED_CHECK\n") : "\n");
             last_sequence_ = 0;
-            neutral();
+            if (!cruise_active_) neutral();
         }
 
         void receive()
@@ -283,10 +284,15 @@ class ControlServer
                 outgoing_ += "DISARMED\n";
                 return;
             }
+            if (cruise_active_ && line.compare(0, 3, "ARM") == 0)
+            {
+                fail("must_disarm"); // 新连接只能观察，不能隐式接管正在运行的巡航。
+                return;
+            }
             if (line.compare(0, 9, "ARM_SPEED") == 0 || line.compare(0, 10, "ARM_MANUAL") == 0)
             {
                 const bool was_armed = armed_;
-                neutral();
+                if (!cruise_active_) neutral();
                 if (!cruise_) { fail("mode"); return; }
                 if (was_armed) { fail("must_disarm"); return; }
                 std::istringstream request(line);
@@ -372,7 +378,7 @@ class ControlServer
             }
             if (cruise_ && (verb == "CRUISE") != cruise_active_) { fail("mode"); return; }
             if (seq <= last_sequence_) { fail("sequence"); return; }
-            if (!camera_ready())
+            if (!cruise_active_ && !camera_ready())
             {
                 neutral();
                 stopped_reason_ = "camera";
