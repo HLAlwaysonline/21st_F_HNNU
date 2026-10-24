@@ -233,6 +233,8 @@ bool stream_gray_http(void (*on_frame)(),
                 // 识别逐帧运行；图传显示本帧完整可靠边线和中线，前瞻仅作标记。
                 if (stream_cadence.due(timestamp_ns))
                 {
+                    // 同一帧threshold_frame的原始二值输入，接口等待时才复制，不画线。
+                    if (!raw_server.push_binary(binary)) return false;
                     if (debug_stream.has_clients())
                     {
                         cv::Mat overlay;

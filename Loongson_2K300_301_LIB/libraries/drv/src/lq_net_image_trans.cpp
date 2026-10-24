@@ -1,4 +1,5 @@
 #include "lq_net_image_trans.hpp"
+#include <opencv2/imgcodecs.hpp>
 #include "lq_assert.hpp"
 #include <cstring>
 #include <sstream>
@@ -136,6 +137,8 @@ bool lq_http_image_server::start(uint16_t port)
         std::lock_guard<std::mutex> frame_lock(this->frame_mtx_);
         this->frame_buffer_.clear();
         this->frame_sequence_ = 0;
+        binary_buffer_.clear();
+        binary_sequence_ = 0;
     }
     this->running_ = true;
     this->port_ = port;
@@ -259,8 +262,10 @@ void lq_http_image_server::server_loop()
  ********************************************************************************/
 void lq_http_image_server::handle_client(int client_fd)
 {
-    // 统一资源清理Lambda
-    auto clean_client = [this, client_fd](const char* reason) {
+    // 统一资源清理Lambda；纯二值请求不计入JPEG订阅数。
+    bool stream_client = false, binary_client = false;
+    auto clean_client = [this, client_fd, &stream_client, &binary_client](const char* reason) {
+        if (stream_client) { --stream_clients_; stream_client = false; }
         std::lock_guard<std::mutex> lock(this->clients_mtx_);
         close(client_fd);
         auto it = std::find(this->clients_.begin(), this->clients_.end(), client_fd);
@@ -268,7 +273,7 @@ void lq_http_image_server::handle_client(int client_fd)
         {
             this->clients_.erase(it);
         }
-        lq_log_info("HTTP 客户端 %d 已断开：%s", client_fd, reason);
+        if (!binary_client) lq_log_info("HTTP 客户端 %d 已断开：%s", client_fd, reason);
         this->clients_done_.notify_all();
     };
     // 接受的客户端为阻塞socket；避免旧帧大量堆积及小段发送等待确认。
@@ -299,10 +304,37 @@ void lq_http_image_server::handle_client(int client_fd)
         clean_client("不支持的HTTP方法");
         return;
     }
+    if (target == "/binary.pgm")
+    {
+        binary_client = true;
+        std::vector<uint8_t> pixels;
+        ++binary_waiters_;
+        {
+            std::unique_lock<std::mutex> lock(frame_mtx_);
+            const auto previous = binary_sequence_;
+            frame_ready_.wait_for(lock, std::chrono::milliseconds(500), [&] {
+                return !running_ || !ls_system_running.load() || binary_sequence_ != previous;
+            });
+            if (running_ && ls_system_running.load() && binary_sequence_ != previous)
+                pixels = binary_buffer_;
+        }
+        --binary_waiters_;
+        const std::string header = pixels.empty() ?
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" :
+            "HTTP/1.1 200 OK\r\nContent-Type: image/x-portable-graymap\r\n"
+            "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
+                std::to_string(pixels.size()) + "\r\n\r\n";
+        if (send_all(client_fd, header.data(), header.size(), running_) && !pixels.empty())
+            send_all(client_fd, pixels.data(), pixels.size(), running_);
+        clean_client("纯二值快照结束");
+        return;
+    }
     // 判断是否为MJPEG流请求以及超时时间
     bool is_stream_request = target == "/stream";
     const int CONNECTION_TIMEOUT = 45;
     if (is_stream_request) {
+        stream_client = true;
+        ++stream_clients_;
         // MJPEG 标准响应头
         std::string response =
             "HTTP/1.1 200 OK\r\n"
@@ -401,6 +433,28 @@ void lq_http_image_server::handle_client(int client_fd)
     }
 }
 
+// PGM最小子集：ASCII头 + 每行原始8位像素。只复制当前帧，不写文件/不做JPEG压缩。
+bool lq_http_image_server::push_binary(const cv::Mat& binary)
+{
+    if (!running_) return false;
+    if (!binary_waiters_.load()) return true;
+    if (binary.empty() || binary.type() != CV_8UC1 || binary.total() > 16 * 1024 * 1024)
+        return false;
+    const std::string header = "P5\n" + std::to_string(binary.cols) + " " +
+        std::to_string(binary.rows) + "\n255\n";
+    std::vector<uint8_t> data(header.begin(), header.end());
+    data.reserve(header.size() + binary.total());
+    for (int y = 0; y < binary.rows; ++y)
+        data.insert(data.end(), binary.ptr<uint8_t>(y), binary.ptr<uint8_t>(y) + binary.cols);
+    {
+        std::lock_guard<std::mutex> lock(frame_mtx_);
+        binary_buffer_.swap(data);
+        ++binary_sequence_;
+    }
+    frame_ready_.notify_all();
+    return true;
+}
+
 /********************************************************************************
  * @brief   推送OpenCV图像到HTTP流（自动JPEG编码）.
  * @param   img     : OpenCV图像矩阵.
@@ -454,8 +508,7 @@ bool lq_http_image_server::is_running() const noexcept
 
 bool lq_http_image_server::has_clients() const noexcept
 {
-    std::lock_guard<std::mutex> lock(this->clients_mtx_);
-    return !this->clients_.empty();
+    return stream_clients_.load() != 0;
 }
 
 /********************************************************************************

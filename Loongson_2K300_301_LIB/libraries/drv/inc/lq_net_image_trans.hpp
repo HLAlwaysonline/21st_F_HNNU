@@ -14,7 +14,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
-#include <opencv2/opencv.hpp>
+#include <opencv2/core.hpp>
 #include "lq_common.hpp"
 
 /****************************************************************************************************
@@ -44,6 +44,8 @@ public:
     bool start(uint16_t port = 8080);       // 启动HTTP服务器
     void stop() noexcept;                   // 停止HTTP服务器
     
+    // /binary.pgm按需获取未经JPEG/绘图的原始像素；只在有请求等待时复制。
+    bool push_binary(const cv::Mat& binary);
     bool push_frame(const cv::Mat &img, int quality = 50);  // 推送图像帧（应为JPEG格式）
     
     bool     is_running() const noexcept;   // 检查服务器是否运行
@@ -67,6 +69,9 @@ private:
     uint16_t             port_;             // 服务器端口
     std::thread          server_thread_;    // 服务器线程
     mutable std::mutex   server_mtx_;       // 保护服务器状态的互斥锁
+    std::atomic<unsigned> stream_clients_{0}, binary_waiters_{0};
+    std::vector<uint8_t> binary_buffer_;
+    std::uint64_t binary_sequence_ = 0;
     std::vector<int>     clients_;          // 活跃客户端连接列表
     mutable std::mutex   clients_mtx_;      // 保护客户端列表的互斥锁
     std::condition_variable clients_done_;  // 析构前等待所有客户端退出

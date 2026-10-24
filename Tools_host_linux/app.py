@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 from capture_stream import CaptureStream, parse_live_source
 from camera_settings import CameraSettingsDialog
 from mjpeg_stream import MjpegStream
+from binary_stream import BinarySnapshotStream
 from teleop_dock import TeleopDock
 from board_vision_panel import BoardVisionDialog
 from vision_core import VisionParams, analyze, warp_birdseye
@@ -165,7 +166,8 @@ class VisionHost(QMainWindow):
         super().__init__()
         self.setWindowTitle(APP_TITLE)
         self.resize(1440, 900)
-        self.stream: MjpegStream | CaptureStream = MjpegStream()
+        self.binary_stream = BinarySnapshotStream(self)
+        self.stream: MjpegStream | CaptureStream | BinarySnapshotStream = MjpegStream()
         self.stream_sequence = 0
         self._board_raw_url: str | None = None
         self._pending_raw_action = None
@@ -236,6 +238,9 @@ class VisionHost(QMainWindow):
         self.url_edit.returnPressed.connect(self.connect_stream)
         self.connect_button = QPushButton("连接图像源")
         self.connect_button.clicked.connect(self.connect_stream)
+        self.binary_button = QPushButton("板端原始二值图")
+        self.binary_button.setToolTip("直接读取板端阈值后的纯二值像素，无扫线/文字，不在电脑重新二值化")
+        self.binary_button.clicked.connect(self.connect_board_binary)
         self.disconnect_button = QPushButton("断开")
         self.disconnect_button.clicked.connect(self.disconnect_stream)
         self.camera_settings_button = QPushButton("摄像头设置")
@@ -244,7 +249,7 @@ class VisionHost(QMainWindow):
         self.record_button.clicked.connect(self.toggle_recording)
         for widget in (
             self.open_image_button, self.open_video_button, self.demo_button,
-            self.url_edit, self.connect_button, self.disconnect_button,
+            self.url_edit, self.connect_button, self.binary_button, self.disconnect_button,
             self.camera_settings_button, self.record_button,
         ):
             source_row.addWidget(widget)
@@ -567,6 +572,9 @@ class VisionHost(QMainWindow):
         if self.source_mode == "live" and self._board_raw_url:
             self._pending_raw_action = None
             self.stream.stop()
+            if self.stream is self.binary_stream:
+                self.stream = MjpegStream()
+                self.view_boxes["raw"].setTitle("原始画面")
             self.board_debug_dialog.set_image_enabled(index == 0)
             if index == 0:
                 if not self.board_debug_dialog._want_connection:
@@ -615,6 +623,8 @@ class VisionHost(QMainWindow):
         self.stream.stop()
         self.stream_sequence = 0
         self._board_raw_url = None
+        self.camera_settings_button.setVisible(self.workspace_tabs.currentIndex() != 0)
+        self.view_boxes["raw"].setTitle("原始画面")
         self.local_camera_path = None
         self.corners = []
         self.selecting_corners = False
@@ -664,6 +674,9 @@ class VisionHost(QMainWindow):
 
     def refresh_analysis(self) -> None:
         self.offline_controls.setEnabled(self.source_mode != "live")
+        self.offline_controls.setVisible(self.stream is not self.binary_stream)
+        self.local_view_controls.setVisible(self.workspace_tabs.currentIndex() != 0 and
+                                           self.stream is not self.binary_stream)
         if self.current_frame is None or self.workspace_tabs.currentIndex() == 0:
             return
         if self.source_mode == "live":
@@ -674,7 +687,10 @@ class VisionHost(QMainWindow):
             self.gray_canvas.set_frame(gray)
             for canvas in (self.binary_canvas, self.overlay_canvas, self.bird_canvas):
                 canvas.set_frame(None)
-            self.info_label.setText("实时图仅作预览；二值化、扫线、偏差及底盘闭环全部由板端执行。请在板端标签查看。")
+            self.info_label.setText(
+                "板端原始二值输入：160×120，像素0/255，无扫线/文字。电脑只接收显示。"
+                if self.stream is self.binary_stream else
+                "实时图仅作预览；二值化、扫线、偏差及底盘闭环全部由板端执行。请在板端标签查看。")
             return
         try:
             result = analyze(self.current_frame, self._params())
@@ -810,8 +826,43 @@ class VisionHost(QMainWindow):
         self.source_label.setText("来源：内置示例赛道（用于检查界面）")
         self._load_frame(frame)
 
+    def connect_board_binary(self) -> None:
+        address = self.url_edit.text().strip()
+        try:
+            parsed = urlparse(address if "://" in address else "http://" + address)
+            if (parsed.scheme != "http" or not parsed.hostname or ":" in parsed.hostname or
+                    parsed.username or parsed.password or any(c.isspace() for c in address)):
+                raise ValueError("请填写板子IP或HTTP图像地址")
+            host, port = parsed.hostname, parsed.port or 8080
+        except ValueError as exc:
+            QMessageBox.warning(self, APP_TITLE, str(exc))
+            return
+        self._stop_previous_source()
+        self.workspace_tabs.setCurrentIndex(1)
+        self._board_raw_url = f"http://{host}:{port}/stream"
+        endpoint = f"http://{host}:{port}/binary.pgm"
+        self.url_edit.setText(endpoint)
+        self.source_mode = "live"
+        self.stream = self.binary_stream
+        self._clear_display()
+        self._select_views({"raw"})
+        self.view_boxes["raw"].setTitle("板端原始二值图（无扫线/文字）")
+        self.stream_sequence = self.live_frame_count = 0
+        self.live_fps = 0.0
+        self.live_fps_start = self.last_frame_at = time.monotonic()
+        self.teleop_panel.suggest_host(endpoint)
+        self.board_debug_dialog.host_edit.setText(host)
+        self.board_debug_dialog.set_image_enabled(False)
+        self.board_debug_dialog.connect_board()
+        self.stream.start(endpoint)
+        self.source_label.setText(f"来源：板端原始二值图 · {endpoint} · 电脑只接收显示")
+        self.camera_settings_button.hide()
+
     def connect_stream(self) -> None:
         address = self.url_edit.text().strip()
+        if urlparse(address).path == "/binary.pgm" and self.workspace_tabs.currentIndex() != 0:
+            self.connect_board_binary()
+            return
         board_mode = self.workspace_tabs.currentIndex() == 0
         if board_mode:
             try:
@@ -1051,6 +1102,11 @@ class VisionHost(QMainWindow):
     def on_raw_hover(self, x: int, y: int) -> None:
         if self.current_frame is None:
             return
+        if not (0 <= x < self.current_frame.shape[1] and 0 <= y < self.current_frame.shape[0]):
+            return
+        if self.current_frame.ndim == 2:
+            self.pixel_label.setText(f"板端二值像素 ({x}, {y}) = {int(self.current_frame[y, x])}")
+            return
         blue, green, red = (int(v) for v in self.current_frame[y, x])
         gray = round(0.114 * blue + 0.587 * green + 0.299 * red)
         self.pixel_label.setText(f"原图像素 ({x}, {y})  灰度 {gray}  BGR ({blue}, {green}, {red})")
@@ -1119,7 +1175,9 @@ class VisionHost(QMainWindow):
         if self.current_frame is None:
             QMessageBox.information(self, APP_TITLE, "当前没有原始帧可保存。")
             return
-        default = str(Path.home() / f"vision_raw_{time.strftime('%Y%m%d_%H%M%S')}.png")
+        directory = (Path("/home/hl/05_AI/01_codex/03_Data")
+                     if self.stream is self.binary_stream else Path.home())
+        default = str(directory / f"vision_raw_{time.strftime('%Y%m%d_%H%M%S')}.png")
         path, _ = QFileDialog.getSaveFileName(self, "保存原始帧", default, "PNG 图片 (*.png)")
         if not path:
             return
