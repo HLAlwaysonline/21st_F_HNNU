@@ -4,6 +4,7 @@ import os
 import sys
 import time
 import unittest
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,6 +25,11 @@ class TeleopDockTests(unittest.TestCase):
         cls.qt = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.cruise_storage = tempfile.TemporaryDirectory()
+        self.addCleanup(self.cruise_storage.cleanup)
+        self.cruise_path_patch = patch("teleop_panel.DEFAULT_CONFIG_PATH", Path(self.cruise_storage.name)/"cruise.json")
+        self.cruise_path_patch.start()
+        self.addCleanup(self.cruise_path_patch.stop)
         self.board = FakeBoard()
         self.settings = patch("app.QSettings")
         self.settings.start().return_value.value.return_value = None

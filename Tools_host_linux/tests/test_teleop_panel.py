@@ -4,6 +4,7 @@ import os
 import sys
 import time
 import unittest
+import tempfile
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -32,6 +33,9 @@ class FakeBoard:
         self.motor_left = self.motor_right = self.motor_mode = 0
         self.left_limit = self.right_limit = 2500
         self.target_mmps = 0
+        self.tuning = (300,300,300,5000,5000,0,2000,4000,0,300,500,2000)
+        self.save_error = None
+        self.tuning_saves = 0
         self.banner = b"VH2 READY 1600 300\n"
 
     def accept(self):
@@ -58,7 +62,21 @@ class FakeBoard:
             self.buffer = bytearray(tail)
             line = raw.decode("ascii")
             self.lines.append(line)
-            if line == "ARM" and self.send_arm:
+            if line == "GET_TUNING":
+                self.send("TUNING 1 " + " ".join(map(str,self.tuning)) + "\n")
+            elif line.startswith("SET_TUNING "):
+                if self.save_error:
+                    self.send("TUNING_ERROR " + self.save_error + "\n")
+                else:
+                    self.tuning = tuple(map(int,line.split()[1:]))
+                    self.tuning_saves += 1
+                    self.send("TUNING_SAVED 1 " + " ".join(map(str,self.tuning)) + "\n")
+            elif line == "ARM_SAVED":
+                self.motor_mode=2
+                self.target_mmps=self.tuning[0]
+                self.left_limit,self.right_limit=self.tuning[3:5]
+                self.send("SCHEDULE_ARMED 1 " + " ".join(map(str,self.tuning)) + "\n")
+            elif line == "ARM" and self.send_arm:
                 self.send("ARMED\n")
             elif line.startswith("ARM_SPEED ") and self.send_arm:
                 self.send("SPEED_ARMED " + " ".join(line.split()[1:]) + "\n")
@@ -105,13 +123,15 @@ class TeleopPanelTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.storage = tempfile.TemporaryDirectory()
+        self.addCleanup(self.storage.cleanup)
         self.board = FakeBoard()
         self.video_ok = True
         self.window = QWidget()
         layout = QVBoxLayout(self.window)
         self.editor = QLineEdit()
         layout.addWidget(self.editor)
-        self.panel = TeleopPanel(self.window, lambda: self.video_ok)
+        self.panel = TeleopPanel(self.window, lambda: self.video_ok, Path(self.storage.name)/"cruise.json")
         layout.addWidget(self.panel)
         self.panel.host_edit.setText("127.0.0.1")
         self.panel.port_spin.setValue(self.board.server.serverPort())

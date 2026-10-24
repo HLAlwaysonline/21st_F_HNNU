@@ -13,6 +13,13 @@ struct PidGains
     double kp, ki, kd;
 };
 
+struct TurnSchedule
+{
+    bool enabled = false; // 旧协议保留固定P，新调参协议启用按视觉偏差插值。
+    double kp_high = 3.0;
+    double low_px = 5.0, high_px = 20.0; // 沿用控制偏差标尺，不是160宽画面的原生像素。
+};
+
 // 集中放置实车待调参数；这些初值不是已验证的巡航参数。
 // 速度单位为米/秒，角速度为度/秒，PWM 满量程为 10000。
 struct Config
@@ -26,6 +33,7 @@ struct Config
     double max_yaw_dps = 120.0; // 期望角速度限制为正负120度/秒，不是累计转角。
     PidGains turn{3.0, 0.0, 0.0}; // 位置式PD，Ki必须为0；先算毫米/秒修正，最后乘0.001。
     PidGains speed{2000.0, 4000.0, 0.0}; // 左右共用待调增益，分别保存误差和PWM状态。
+    TurnSchedule schedule;
 };
 
 // 控制层不依赖相机或具体 IMU 芯片；运行层把最新结果复制到此处。
@@ -89,7 +97,8 @@ public:
     void reset();
     bool configure_speed(double target_mps, double max_turn_mps, double turn_kp = 3.0,
                          int left_limit = 5000, int right_limit = 5000, double turn_kd = 0.0,
-                         PidGains speed = {2000.0, 4000.0, 0.0});
+                         PidGains speed = {2000.0, 4000.0, 0.0}, TurnSchedule schedule = {});
+    bool configure(const Config& config);
 
 private:
     struct SpeedState
@@ -118,7 +127,8 @@ public:
           max_pwm_(config.max_pwm), left_limit_(config.left_limit), right_limit_(config.right_limit) {}
     const char* arm(std::uint64_t now, double target_mps = 0.30, double max_turn_mps = 0.30, double turn_kp = 3.0,
                     int left_limit = 5000, int right_limit = 5000, double turn_kd = 0.0,
-                    PidGains speed = {2000.0, 4000.0, 0.0});
+                    PidGains speed = {2000.0, 4000.0, 0.0}, TurnSchedule schedule = {});
+    bool configure(const Config& config); // 仅停车时更新；不启用输出。
     const char* arm_manual(int left_limit, int right_limit);
     const char* manual_drive(int left, int right, std::uint64_t now);
     MotorState motor_state(std::uint64_t now);

@@ -22,12 +22,16 @@ struct ControlRequest
     cruise::PidGains speed_gains{2000, 4000, 0};
     int left_limit = 5000, right_limit = 5000;
     int left = 0, right = 0;
+    bool use_saved = false; // 新协议启动只采用板端已保存的完整参数。
 };
 using CruiseCommand = std::function<const char*(const ControlRequest&)>;
 using MotorRead = std::function<cruise::MotorState()>;
+using SettingsRead = std::function<cruise::Config()>;
+using SettingsWrite = std::function<const char*(const cruise::Config&)>;
 int open_control_listener(); // 成功返回监听fd，由调用者关闭；先占端口，再初始化电机。
 bool run_cruise_server(int listener, std::atomic<bool>& running,
-    const std::atomic<std::int64_t>& camera_frame, CruiseCommand command, bool drive, MotorRead read_motor);
+    const std::atomic<std::int64_t>& camera_frame, CruiseCommand command, bool drive, MotorRead read_motor,
+    SettingsRead read_settings = {}, SettingsWrite write_settings = {});
 }
 
 #endif

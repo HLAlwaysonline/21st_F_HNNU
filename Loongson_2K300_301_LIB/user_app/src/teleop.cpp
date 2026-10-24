@@ -1,4 +1,5 @@
 #include "teleop.hpp"
+#include "cruise_settings.hpp"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -117,9 +118,10 @@ class ControlServer
         ControlServer(int listener, std::atomic<bool>& running,
                     const std::atomic<std::int64_t>& camera_frame,
                     std::function<void(int, int)> output, CruiseCommand cruise = {}, bool drive = false,
-                    MotorRead read_motor = {})
+                    MotorRead read_motor = {}, SettingsRead read_settings = {}, SettingsWrite write_settings = {})
             : listener_(listener), running_(running), camera_frame_(camera_frame),
-            output_(std::move(output)), cruise_(std::move(cruise)), drive_(drive), read_motor_(std::move(read_motor)) {}
+            output_(std::move(output)), cruise_(std::move(cruise)), drive_(drive), read_motor_(std::move(read_motor)),
+            read_settings_(std::move(read_settings)), write_settings_(std::move(write_settings)) {}
 
         ~ControlServer() { neutral(); disconnect(); }
 
@@ -224,7 +226,9 @@ class ControlServer
             client_ = fd;
             incoming_.clear();
             outgoing_ = "VH2 READY " + std::to_string(kMaxPwm) + " 300" +
-                (cruise_ ? (drive_ ? " CONTROL_AUTO_SPEED\n" : " CONTROL_AUTO_SPEED_CHECK\n") : "\n");
+                (cruise_ ? (read_settings_ && write_settings_ ?
+                    (drive_ ? " CONTROL_AUTO_SPEED_GS\n" : " CONTROL_AUTO_SPEED_GS_CHECK\n") :
+                    (drive_ ? " CONTROL_AUTO_SPEED\n" : " CONTROL_AUTO_SPEED_CHECK\n")) : "\n");
             last_sequence_ = 0;
             if (!cruise_active_) neutral();
         }
@@ -257,6 +261,37 @@ class ControlServer
 
         void command(const std::string& line)
         {
+            if (read_settings_ && write_settings_ && line == "GET_TUNING")
+            {
+                outgoing_ += "TUNING 1 " + cruise::settings_values(read_settings_()) + "\n";
+                return;
+            }
+            if (read_settings_ && write_settings_ && line.compare(0, 10, "SET_TUNING") == 0)
+            {
+                if (armed_ || cruise_active_) { outgoing_ += "TUNING_ERROR busy\n"; return; }
+                std::istringstream input(line); std::string verb;
+                input >> verb;
+                auto setting = read_settings_();
+                if (verb != "SET_TUNING" || !cruise::parse_settings(input, setting))
+                { outgoing_ += "TUNING_ERROR config\n"; return; }
+                if (const char* reason = write_settings_(setting))
+                    outgoing_ += std::string("TUNING_ERROR ") + reason + "\n";
+                else outgoing_ += "TUNING_SAVED 1 " + cruise::settings_values(read_settings_()) + "\n";
+                return;
+            }
+            if (read_settings_ && write_settings_ && line == "ARM_SAVED")
+            {
+                if (armed_ || cruise_active_) { outgoing_ += "TUNING_ERROR busy\n"; return; }
+                neutral();
+                if (!camera_ready()) { outgoing_ += "STOPPED camera_unavailable\n"; return; }
+                ControlRequest setting(CruiseAction::Arm); setting.use_saved = true;
+                if (const char* reason = cruise_(setting))
+                { stopped_reason_ = reason; outgoing_ += std::string("STOPPED ") + reason + "\n"; return; }
+                armed_ = cruise_active_ = true; stopped_reason_ = nullptr;
+                last_command_ms_ = now_ms();
+                outgoing_ += "SCHEDULE_ARMED 1 " + cruise::settings_values(read_settings_()) + "\n";
+                return;
+            }
             if (line.compare(0, 9, "GET_MOTOR") == 0 && read_motor_)
             {
                 std::istringstream query(line);
@@ -420,6 +455,8 @@ class ControlServer
         CruiseCommand cruise_;
         bool drive_;
         MotorRead read_motor_;
+        SettingsRead read_settings_;
+        SettingsWrite write_settings_;
         bool armed_ = false;
         bool cruise_active_ = false;
         const char* stopped_reason_ = nullptr;
@@ -440,10 +477,12 @@ using car::MotorOutput;
 
 int open_control_listener() { return make_listener(kPort); }
 bool run_cruise_server(int listener, std::atomic<bool>& running,
-    const std::atomic<std::int64_t>& camera_frame, CruiseCommand command, bool drive, MotorRead read_motor)
+    const std::atomic<std::int64_t>& camera_frame, CruiseCommand command, bool drive, MotorRead read_motor,
+    SettingsRead read_settings, SettingsWrite write_settings)
 {
     if (!command || listener < 0) return false;
-    ControlServer server(listener, running, camera_frame, [](int, int) {}, std::move(command), drive, std::move(read_motor));
+    ControlServer server(listener, running, camera_frame, [](int, int) {}, std::move(command), drive, std::move(read_motor),
+                         std::move(read_settings), std::move(write_settings));
     server.run();
     const bool ok = !running.load();
     running.store(false);

@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 import unittest
+import tempfile
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -21,7 +22,9 @@ class CruiseRealServerTests(unittest.TestCase):
         process = subprocess.Popen([os.environ["CRUISE_TEST_SERVER"], "--serve", "0"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         window = QWidget()
-        panel = TeleopPanel(window, lambda: True)
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        panel = TeleopPanel(window, lambda: True, Path(storage.name)/"cruise.json")
         try:
             self.assertTrue(select.select([process.stdout], [], [], 3)[0], "C++检查端未就绪")
             line = process.stdout.readline().strip()

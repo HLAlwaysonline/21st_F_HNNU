@@ -33,6 +33,11 @@ class BinaryStreamTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):cls.qt=QApplication.instance() or QApplication([])
     def setUp(self):
+        self.cruise_storage = tempfile.TemporaryDirectory()
+        self.addCleanup(self.cruise_storage.cleanup)
+        self.cruise_path_patch = patch("teleop_panel.DEFAULT_CONFIG_PATH", Path(self.cruise_storage.name)/"cruise.json")
+        self.cruise_path_patch.start()
+        self.addCleanup(self.cruise_path_patch.stop)
         self.frame=np.zeros((120,160),np.uint8)
         self.frame[10:89,33:144]=255
         self.http=ThreadingHTTPServer(("127.0.0.1",0),BinaryHandler)

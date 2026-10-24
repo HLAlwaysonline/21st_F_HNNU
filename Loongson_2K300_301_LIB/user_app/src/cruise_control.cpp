@@ -40,6 +40,10 @@ bool valid_config(const Config& c)
             std::isfinite(c.vision_gain) && c.vision_gain > 0 && c.vision_gain <= 100 &&
             std::isfinite(c.max_yaw_dps) && c.max_yaw_dps > 0 && c.max_yaw_dps <= 1000 &&
             valid_gains(c.turn) && c.turn.ki == 0 && std::abs(c.turn.kp) <= 150.0 && c.turn.kd <= 50.0 &&
+            (!c.schedule.enabled || (c.turn.kp >= 0 && std::isfinite(c.schedule.kp_high) &&
+             c.schedule.kp_high >= c.turn.kp && c.schedule.kp_high <= 150 &&
+             std::isfinite(c.schedule.low_px) && std::isfinite(c.schedule.high_px) &&
+             c.schedule.low_px >= 0 && c.schedule.high_px > c.schedule.low_px && c.schedule.high_px <= 320)) &&
             valid_gains(c.speed) && c.speed.kp >= 0 && c.speed.kp <= 100000 &&
             c.speed.ki <= 100000 && c.speed.kd <= 10000 && (c.speed.kp > 0 || c.speed.ki > 0);
     }
@@ -79,7 +83,7 @@ void Controller::reset()
         vision_loss_ns_ = last_vision_ns_ = 0;
         prediction_ns_ = 0; prediction_deviation_px_ = 0;
     }
-bool Controller::configure_speed(double target_mps, double max_turn_mps, double turn_kp, int left_limit, int right_limit, double turn_kd, PidGains speed)
+bool Controller::configure_speed(double target_mps, double max_turn_mps, double turn_kp, int left_limit, int right_limit, double turn_kd, PidGains speed, TurnSchedule schedule)
 {
     Config updated = config_;
     updated.target_mps = target_mps;
@@ -89,8 +93,13 @@ bool Controller::configure_speed(double target_mps, double max_turn_mps, double 
     updated.turn.kd = turn_kd;
     updated.left_limit = left_limit;
     updated.right_limit = right_limit;
-    if (!valid_config(updated)) return false;
-    config_ = updated;
+    updated.schedule = schedule;
+    return configure(updated);
+}
+bool Controller::configure(const Config& config)
+{
+    if (!valid_config(config)) return false;
+    config_ = config;
     reset();
     return true;
 }
@@ -197,6 +206,12 @@ Output Controller::step(const Input& in, std::uint64_t now)
     out.control_dt_s = dt;
     previous_ns_ = now;
     out.deviation_px = deviation;
+    if (config_.schedule.enabled)
+    {
+        const auto& s = config_.schedule;
+        const double ratio = limit((std::abs(deviation) - s.low_px) / (s.high_px - s.low_px), 0, 1);
+        out.turn_kp = config_.turn.kp + ratio * (s.kp_high - config_.turn.kp);
+    }
     out.target_yaw_dps = limit(deviation * config_.vision_gain,
                               -config_.max_yaw_dps, config_.max_yaw_dps);
     out.measured_yaw_dps = in.gyro_z_dps * config_.gyro_z_sign;
@@ -205,7 +220,7 @@ Output Controller::step(const Input& in, std::uint64_t now)
     const double derivative = turn_initialized_ ? (error - turn_error_) / dt : 0;
     // 外环增益单位沿用毫米/秒，进入目标速度计算前统一换算为米/秒。
     const double turn_limit = out.max_turn_mps;
-    const double pd = 0.001 * (config_.turn.kp * error + config_.turn.kd * derivative);
+    const double pd = 0.001 * (out.turn_kp * error + config_.turn.kd * derivative);
     out.turn_mps = limit(pd, -turn_limit, turn_limit);
     out.turn_at_limit = std::abs(pd) >= turn_limit;
     turn_error_ = error;
@@ -243,7 +258,7 @@ void RemoteSession::write_pwm(int left, int right)
     actual_left_ = l; actual_right_ = r;
 }
 const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_turn_mps, double turn_kp,
-                               int left_limit, int right_limit, double turn_kd, PidGains speed)
+                               int left_limit, int right_limit, double turn_kd, PidGains speed, TurnSchedule schedule)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     // 包括非法参数/重复启动在内的所有启用请求，都先保证旧输出已停止。
@@ -256,10 +271,19 @@ const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_
     if (!input_.vision_valid || input_.vision_predicted || latest_.status == Status::VisionGrace) return "vision";
     if (!fresh(input_.vision_ns, now, 100000000)) return "vision";
     if (!fresh(input_.imu_ns, now, 20000000)) return "imu";
-    if (!controller_.configure_speed(target_mps, max_turn_mps, turn_kp, left_limit, right_limit, turn_kd, speed)) return "config";
+    if (!controller_.configure_speed(target_mps, max_turn_mps, turn_kp, left_limit, right_limit, turn_kd, speed, schedule)) return "config";
     left_limit_ = left_limit; right_limit_ = right_limit;
     armed_ = permitted_ = true; fault_ = nullptr;
     return nullptr;
+}
+bool RemoteSession::configure(const Config& config)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (armed_ || manual_ || !controller_.configure(config)) return false;
+    permitted_ = false;
+    left_limit_ = config.left_limit; right_limit_ = config.right_limit;
+    write_pwm(0, 0);
+    return true;
 }
 const char* RemoteSession::arm_manual(int left_limit, int right_limit)
 {

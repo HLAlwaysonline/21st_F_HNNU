@@ -1,5 +1,6 @@
 #include "cruise.hpp"
 #include "cruise_control.hpp"
+#include "cruise_settings.hpp"
 #include "teleop.hpp"
 #include "motor_output.hpp"
 #include "mpu6050.hpp"
@@ -44,6 +45,13 @@ bool run_with_vision(bool drive, int gyro_z_sign)
 {
     Config config;
     config.gyro_z_sign = gyro_z_sign;
+    config.schedule.enabled = true;
+    const auto config_path = settings_path();
+    if (config_path.empty() || !load_settings(config_path, config))
+    {
+        std::cerr << "[巡航] 控制参数文件损坏或读取失败，未初始化电机：" << config_path << '\n';
+        return false;
+    }
     if (!valid_config(config) || (drive && gyro_z_sign == 0))
     {
         std::cerr << "[巡航] 参数非法或未确认Z轴方向，未初始化电机。\n";
@@ -92,6 +100,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
 
     std::mutex mutex;
     RemoteSession session(config, drive, [&](int left, int right) { motors.set(left, right); });
+    Config saved_config = config; // 仅网络线程访问；控制线程经session获得参数。
+    std::cout << "[巡航] 本地参数文件：" << config_path << "；启动仅恢复参数，不恢复行驶。\n";
     std::atomic<std::int64_t> camera_frame_ms{0};
     vision::VisionResult latest_path;
     Telemetry telemetry;
@@ -232,8 +242,13 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                 const auto command = [&](const teleop::ControlRequest& request) -> const char* {
                     switch (request.action)
                     {
-                    case teleop::CruiseAction::Arm: return session.arm(now_ns(), request.speed_mmps / 1000.0, request.turn_mmps / 1000.0,
-                        request.kp100 / 100.0, request.left_limit, request.right_limit, request.kd1000 / 1000.0, request.speed_gains);
+                    case teleop::CruiseAction::Arm:
+                        if (request.use_saved)
+                            return session.arm(now_ns(), saved_config.target_mps, saved_config.max_turn_mps,
+                                saved_config.turn.kp, saved_config.left_limit, saved_config.right_limit,
+                                saved_config.turn.kd, saved_config.speed, saved_config.schedule);
+                        return session.arm(now_ns(), request.speed_mmps / 1000.0, request.turn_mmps / 1000.0,
+                            request.kp100 / 100.0, request.left_limit, request.right_limit, request.kd1000 / 1000.0, request.speed_gains);
                     case teleop::CruiseAction::ArmManual: return session.arm_manual(request.left_limit, request.right_limit);
                     case teleop::CruiseAction::ManualDrive: return session.manual_drive(request.left, request.right, now_ns());
                     case teleop::CruiseAction::Heartbeat: return session.heartbeat();
@@ -244,7 +259,14 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                 };
                 std::cout << "[巡航] TCP 8090等待上位机；初始PWM=0。\n" << std::flush;
                 if (!teleop::run_cruise_server(listener.fd, ls_system_running, camera_frame_ms, command, drive,
-                    [&] { return session.motor_state(now_ns()); }))
+                    [&] { return session.motor_state(now_ns()); }, [&] { return saved_config; },
+                    [&](const Config& updated) -> const char* {
+                        // 已由协议确认停车；磁盘同步在网络线程进行，不占用控制器互斥锁。
+                        if (!save_settings(config_path, updated)) return "persist";
+                        if (!session.configure(updated)) return "busy";
+                        saved_config = updated;
+                        return nullptr;
+                    }))
                     network_ok.store(false);
             }
             catch (const std::exception& error)
