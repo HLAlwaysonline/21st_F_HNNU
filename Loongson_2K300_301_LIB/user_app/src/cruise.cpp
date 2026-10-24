@@ -35,6 +35,7 @@ struct Telemetry
     double z_dps = 0, left_mps = 0, right_mps = 0;
     double left_sdk = 0, right_sdk = 0;
     long long max_read_us = 0, max_period_us = 0;
+    long long max_encoder_us = 0, max_step_us = 0, max_execution_us = 0;
     std::uint64_t overruns = 0;
 };
 }
@@ -83,7 +84,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
     std::cout << "[巡航] 零偏(度/秒)：" << bias[0] << ',' << bias[1] << ',' << bias[2]
               << "；编码器1024线；Z方向系数=" << gyro_z_sign << '\n';
     if (drive)
-        std::cout << "[巡航] 动力待命：必须上位机启动并持续心跳，目标车速(m/s)=" << config.target_mps
+        std::cout << "[巡航] 动力待命：上位机显式启用后板端自主闭环，目标车速(m/s)=" << config.target_mps
                   << "，转向速度修正上限(m/s)=±" << config.max_turn_mps << "，PWM上限=" << config.max_pwm
                   << "。首次测试请架起驱动轮；停止/失效不会自动恢复。\n" << std::flush;
     else
@@ -111,20 +112,26 @@ bool run_with_vision(bool drive, int gyro_z_sign)
         const auto applied = session.motor_state(now);
         std::cout << "[巡航] " << status_name(out.status) << " 模式=" << (drive ? "动力" : "只联调")
                   << '/' << (applied.mode == MotorMode::Manual ? "手动" : applied.mode == MotorMode::Cruise ? "巡航" : "停车")
-                  << " DEV(px)=" << path.deviation_x2 / 2.0 << " valid=" << path.valid
+                  << " 画面DEV(px)=" << path.deviation_x2 / 2.0 << " valid=" << path.valid
+                  << " 控制DEV(px)=" << out.deviation_px
                   << " Z原轴(dps)=" << snapshot.z_dps
                   << " 角速度目标/反馈=" << out.target_yaw_dps << '/' << out.measured_yaw_dps
+                  << " 角速度误差(dps)=" << out.yaw_error_dps
                   << " 目标车速(m/s)=" << out.target_mps << " 转向速度上限(m/s)=" << out.max_turn_mps
                   << " 转向KP=" << out.turn_kp
                   << " 转向KD=" << out.turn_kd
                   << " 转向修正(m/s)=" << out.turn_mps
                   << " 目标轮速L/R=" << out.left_target_mps << '/' << out.right_target_mps
                   << " 实测L/R=" << snapshot.left_mps << '/' << snapshot.right_mps
+                  << " 轮速误差L/R=" << out.left_target_mps - snapshot.left_mps << '/' << out.right_target_mps - snapshot.right_mps
                   << " 编码器库值L/R=" << snapshot.left_sdk << '/' << snapshot.right_sdk
                   << " 计算PWM=" << out.left_pwm << '/' << out.right_pwm
                   << " 门控输出快照PWM=" << applied.left_pwm << '/' << applied.right_pwm
                   << " 左右限幅=" << applied.left_limit << '/' << applied.right_limit
+                  << " 到限幅转向/L/R=" << out.turn_at_limit << '/' << out.left_at_limit << '/' << out.right_at_limit
+                  << " 当拍计算间隔(ms)=" << out.control_dt_s * 1000.0
                   << " 最大读取/周期(us)=" << snapshot.max_read_us << '/' << snapshot.max_period_us
+                  << " 最大编码器/闭环含输出/整拍(us)=" << snapshot.max_encoder_us << '/' << snapshot.max_step_us << '/' << snapshot.max_execution_us
                   << " 调度超期次数=" << snapshot.overruns << '\n';
     };
 
@@ -171,8 +178,12 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                         path = latest_path;
                     }
                     current.z_dps = sample.gyro_dps[2];
+                    const auto encoder_start = Clock::now();
                     current.left_sdk = left_encoder.encoder_get_count();
                     current.right_sdk = right_encoder.encoder_get_count();
+                    current.max_encoder_us = std::max(current.max_encoder_us,
+                        static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                            Clock::now() - encoder_start).count()));
                     current.left_mps = wheel_speed_mps(current.left_sdk, LQ_NUM_ENCODER_LINE, -1);
                     current.right_mps = wheel_speed_mps(current.right_sdk, LQ_NUM_ENCODER_LINE, 1);
                     Input input;
@@ -186,8 +197,14 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     input.left_mps = current.left_mps;
                     input.right_mps = current.right_mps;
                     if (!ls_system_running.load()) break;
+                    const auto step_start = Clock::now();
                     current.output = session.step(input, now_ns(), period_us <= 20000 &&
                         Clock::now() - tick <= std::chrono::milliseconds(20));
+                    const auto finished = Clock::now();
+                    current.max_step_us = std::max(current.max_step_us,
+                        static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(finished - step_start).count()));
+                    current.max_execution_us = std::max(current.max_execution_us,
+                        static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(finished - tick).count()));
                     deadline += std::chrono::milliseconds(5);
                     if (Clock::now() >= deadline)
                     {
@@ -254,7 +271,9 @@ bool run_with_vision(bool drive, int gyro_z_sign)
     sigaction(SIGINT, &old_int, nullptr);
     sigaction(SIGTERM, &old_term, nullptr);
     std::cout << "[巡航] 已退出，PWM=0。最大读取/周期(us)=" << telemetry.max_read_us
-              << '/' << telemetry.max_period_us << "，调度超期次数=" << telemetry.overruns << '\n';
+              << '/' << telemetry.max_period_us << "，最大编码器/闭环含输出/整拍(us)="
+              << telemetry.max_encoder_us << '/' << telemetry.max_step_us << '/' << telemetry.max_execution_us
+              << "，调度超期次数=" << telemetry.overruns << '\n';
     return vision_ok && control_ok.load() && network_ok.load();
 }
 } // 巡航命名空间结束

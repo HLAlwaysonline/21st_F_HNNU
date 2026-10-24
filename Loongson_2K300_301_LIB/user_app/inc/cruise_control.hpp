@@ -24,7 +24,7 @@ struct Config
     double max_turn_mps = 0.30; // 每侧速度修正上限；允许内轮反转。
     double vision_gain = 2.0; // 每像素偏差对应的期望角速度。
     double max_yaw_dps = 120.0; // 期望角速度限制为正负120度/秒，不是累计转角。
-    PidGains turn{3.0, 0.0, 0.0}; // 外环先算毫米/秒修正，再换算为米/秒；不能照搬旧PWM增益。
+    PidGains turn{3.0, 0.0, 0.0}; // 位置式PD，Ki必须为0；先算毫米/秒修正，最后乘0.001。
     PidGains speed{2000.0, 4000.0, 0.0}; // 左右共用待调增益，分别保存误差和PWM状态。
 };
 
@@ -53,9 +53,13 @@ struct Output
     double target_mps = 0.0, max_turn_mps = 0.0; // 当前实际采用的速度配置。
     double turn_kp = 0.0;
     double turn_kd = 0.0;
+    double deviation_px = 0.0; // 本拍实际用于控制的偏差，含现有保持/预测规则。
     double target_yaw_dps = 0.0;
     double measured_yaw_dps = 0.0;
+    double yaw_error_dps = 0.0; // 目标减反馈，右转为正。
+    double control_dt_s = 0.0; // 实际计算间隔；启动首拍采用0.005秒。
     double turn_mps = 0.0; // 正值右转：左轮目标速度增加，右轮减少。
+    bool turn_at_limit = false, left_at_limit = false, right_at_limit = false; // 到达各自计算限幅。
     double left_target_mps = 0.0, right_target_mps = 0.0;
     int left_pwm = 0;
     int right_pwm = 0;
@@ -97,7 +101,7 @@ private:
     SpeedState left_speed_, right_speed_;
     Config config_;
     std::uint64_t previous_ns_ = 0;
-    double turn_error_ = 0.0, turn_integral_ = 0.0;
+    double turn_error_ = 0.0;
     bool turn_initialized_ = false;
     double last_deviation_px_ = 0.0;
     std::uint64_t vision_loss_ns_ = 0, last_vision_ns_ = 0;
