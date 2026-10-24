@@ -50,7 +50,7 @@ int main()
     for(int gap:{20,21}) {
         auto p=primed; auto f=scan(4,53+gap,3,1080);
         p.update(f.image,f.start,{},config,f.path,25);
-        assert(f.path.result.valid==(gap==20));
+        assert(f.path.result.valid); // 不再限制20行。
     }
     for(int bad:{kRoadBlack,kRoadInvalid}) for(int x:{84,85}) {
         auto p=primed; auto f=scan(4,69,3,1080);
@@ -75,25 +75,25 @@ int main()
     auto one=second, missing=scan(4,69,3,1080);
     cold.update(one.image,one.start,{},config,one.path,25);
     cold.update(missing.image,missing.start,{},config,missing.path,25);
-    assert(!missing.path.result.valid); // 一帧不能构成偏差趋势。
+    assert(missing.path.result.valid); // 不依赖两帧可靠偏差，使用当前中线。
     for(std::uint64_t dt:{11,33,79,101}) {
         GuidancePredictor p; auto a=scan(0,25,1,1000),b=scan(2,25,2,1000+dt);
         auto c=scan(4,69,3,1000+2*dt);
         p.update(a.image,a.start,{},config,a.path,25);
         p.update(b.image,b.start,{},config,b.path,25);
         p.update(c.image,c.start,{},config,c.path,25);
-        assert(c.path.result.valid==(dt<=100));
+        assert(c.path.result.valid);
         if(c.path.result.valid) assert(c.path.result.center_x2==168); // 按时间差，不写死相机FPS。
     }
     auto changed=scan(4,69,3,1080,50); auto changed_config=config; changed_config.lookahead=42;
     auto reset=primed; reset.update(changed.image,changed.start,{},changed_config,changed.path,25);
-    assert(!changed.path.result.valid); // 手动前瞻改变后不能沿用旧目标历史。
+    assert(changed.path.result.valid && changed.path.result.target_y==50); // 当前几何不沿用旧目标历史。
     auto held=primed;
     std::uint64_t frame=2;
     for(std::uint64_t time=1080;time<=1540;time+=20) {
         auto f=scan(4,69,++frame,time);
         held.update(f.image,f.start,{},config,f.path,25);
-        assert(f.path.result.valid==(time<1540)); // 连续预测不刷新1040这个可靠基准。
+        assert(f.path.result.valid); // 可显示本帧外推，但不会更新控制侧的可靠基准。
     }
     auto complete=scan(4,25,3,1080); const auto full_center=complete.path.center;
     auto restored=primed; restored.update(complete.image,complete.start,{},config,complete.path,25);
@@ -113,5 +113,15 @@ int main()
     const auto controlled=controller.step(control_input(shortened.path.result,1080000000),1080000000);
     assert(controlled.status==cruise::Status::VisionGrace && controlled.target_yaw_dps==16 &&
         controlled.vision_loss_deadline_ns==1540000000);
-    std::cout<<"PASS: scan-to-target trend, 20-row/black/identity gates, non-refreshing history and control handoff\n";
+    for(std::uint64_t time=1085000000;time<=1540000000;time+=5000000)
+    {
+        auto in=control_input(shortened.path.result,time); in.vision_ns=time;
+        const auto output=controller.step(in,time);
+        if(time<1540000000) assert(output.status==cruise::Status::VisionGrace &&
+            output.vision_loss_deadline_ns==1540000000);
+        else assert(output.status==cruise::Status::BadVision && !output.left_pwm && !output.right_pwm);
+    }
+    cruise::Controller unprimed(cc);
+    assert(unprimed.step(control_input(shortened.path.result,1080000000),1080000000).status==cruise::Status::BadVision);
+    std::cout<<"PASS: spatial center extension, black/identity gates, non-refreshing 500ms control deadline\n";
 }

@@ -21,16 +21,14 @@ struct GuidancePath
     const char* reason = "NO_PATH";
 };
 
-// 只保存最近两次可靠偏差，不缓存旧中线；原生160最多续20行，预测不刷新历史。
+// 本帧中线末段拟合方向并续到前瞻，不依赖历史偏差或20行上限；控制仍按预测处理。
 class GuidancePredictor
 {
 public:
     void update(const cv::Mat& binary, const StartLine& start, const CrossStraightPath& cross,
         const DebugConfig& config, GuidancePath& path, int top_y);
 private:
-    VisionResult previous_, latest_;
     std::uint64_t frame_ = 0, timestamp_ = 0;
-    int width_ = 0, start_y_ = -1;
 };
 
 // 仅显示本帧已有拐点：L/R为左右，D/U为下/上，?为分类未定；无效点不画。
