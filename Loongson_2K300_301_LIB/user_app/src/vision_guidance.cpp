@@ -463,6 +463,30 @@ GuidancePath select_guidance_path(
         }
         return bridge;
     }
+    if (std::strcmp(output.reason, "CROSS_WAIT") == 0 && cross.reason == CrossReason::NoUpper)
+    {
+        // Unknown不升级为十字下角，只作近端截止点；两侧首拐点前的实测双边仍可用。
+        int entry_y = top_y;
+        for (const auto* border : {&left, &right})
+        {
+            if (border->corners.empty() || border->corners.size() != border->types.size() ||
+                (border->types.front() != CornerType::Lower && border->types.front() != CornerType::Unknown) ||
+                border->corners.front().point_index >= border->path.size()) return output;
+            const auto p = border->path[border->corners.front().point_index];
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) || p.x <= 0 || p.x >= binary.cols - 1 ||
+                p.y < top_y || p.y > start.y) return output;
+            entry_y = std::max(entry_y, static_cast<int>(std::ceil(p.y)));
+        }
+        auto approach = paired_path(binary, start, observed, config, frame, timestamp);
+        while (!approach.center.empty() && approach.center.back().y <= entry_y) approach.center.pop_back();
+        if (!approach.result.valid || approach.center.empty() || approach.center.back().y > approach.result.target_y)
+        {
+            approach.result = output.result;
+            approach.reason = "CROSS_WAIT"; // 可画近端前缀，但预测不能借此前缀越过未知出口。
+        }
+        approach.result.valid_rows = static_cast<int>(approach.center.size());
+        return approach;
+    }
     if (output.result.source == PathSource::CrossStraight ||
         std::strcmp(output.reason, "CROSS_WAIT") == 0 ||
         (std::strcmp(output.reason, "CENTER_BLOCKED") == 0 && cross.candidate)) return output;

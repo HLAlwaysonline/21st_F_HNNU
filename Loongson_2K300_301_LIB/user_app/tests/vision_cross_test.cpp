@@ -324,6 +324,54 @@ int main()
     Pipeline confirmed(binary, 0, RingPhase::Normal, &tracker, 1);
     assert(confirmed.guidance.result.valid);
     assert(confirmed.cross.phase == CrossPhase::FourCorners);
+    // 已确认四角、随后漏上角：前瞻仍在本帧下角之前，不能整段近端一并拦截。
+    {
+        CrossTracker approach_tracker;
+        Pipeline primed(binary, 0, RingPhase::Normal, &approach_tracker, 1);
+        auto near_config = primed.config; near_config.lookahead = 10; // y=179，入口约140。
+        const auto waiting = approach_tracker.update(tee, no_upper.start, no_upper.left,
+            no_upper.right, no_upper.observed, no_upper.lower_left, no_upper.lower_right,
+            near_config, RingPhase::Normal, 2, 1060);
+        const auto selected = select_guidance_path(tee, no_upper.start, no_upper.observed,
+            waiting, near_config, 2, 1060);
+        assert(waiting.phase == CrossPhase::FourCorners && waiting.reason == CrossReason::NoUpper);
+        assert(selected.result.valid && selected.result.source == PathSource::ObservedPair);
+        assert(waiting.entry_y < selected.result.target_y);
+        // 同一帧把目标放到入口远端仍须等待，不能用近端结果穿越缺失出口。
+        assert(!select_guidance_path(tee, no_upper.start, no_upper.observed,
+            waiting, no_upper.config, 2, 1060).result.valid);
+        // 一侧下角被分类为Unknown：只使用首拐点以前的双边，不把Unknown升级为下角。
+        BorderTrace l, r; trace_borders(tee, no_upper.start, l, r, 60);
+        const auto lp = process_border(l), rp = process_border(r);
+        const auto lc = find_corner_candidates(calculate_border_turns(lp), true);
+        const auto rc = find_corner_candidates(calculate_border_turns(rp), false);
+        auto lt = classify_corners(lp, lc); const auto rt = classify_corners(rp, rc);
+        assert(!lt.empty()); lt.front() = CornerType::Unknown;
+        auto uncertain = waiting;
+        uncertain.phase = CrossPhase::UpperContinuation; uncertain.entry_y = no_upper.start.y;
+        near_config.lookahead = 29; // y=160，仍在首拐点之前。
+        const auto choose = [&](const cv::Mat& image, const CrossStraightPath& cross,
+                                const DebugConfig& cfg) {
+            return select_guidance_path(image, no_upper.start, no_upper.observed, cross,
+                {l,lp,lc,lt}, {r,rp,rc,rt}, {}, {}, cfg, 2, 1060, 60);
+        };
+        const auto approach = choose(tee, uncertain, near_config);
+        assert(approach.result.valid && !approach.center.empty() &&
+               approach.result.source == PathSource::ObservedPair);
+        const auto far = choose(tee, uncertain, no_upper.config);
+        assert(!far.result.valid && !far.center.empty());
+        GuidancePredictor predictor;
+        auto predicted = far;
+        predictor.update(tee, no_upper.start, uncertain, no_upper.config, predicted, 60);
+        assert(!predicted.result.valid && predicted.center == far.center);
+        auto black = tee.clone(); black.row(170).setTo(0);
+        assert(!choose(black, uncertain, near_config).result.valid);
+        for (auto reason : {CrossReason::Blocked, CrossReason::Ambiguous, CrossReason::BadGeometry})
+        {
+            auto rejected = uncertain; rejected.reason = reason;
+            assert(!choose(tee, rejected, near_config).result.valid);
+        }
+    }
     auto entered = binary.clone(); entered.rowRange(141, 240).setTo(255);
     Pipeline continuation(entered, 0, RingPhase::Normal, &tracker, 2);
     assert(continuation.guidance.result.valid &&

@@ -360,7 +360,9 @@ CrossStraightPath CrossTracker::update(const cv::Mat& binary, const StartLine& s
     const bool recovering = phase_ == CrossPhase::ExitRecovery;
     if (recovering || !inside(lc, binary) || !inside(rc, binary)) phase_ = CrossPhase::UpperContinuation;
     result.phase = phase_;
-    result.candidate = true; result.entry_y = start.y;
+    result.candidate = true;
+    // 双下角仍在本帧中时沿用实测入口，缺上角不等于近端道路也进入了十字。
+    if (result.reason != CrossReason::NoUpper) result.entry_y = start.y;
     if (result.reason != CrossReason::NoCorners)
     { exit_frames_ = 0; return result; }
     result.reason = CrossReason::NoUpper;
