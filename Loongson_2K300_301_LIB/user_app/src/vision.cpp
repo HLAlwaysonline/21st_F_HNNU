@@ -2,6 +2,7 @@
 #include "vision_cross.hpp"
 #include "vision_guidance.hpp"
 #include "vision_debug_server.hpp"
+#include "vision_binary_capture.hpp"
 #include "lq_camera_ex.hpp"
 #include "lq_net_image_trans.hpp"
 #include "lq_signal_handle.hpp"
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
+#include <fcntl.h>
 
 namespace vision
 {
@@ -177,9 +179,7 @@ bool stream_gray_http(void (*on_frame)(),
                 previous_config = config;
 
                 cv::Mat binary;
-                const double threshold = cv::threshold(
-                    upright, binary, config.auto_threshold ? 0.0 : config.threshold,
-                    255, cv::THRESH_BINARY | (config.auto_threshold ? cv::THRESH_OTSU : 0));
+                const double threshold = threshold_frame(upright, config, binary);
                 const auto start = find_start_line(binary, config.bottom_skip, config.min_width);
                 const int border_top_y = image_y(kScanTopY,binary.rows);
                 BorderTrace left_border, right_border;
@@ -273,4 +273,91 @@ bool stream_gray_http(void (*on_frame)(),
             return false;
         }
     }
+
+bool export_binary(unsigned frame_count)
+{
+    if (!frame_count || isatty(STDOUT_FILENO))
+    {
+        std::cerr << "[binary] 请从电脑capture_binary.py运行，不向终端输出二值字节。\n";
+        return false;
+    }
+    // SDK和信号日志也写stdout；先隔离日志，数据只写保留的FD。
+    const int data_fd = dup(STDOUT_FILENO);
+    if (data_fd < 0) return false;
+    struct CloseFd { int fd; ~CloseFd() { close(fd); } } close_fd{data_fd};
+    if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0) return false;
+    const int flags = fcntl(data_fd, F_GETFL);
+    if (flags < 0 || fcntl(data_fd, F_SETFL, flags | O_NONBLOCK) < 0) return false;
+    signal(SIGPIPE, SIG_IGN); // SSH断开返回写失败，不再继续采集。
+    try
+    {
+        // 只读加载已保存参数；绝不start()，不监听8091，也不保存板端文件。
+        DebugServer settings(ls_system_running);
+        const auto config = settings.config();
+        lq_camera_ex camera(kCameraWidth, kCameraHeight, kCameraFps, LQ_CAMERA_0CPU_MJPG, "/dev/video0");
+        if (!camera.is_cam_opened())
+        {
+            std::cerr << "[binary] camera open failed\n";
+            return false;
+        }
+        const double reported_fps = camera.get_camera_fps();
+        const int actual_fps = std::isfinite(reported_fps) && reported_fps > 0 && reported_fps <= 1000 ?
+            static_cast<int>(std::lround(reported_fps * 1000)) : 0;
+        const std::string header = "BINARY_CAPTURE 1 160 120 19200 " + std::to_string(frame_count) +
+            " " + std::to_string(kCameraFps) + " " + std::to_string(actual_fps) + "\nCONFIG " +
+            std::to_string(config.threshold) + " " + std::to_string(int(config.auto_threshold)) + " " +
+            std::to_string(config.bottom_skip) + " " + std::to_string(config.min_width) + " " +
+            std::to_string(config.max_shift) + " " + std::to_string(config.lookahead) + " " +
+            std::to_string(config.cross_expand) + " " + std::to_string(config.ring_expand) + " " +
+            std::to_string(config.stable_limit) + "\n";
+        if (!write_capture_bytes(data_fd, header.data(), header.size())) return false;
+        std::cerr << "[binary] 只读采集，不启动电机/遥控/HTTP；目标帧数=" << frame_count
+                  << " 请求FPS=" << kCameraFps << " 驱动回读FPS=" << actual_fps / 1000.0
+                  << "；请手动推车记录十字多角度。\n"
+                  << "[binary] 阈值=" << config.threshold << " 自动=" << config.auto_threshold
+                  << "；仅加载已保存参数，不沿用其他进程未保存的表单。\n";
+        unsigned frames = 0;
+        auto last_frame = std::chrono::steady_clock::now();
+        while (ls_system_running.load() && frames < frame_count)
+        {
+            const auto gray = camera.get_frame_gray();
+            const auto now = std::chrono::steady_clock::now();
+            if (gray.empty())
+            {
+                if (now - last_frame < std::chrono::seconds(5))
+                {
+                    usleep(10000); // 设备异常立即返回时也不忙等占满CPU。
+                    continue;
+                }
+                std::cerr << "[binary] 5秒未取得图像，采集失败\n";
+                return false;
+            }
+            if (gray.size() != cv::Size(kCameraWidth, kCameraHeight) || gray.type() != CV_8UC1)
+            {
+                std::cerr << "[binary] unexpected frame format\n";
+                return false;
+            }
+            last_frame = now;
+            const auto timestamp_ns = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());
+            cv::Mat upright, binary;
+            cv::rotate(gray, upright, cv::ROTATE_180);
+            const int used = static_cast<int>(std::lround(threshold_frame(upright, config, binary)));
+            // 不调用扫线或绘图：这里正是正式视觉的输入二值，不经过JPEG重编码。
+            if (!write_capture_frame(data_fd, binary, frames + 1, timestamp_ns, used))
+            {
+                std::cerr << "[binary] 发送失败或超过2秒，已停止采集\n";
+                return false;
+            }
+            ++frames;
+        }
+        const std::string end = "END " + std::to_string(frames) + "\n";
+        return write_capture_bytes(data_fd, end.data(), end.size()) && frames == frame_count;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << "[binary] " << error.what() << '\n';
+        return false;
+    }
+}
 }

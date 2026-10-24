@@ -2,14 +2,30 @@
 #include "vision.hpp"
 #include "teleop.hpp"
 #include "cruise.hpp"
+#include "vision_binary_capture.hpp"
 #include <cstring>
+#include <cerrno>
+#include <climits>
+#include <cstdlib>
 
 
 
 int main(int argc, char* argv[])
 {
     bool ok = false;
-    if (argc == 1)
+    if (argc == 3 && std::strcmp(argv[1], "--binary-export") == 0)
+        {
+            char* end = nullptr;
+            errno = 0;
+            const auto count = std::strtoul(argv[2], &end, 10);
+            if (errno || argv[2][0] < '0' || argv[2][0] > '9' || *end || !count || count > UINT_MAX)
+            {
+                std::fprintf(stderr, "--binary-export需要正整数帧数。\n");
+                return 2;
+            }
+            ok = vision::export_binary(static_cast<unsigned>(count));
+        }
+    else if (argc == 1)
             ok = vision::stream_gray_http();
         else if (argc == 2 && std::strcmp(argv[1], "--teleop") == 0)
             ok = teleop::run_with_vision();
@@ -23,7 +39,7 @@ int main(int argc, char* argv[])
         else
             {
                 std::fprintf(stderr,
-                    "用法：%s [--teleop | --cruise-check [1|-1] | --cruise 1|-1]\n"
+                    "用法：%s [--teleop | --cruise-check [1|-1] | --cruise 1|-1 | --binary-export 帧数]\n"
                     "无参数只运行视觉；--cruise-check实际PWM为0；--cruise允许上位机启动动力。\n"
                     "方向系数：Z乘系数后右转为正，未实测前不能启用动力。\n", argv[0]);
                 return 2;
