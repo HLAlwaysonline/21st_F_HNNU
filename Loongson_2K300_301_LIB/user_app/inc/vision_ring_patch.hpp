@@ -48,5 +48,20 @@ struct RingPatch
 // Ready只表示线段几何成立，不表示中线可用，更不授权动力输出。
 RingPatch make_ring_patch(const RingPatchStatus& status, const RingPatchFeatures& features,
     const StartLine& start, cv::Size image_size, int top_y);
+
+enum class RingAPReason : std::uint8_t
+{
+    BadInput, NoA, NoP, OuterMissing, OuterCurved, PatchBlocked, Ready
+};
+struct RingAPResult
+{
+    RingAPReason reason = RingAPReason::BadInput;
+    RingPatchFeatures features;
+    RingPatch patch; // 仅Ready时提供点列；拒绝时仍可显示已找到的A/P诊断点。
+};
+// 状态1的单帧定位；复用本帧八邻域轮廓，不改变状态机、不缓存旧特征、不输出控制valid。
+RingAPResult locate_ring_ap(const cv::Mat& binary, const StartLine& start,
+    const BorderTrace& left, const BorderTrace& right, RingSide side, int top_y);
+const char* ring_ap_reason_name(RingAPReason reason);
 }
 #endif
