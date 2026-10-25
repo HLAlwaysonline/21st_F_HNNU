@@ -555,7 +555,7 @@ class BoardVisionDialog(QDialog):
             except ValueError:
                 return
             if (version != 1 or not 0 <= age <= 999999999 or powered not in (0, 1) or
-                    mode not in (0, 1, 2) or max(abs(lt), abs(rt), abs(lm), abs(rm)) > 7000 or
+                    mode not in (0, 1, 2, 3) or max(abs(lt), abs(rt), abs(lm), abs(rm)) > 7000 or
                     max(abs(left), abs(right)) > 10000 or (not powered and (left or right))):
                 return
             self.motion_data = powered, mode, lt, rt, lm, rm, left, right

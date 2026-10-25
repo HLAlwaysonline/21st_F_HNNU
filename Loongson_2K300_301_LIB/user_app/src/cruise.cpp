@@ -121,7 +121,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
         const auto& out = snapshot.output;
         const auto applied = session.motor_state(now);
         std::cout << "[巡航] " << status_name(out.status) << " 模式=" << (drive ? "动力" : "只联调")
-                  << '/' << (applied.mode == MotorMode::Manual ? "手动" : applied.mode == MotorMode::Cruise ? "巡航" : "停车")
+                  << '/' << (applied.mode == MotorMode::Manual ? "手动" : applied.mode == MotorMode::Cruise ? "巡航" :
+                              applied.mode == MotorMode::SpeedTest ? "独立速度环" : "停车")
                   << " 画面DEV(px)=" << path.deviation_x2 / 2.0 << " valid=" << path.valid
                   << " 控制DEV(px)=" << out.deviation_px
                   << " Z原轴(dps)=" << snapshot.z_dps
@@ -251,6 +252,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                             request.kp100 / 100.0, request.left_limit, request.right_limit, request.kd1000 / 1000.0, request.speed_gains);
                     case teleop::CruiseAction::ArmManual: return session.arm_manual(request.left_limit, request.right_limit);
                     case teleop::CruiseAction::ManualDrive: return session.manual_drive(request.left, request.right, now_ns());
+                    case teleop::CruiseAction::SpeedTest:
+                        return session.speed_test(now_ns(), request.speed_mmps / 1000.0, request.speed_gains);
                     case teleop::CruiseAction::Heartbeat: return session.heartbeat();
                     case teleop::CruiseAction::Check: return session.fault(now_ns());
                     case teleop::CruiseAction::Stop: session.stop(); return nullptr;

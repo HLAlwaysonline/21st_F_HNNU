@@ -73,7 +73,7 @@ struct Output
     int right_pwm = 0;
 };
 
-enum class MotorMode { Stopped, Manual, Cruise };
+enum class MotorMode { Stopped, Manual, Cruise, SpeedTest };
 struct MotorState
 {
     int left_pwm = 0, right_pwm = 0; // 最后实际提交驱动的门控后指令，不是波形测量。
@@ -94,6 +94,8 @@ class Controller
 public:
     explicit Controller(const Config& config) : config_(config) {}
     Output step(const Input& input, std::uint64_t now_ns);
+    Output speed_test_step(const Input& input, std::uint64_t now_ns);
+    bool configure_speed_test(double target_mps, PidGains speed, int left_limit, int right_limit);
     void reset();
     bool configure_speed(double target_mps, double max_turn_mps, double turn_kp = 3.0,
                          int left_limit = 5000, int right_limit = 5000, double turn_kd = 0.0,
@@ -112,6 +114,7 @@ private:
     std::uint64_t previous_ns_ = 0;
     double turn_error_ = 0.0;
     bool turn_initialized_ = false;
+    double test_target_mps_ = 0.0;
     double last_deviation_px_ = 0.0;
     std::uint64_t vision_loss_ns_ = 0, last_vision_ns_ = 0;
     std::uint64_t prediction_ns_ = 0;
@@ -130,6 +133,7 @@ public:
                     PidGains speed = {2000.0, 4000.0, 0.0}, TurnSchedule schedule = {});
     bool configure(const Config& config); // 仅停车时更新；不启用输出。
     const char* arm_manual(int left_limit, int right_limit);
+    const char* speed_test(std::uint64_t now, double target_mps, PidGains speed);
     const char* manual_drive(int left, int right, std::uint64_t now);
     MotorState motor_state(std::uint64_t now);
     const char* heartbeat();
@@ -142,6 +146,7 @@ private:
     Controller controller_;
     bool drive_, armed_ = false, permitted_ = false;
     bool manual_ = false;
+    bool speed_test_ = false;
     std::function<void(int, int)> write_;
     void write_pwm(int left, int right); // 调用者持锁；同时更新回传值和实际写入。
     int max_pwm_, left_limit_, right_limit_;

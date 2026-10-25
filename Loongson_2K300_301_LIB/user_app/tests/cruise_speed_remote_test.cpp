@@ -72,6 +72,7 @@ int main(int argc, char** argv)
         case teleop::CruiseAction::Check: return session.fault(ns());
         case teleop::CruiseAction::ArmManual: return session.arm_manual(request.left_limit, request.right_limit);
         case teleop::CruiseAction::ManualDrive: return session.manual_drive(request.left, request.right, ns());
+        case teleop::CruiseAction::SpeedTest: return session.speed_test(ns(), request.speed_mmps / 1000.0, request.speed_gains);
         }
         return "command";
     };

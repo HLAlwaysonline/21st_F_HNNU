@@ -103,6 +103,18 @@ bool Controller::configure(const Config& config)
     reset();
     return true;
 }
+bool Controller::configure_speed_test(double target, PidGains gains, int left_limit, int right_limit)
+{
+    Config candidate = config_;
+    // 零速仅由调试入口接受，不能覆盖原有巡航目标。
+    if (!std::isfinite(target) || target < 0 || target > 7) return false;
+    candidate.speed = gains;
+    candidate.left_limit = left_limit; candidate.right_limit = right_limit;
+    if (!valid_config(candidate)) return false;
+    config_ = candidate;
+    test_target_mps_ = target;
+    return true; // 调试中改目标/增益不清空历史，零速继续计算制动输出。
+}
 // 两轮独立增量式PID，增益共用，误差/PWM历史互不影响。
 double Controller::speed_step(SpeedState& state, double target, double measured, double dt, int pwm_limit)
 {
@@ -118,6 +130,27 @@ double Controller::speed_step(SpeedState& state, double target, double measured,
     state.error = error; state.derivative = derivative;
     state.initialized = true;
     return state.pwm;
+}
+Output Controller::speed_test_step(const Input& in, std::uint64_t now)
+{
+    Output out;
+    out.status = Status::Ready;
+    if (!valid_config(config_)) out.status = Status::BadConfig;
+    else if (!std::isfinite(in.left_mps) || !std::isfinite(in.right_mps) ||
+        std::abs(in.left_mps) > 7 || std::abs(in.right_mps) > 7)
+        out.status = Status::BadEncoder;
+    else if (previous_ns_ && (now <= previous_ns_ || now - previous_ns_ > 20000000))
+        out.status = Status::BadPeriod;
+    if (out.status != Status::Ready) { reset(); return out; }
+    const double dt = previous_ns_ ? (now - previous_ns_) * 1e-9 : 0.005;
+    previous_ns_ = now;
+    out.control_dt_s = dt;
+    out.target_mps = out.left_target_mps = out.right_target_mps = test_target_mps_;
+    out.left_pwm = static_cast<int>(std::lround(speed_step(left_speed_, test_target_mps_, in.left_mps, dt, config_.left_limit)));
+    out.right_pwm = static_cast<int>(std::lround(speed_step(right_speed_, test_target_mps_, in.right_mps, dt, config_.right_limit)));
+    out.left_at_limit = std::abs(left_speed_.pwm) >= config_.left_limit;
+    out.right_at_limit = std::abs(right_speed_.pwm) >= config_.right_limit;
+    return out;
 }
 // 控制器步进函数，根据输入计算输出。
 Output Controller::step(const Input& in, std::uint64_t now)
@@ -262,7 +295,7 @@ const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_
 {
     std::lock_guard<std::mutex> lock(mutex_);
     // 包括非法参数/重复启动在内的所有启用请求，都先保证旧输出已停止。
-    armed_ = permitted_ = manual_ = false;
+    armed_ = permitted_ = manual_ = speed_test_ = false;
     controller_.reset();
     write_pwm(0, 0);
     if (fatal_) return fault_;
@@ -288,13 +321,26 @@ bool RemoteSession::configure(const Config& config)
 const char* RemoteSession::arm_manual(int left_limit, int right_limit)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    armed_ = permitted_ = manual_ = false;
+    armed_ = permitted_ = manual_ = speed_test_ = false;
     controller_.reset(); write_pwm(0, 0);
     if (fatal_) return fault_;
     if (left_limit <= 0 || left_limit > max_pwm_ || right_limit <= 0 || right_limit > max_pwm_)
         return "config";
     left_limit_ = left_limit; right_limit_ = right_limit;
     manual_ = true; manual_ns_ = 0; fault_ = nullptr;
+    return nullptr;
+}
+const char* RemoteSession::speed_test(std::uint64_t now, double target, PidGains gains)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if ((armed_ && !speed_test_) || manual_) return "busy";
+    if (fatal_) return fault_;
+    if (!fresh(updated_ns_, now, 20000000)) return "control_not_ready";
+    if (!std::isfinite(input_.left_mps) || !std::isfinite(input_.right_mps) ||
+        std::abs(input_.left_mps) > 7 || std::abs(input_.right_mps) > 7) return "encoder";
+    if (!controller_.configure_speed_test(target, gains, left_limit_, right_limit_)) return "config";
+    if (!speed_test_) { controller_.reset(); write_pwm(0, 0); }
+    armed_ = permitted_ = speed_test_ = true; fault_ = nullptr;
     return nullptr;
 }
 const char* RemoteSession::manual_drive(int left, int right, std::uint64_t now)
@@ -312,7 +358,7 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
     MotorState state;
     state.left_pwm = actual_left_; state.right_pwm = actual_right_;
     state.left_limit = left_limit_; state.right_limit = right_limit_;
-    state.mode = manual_ ? MotorMode::Manual : armed_ ? MotorMode::Cruise : MotorMode::Stopped;
+    state.mode = manual_ ? MotorMode::Manual : speed_test_ ? MotorMode::SpeedTest : armed_ ? MotorMode::Cruise : MotorMode::Stopped;
     state.powered = drive_;
     state.left_mps = input_.left_mps; state.right_mps = input_.right_mps;
     if (armed_ && permitted_)
@@ -339,12 +385,12 @@ const char* RemoteSession::fault(std::uint64_t now)
     if (armed_ && !fault_)
     {
         if (!fresh(updated_ns_, now, 20000000)) fault_ = "period";
-        else if (latest_.vision_loss_deadline_ns && now >= latest_.vision_loss_deadline_ns) fault_ = "vision";
-        else if (!latest_.vision_loss_deadline_ns && !fresh(input_.vision_ns, now, kVisionLossGraceNs)) fault_ = "vision";
-        else if (!fresh(input_.imu_ns, now, 20000000)) fault_ = "imu";
+        else if (!speed_test_ && latest_.vision_loss_deadline_ns && now >= latest_.vision_loss_deadline_ns) fault_ = "vision";
+        else if (!speed_test_ && !latest_.vision_loss_deadline_ns && !fresh(input_.vision_ns, now, kVisionLossGraceNs)) fault_ = "vision";
+        else if (!speed_test_ && !fresh(input_.imu_ns, now, 20000000)) fault_ = "imu";
         if (fault_)
         {
-            armed_ = permitted_ = manual_ = false;
+            armed_ = permitted_ = manual_ = speed_test_ = false;
             controller_.reset();
             write_pwm(0, 0);
         }
@@ -354,7 +400,7 @@ const char* RemoteSession::fault(std::uint64_t now)
 void RemoteSession::stop()
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    armed_ = permitted_ = manual_ = false;
+    armed_ = permitted_ = manual_ = speed_test_ = false;
     controller_.reset();
     write_pwm(0, 0);
 }
@@ -362,7 +408,7 @@ void RemoteSession::fail(const char* reason)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     fault_ = reason; fatal_ = true;
-    armed_ = permitted_ = manual_ = false;
+    armed_ = permitted_ = manual_ = speed_test_ = false;
     controller_.reset();
     write_pwm(0, 0);
 }
@@ -370,12 +416,12 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!permitted_) controller_.reset();
-    auto output = controller_.step(input, now);
+    auto output = speed_test_ ? controller_.speed_test_step(input, now) : controller_.step(input, now);
     if (!period_ok) output.status = Status::BadPeriod;
     if (output.status != Status::Ready && output.status != Status::VisionGrace && !manual_)
     {
         if (armed_) fault_ = fault_code(output.status);
-        armed_ = permitted_ = false;
+        armed_ = permitted_ = speed_test_ = false;
         controller_.reset();
     }
     if (!permitted_)

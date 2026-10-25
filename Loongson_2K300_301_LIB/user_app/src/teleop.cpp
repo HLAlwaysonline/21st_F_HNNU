@@ -169,6 +169,7 @@ class ControlServer
             output_(0, 0);
             armed_ = false;
             cruise_active_ = false;
+            test_active_ = false;
         }
 
         void disconnect()
@@ -195,7 +196,7 @@ class ControlServer
         {
             if (!armed_) return;
             const char* reason = nullptr;
-            if (!cruise_active_ && !camera_ready()) reason = "camera";
+            if (!cruise_active_ && !test_active_ && !camera_ready()) reason = "camera";
             else if (!cruise_active_ && now_ms() - last_command_ms_ >= kCommandTimeoutMs) reason = "timeout";
             else if (cruise_) reason = cruise_(ControlRequest(CruiseAction::Check));
             if (reason)
@@ -227,7 +228,7 @@ class ControlServer
             incoming_.clear();
             outgoing_ = "VH2 READY " + std::to_string(kMaxPwm) + " 300" +
                 (cruise_ ? (read_settings_ && write_settings_ ?
-                    (drive_ ? " CONTROL_AUTO_SPEED_GS\n" : " CONTROL_AUTO_SPEED_GS_CHECK\n") :
+                    (drive_ ? " CONTROL_AUTO_SPEED_GS_TEST\n" : " CONTROL_AUTO_SPEED_GS_TEST_CHECK\n") :
                     (drive_ ? " CONTROL_AUTO_SPEED\n" : " CONTROL_AUTO_SPEED_CHECK\n")) : "\n");
             last_sequence_ = 0;
             if (!cruise_active_) neutral();
@@ -261,6 +262,29 @@ class ControlServer
 
         void command(const std::string& line)
         {
+            if (cruise_ && line.compare(0, 10, "SPEED_TEST") == 0)
+            {
+                if (cruise_active_ || (armed_ && !test_active_)) { fail("must_disarm"); return; }
+                std::istringstream input(line);
+                std::string verb, tokens[4], extra;
+                std::uint64_t values[4]{};
+                bool valid = bool(input >> verb >> tokens[0] >> tokens[1] >> tokens[2] >> tokens[3]);
+                for (int i = 0; i < 4; ++i)
+                    if ((tokens[i] != "0" && !parse_sequence(tokens[i], values[i])) ||
+                        values[i] > (i == 0 ? 7000U : i == 3 ? 10000U : 100000U)) valid = false;
+                if (!valid || verb != "SPEED_TEST" || (input >> extra) || (!values[1] && !values[2]))
+                { fail("test_parameters"); return; }
+                ControlRequest request(CruiseAction::SpeedTest);
+                request.speed_mmps = static_cast<int>(values[0]);
+                request.speed_gains = {double(values[1]), double(values[2]), double(values[3])};
+                if (const char* reason = cruise_(request))
+                { neutral(); stopped_reason_ = reason; outgoing_ += std::string("STOPPED ") + reason + "\n"; return; }
+                armed_ = test_active_ = true; stopped_reason_ = nullptr;
+                last_command_ms_ = now_ms();
+                outgoing_ += "SPEED_TEST_ARMED " + std::to_string(values[0]) + " " + std::to_string(values[1]) +
+                    " " + std::to_string(values[2]) + " " + std::to_string(values[3]) + "\n";
+                return;
+            }
             if (read_settings_ && write_settings_ && line == "GET_TUNING")
             {
                 outgoing_ += "TUNING 1 " + cruise::settings_values(read_settings_()) + "\n";
@@ -395,7 +419,7 @@ class ControlServer
             int left = 0, right = 0;
             std::uint64_t seq = 0;
             const bool parsed = bool(stream >> verb >> sequence) &&
-                ((verb == "DRIVE" && bool(stream >> left >> right)) || (cruise_ && verb == "CRUISE"));
+                ((verb == "DRIVE" && bool(stream >> left >> right)) || (cruise_ && (verb == "CRUISE" || verb == "TEST_KEEP")));
             if (!parsed || (stream >> extra) || !parse_sequence(sequence, seq) ||
                 left < -kMaxPwm || left > kMaxPwm || right < -kMaxPwm || right > kMaxPwm)
             {
@@ -411,9 +435,9 @@ class ControlServer
                     fail("disarmed");
                 return;
             }
-            if (cruise_ && (verb == "CRUISE") != cruise_active_) { fail("mode"); return; }
+            if (cruise_ && ((verb == "CRUISE") != cruise_active_ || (verb == "TEST_KEEP") != test_active_)) { fail("mode"); return; }
             if (seq <= last_sequence_) { fail("sequence"); return; }
-            if (!cruise_active_ && !camera_ready())
+            if (!cruise_active_ && !test_active_ && !camera_ready())
             {
                 neutral();
                 stopped_reason_ = "camera";
@@ -424,7 +448,7 @@ class ControlServer
             last_command_ms_ = now_ms();
             if (cruise_)
             {
-                ControlRequest motion(cruise_active_ ? CruiseAction::Heartbeat : CruiseAction::ManualDrive);
+                ControlRequest motion(cruise_active_ || test_active_ ? CruiseAction::Heartbeat : CruiseAction::ManualDrive);
                 motion.left = left; motion.right = right;
                 if (const char* reason = cruise_(motion))
                 {
@@ -459,6 +483,7 @@ class ControlServer
         SettingsWrite write_settings_;
         bool armed_ = false;
         bool cruise_active_ = false;
+        bool test_active_ = false; // 独立轮速调试需要心跳，断连即停车，不依赖摄像头。
         const char* stopped_reason_ = nullptr;
         std::uint64_t last_sequence_ = 0;
         std::int64_t last_command_ms_ = 0;

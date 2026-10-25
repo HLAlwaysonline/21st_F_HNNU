@@ -31,7 +31,7 @@ public:
         sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         assert(connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0);
         timeval timeout{2, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS");
+        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST");
     }
     ~Client() { close(fd); }
     void send_text(const std::string& s) { assert(send(fd, s.data(), s.size(), MSG_NOSIGNAL) == ssize_t(s.size())); }
@@ -104,6 +104,7 @@ int main(int argc, char** argv)
         case teleop::CruiseAction::Heartbeat:return session.heartbeat();
         case teleop::CruiseAction::ArmManual:return session.arm_manual(request.left_limit,request.right_limit);
         case teleop::CruiseAction::ManualDrive:return session.manual_drive(request.left,request.right,ns());
+        case teleop::CruiseAction::SpeedTest:return session.speed_test(ns(),request.speed_mmps/1000.0,request.speed_gains);
         }
         return "command";
     };

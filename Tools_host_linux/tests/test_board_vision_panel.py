@@ -124,6 +124,9 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.dialog._motion_at -= 0.6
         self.assertIn("数据过期", "\n".join(self.dialog.motion_lines()))
         self.assertNotIn("+0.300", "\n".join(self.dialog.motion_lines()))
+        self.dialog._handle_line("MOTION 1 5 1 3 0 0 10 -10 -200 200")
+        self.assertEqual(self.dialog.motion_data[1], 3)
+        self.assertIn("-200", "\n".join(self.dialog.motion_lines()))
         self.dialog.disconnect_board()
         self.assertIsNone(self.dialog.motion_data)
 
