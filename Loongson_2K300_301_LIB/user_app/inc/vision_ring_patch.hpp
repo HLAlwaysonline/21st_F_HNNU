@@ -1,0 +1,52 @@
+#ifndef USER_APP_VISION_RING_PATCH_HPP
+#define USER_APP_VISION_RING_PATCH_HPP
+
+#include "vision_ring.hpp"
+
+namespace vision
+{
+// 《圆环.pdf》第一节的0～7，与旧RingPhase的理工诊断编号不是同一套状态。
+enum class RingPatchStage : std::uint8_t
+{
+    Normal = 0, FirstSeen = 1, InitialEntry = 2, FirstExit = 3,
+    EntryTurn = 4, Inside = 5, ExitApproach = 6, Leaving = 7
+};
+struct RingPatchStatus
+{
+    RingPatchStage stage = RingPatchStage::Normal;
+    RingSide side = RingSide::None;
+};
+
+// 只接受外部已经确认的事件，不检测图像、不设置阈值、不自动推进。
+class RingPatchMachine
+{
+public:
+    bool start(RingSide side);
+    bool advance(RingPatchStage next); // 只允许1→2→…→7→0；活动期间不能换侧。
+    RingPatchStatus status() const { return status_; }
+private:
+    RingPatchStatus status_;
+};
+
+struct RingPatchFeatures
+{
+    // 均为本帧原图像素坐标；inner/outer按已锁定环岛侧解释，右环无需旋转图像。
+    cv::Point a{-1, -1}, p{-1, -1};
+    cv::Point inner_v{-1, -1}, outer_v{-1, -1};
+    cv::Point inner_break{-1, -1}, outer_break{-1, -1};
+};
+enum class RingPatchReason : std::uint8_t { NoPatch, Ready, MissingFeature, BadInput };
+struct RingPatch
+{
+    RingPatchReason reason = RingPatchReason::BadInput;
+    RingSide boundary = RingSide::None; // 被替换的边界侧，不是中线侧。
+    std::vector<cv::Point2f> points; // 近→远、每行一点；仅推断补线段，不是实测边界。
+};
+
+// 给定状态和特征点，生成补线候选；缺点即拒绝，不缓存旧点、不修改二值图或实测轮廓。
+// 当前ROI：start.y=92、top_y=25；角点取ROI角点，不使用跳过区域。
+// Ready只表示线段几何成立，不表示中线可用，更不授权动力输出。
+RingPatch make_ring_patch(const RingPatchStatus& status, const RingPatchFeatures& features,
+    const StartLine& start, cv::Size image_size, int top_y);
+}
+#endif
