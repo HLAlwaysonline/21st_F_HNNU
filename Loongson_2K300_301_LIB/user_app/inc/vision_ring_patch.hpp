@@ -35,6 +35,11 @@ struct RingPatchFeatures
     cv::Point inner_v{-1, -1}, outer_v{-1, -1};
     cv::Point inner_break{-1, -1}, outer_break{-1, -1};
 };
+// 仅核对本帧点位：P必须来自ROI内封闭黑岛；内侧V为与内侧画框相连黑支路的下尖端，
+// 外侧V为实测外边界向赛道内折返的凹点。未确认的断裂点保持(-1,-1)。
+// 不生成补线、不推进状态、不提供控制有效性；右环按锁定侧镜像解释。
+RingPatchFeatures locate_ring_landmarks(const cv::Mat& binary, const StartLine& start,
+    const BorderTrace& left, const BorderTrace& right, RingSide side, int top_y);
 enum class RingPatchReason : std::uint8_t { NoPatch, Ready, MissingFeature, BadInput };
 struct RingPatch
 {
