@@ -23,7 +23,7 @@ int main()
     assert(!l.start(RingSide::Right));
     assert(!l.advance(RingPatchStage::FirstExit)); // 不准1→3跳步。
     assert(!l.advance(RingPatchStage::Normal)); // 不准活动中直接当作绕环完成。
-    const cv::Point near[]={{35,80},{0,92},{130,92},{159,92},{115,60},{-1,-1},{0,92}};
+    const cv::Point near[]={{35,80},{130,92},{130,92},{159,92},{115,60},{-1,-1},{0,92}};
     const cv::Point far[]={{60,40},{60,40},{70,45},{110,55},{0,25},{-1,-1},{45,50}};
     for (unsigned step=1; step<=7; ++step)
     {
@@ -37,7 +37,7 @@ int main()
             assert(lp.points.front()==cv::Point2f(near[step-1]));
             assert(lp.points.back()==cv::Point2f(far[step-1]));
             assert(lp.points.size()<=68 && lp.points.size()==rp.points.size());
-            assert(lp.boundary==((step==1 || step==2 || step==7)?RingSide::Left:RingSide::Right));
+            assert(lp.boundary==((step==1 || step==7)?RingSide::Left:RingSide::Right));
             assert(rp.boundary!=lp.boundary && rp.boundary!=RingSide::None);
             for(std::size_t i=0;i<lp.points.size();++i)
             {
@@ -68,5 +68,5 @@ int main()
     assert(make_ring_patch(l.status(),f,{}, {160,120},25).points.empty());
     assert(make_ring_patch(l.status(),f,start,{160,120},92).points.empty());
     // 几何补线没有二值图输入，更没有控制valid字段；不能把Ready冒充可行驶中线。
-    std::cout<<"PASS: PDF stages 0..7, locked side, sequential confirmation and mirrored ROI patch segments\n";
+    std::cout<<"PASS: stages 0..7, requested outer-side entry, locked side, sequential confirmation and mirrored patches\n";
 }
