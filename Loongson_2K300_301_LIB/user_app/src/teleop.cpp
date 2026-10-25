@@ -100,13 +100,13 @@ bool parse_sequence(const std::string& token, std::uint64_t& value)
     }
 
 // 有符号百分之一整数，复用于KP与测试角速度；序号、PWM幅值和KD规则不变。
-bool parse_kp(const std::string& token, int& value)
+bool parse_kp(const std::string& token, int& value, unsigned maximum = 15000)
 {
     if (token.empty()) return false;
     const bool negative = token.front() == '-';
     const auto digits = negative ? token.substr(1) : token;
     std::uint64_t magnitude = 0;
-    if ((digits != "0" && !parse_sequence(digits, magnitude)) || magnitude > 15000) return false;
+    if ((digits != "0" && !parse_sequence(digits, magnitude)) || magnitude > maximum) return false;
     value = negative ? -static_cast<int>(magnitude) : static_cast<int>(magnitude);
     return true;
 }
@@ -270,7 +270,7 @@ class ControlServer
                 int yaw100 = 0, kp100 = 0;
                 std::uint64_t kd1000 = 0;
                 if (!(input >> verb >> target >> kp >> kd) || verb != "YAW_TEST" || (input >> extra) ||
-                    !parse_kp(target, yaw100) || std::abs(yaw100) > 12000 ||
+                    !parse_kp(target, yaw100, 36000) ||
                     !parse_kp(kp, kp100) || kp100 < 0 ||
                     (kd != "0" && !parse_sequence(kd, kd1000)) || kd1000 > 50000)
                 { fail("yaw_parameters"); return; }

@@ -69,12 +69,12 @@ int main()
     for (const int side : {-1, 1})
     {
         yaw_limit.reset();
-        in = fresh(now); in.deviation_px = side * 100;
+        in = fresh(now); in.deviation_px = side * 200;
         out = yaw_limit.step(in, now);
-        assert(out.target_yaw_dps == side * 120);
-        in = fresh(now + 5000000); in.deviation_px = side * 50;
+        assert(out.target_yaw_dps == side * 360);
+        in = fresh(now + 5000000); in.deviation_px = side * 150;
         out = yaw_limit.step(in, now + 5000000);
-        assert(out.target_yaw_dps == side * 100); // 90以上、120以内的目标不被提前截断。
+        assert(out.target_yaw_dps == side * 300); // 原120上限以上、360以内的目标完整保留。
     }
 
     Controller turning(config);
@@ -183,5 +183,5 @@ int main()
     in = fresh(now + 10000000); in.left_mps = in.right_mps = 0.6;
     check.step(in, now + 10000000);
     assert(left == 0 && right == 0); // 只联调模式也不得泄漏反向制动PWM。
-    std::cout << "PASS：双轮速度闭环、零目标/双向超速制动、120度/秒限幅、负载及失效门控。\n";
+    std::cout << "PASS：双轮速度闭环、零目标/双向超速制动、360度/秒限幅、负载及失效门控。\n";
 }

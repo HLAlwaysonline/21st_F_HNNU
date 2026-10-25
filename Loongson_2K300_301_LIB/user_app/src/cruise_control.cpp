@@ -117,7 +117,7 @@ bool Controller::configure_speed_test(double target, PidGains gains, int left_li
 }
 bool Controller::configure_yaw_test(double target, double kp, double kd)
 {
-    if (!std::isfinite(target) || std::abs(target) > std::min(120.0, config_.max_yaw_dps) ||
+    if (!std::isfinite(target) || std::abs(target) > std::min(360.0, config_.max_yaw_dps) ||
         !std::isfinite(kp) || kp < 0 || kp > 150 || !std::isfinite(kd) || kd < 0 || kd > 50)
         return false;
     test_yaw_dps_ = target; test_yaw_kp_ = kp; test_yaw_kd_ = kd;

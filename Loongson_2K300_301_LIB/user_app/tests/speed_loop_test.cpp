@@ -93,7 +93,7 @@ int main(int argc, char** argv)
         auto state = session.motor_state(now);
         assert(state.mode == cruise::MotorMode::YawTest && state.yaw_valid && state.target_yaw_dps == -20);
         assert(session.speed_test(now, 1, {1000, 0, 0})); // 不能在测试中切换控制模式。
-        assert(session.yaw_test(now, 121, 3, 0, c));
+        assert(session.yaw_test(now, 360.01, 3, 0, c));
         input.imu_valid = false; session.step(input, now += 5000000);
         assert(left == 0 && right == 0 && !session.motor_state(now).yaw_valid);
         input.imu_valid = true; input.imu_ns = now += 5000000;
@@ -182,20 +182,20 @@ int main(int argc, char** argv)
         }
         wait_output(false); // 断连不保留调速输出。
         {
-            Client client(port); client.send_text("YAW_TEST 2000 300 0\n");
-            assert(client.line() == "YAW_TEST_ARMED 2000 300 0"); wait_output(true);
+            Client client(port); client.send_text("YAW_TEST 36000 300 0\n");
+            assert(client.line() == "YAW_TEST_ARMED 36000 300 0"); wait_output(true);
             client.send_text("GET_MOTOR_YAW 1\n");
             assert(client.line().find(" 4 1 ") != std::string::npos);
-            assert(client.line() == "YAW 1 1 2000 0");
+            assert(client.line() == "YAW 1 1 36000 0");
             client.send_text("TEST_KEEP 1\n"); assert(client.line() == "ACK 1");
             std::this_thread::sleep_for(std::chrono::milliseconds(380));
             assert(client.line() == "STOPPED timeout"); wait_output(false);
             client.send_text("TEST_KEEP 2\n"); assert(client.line() == "STOPPED timeout");
-            client.send_text("YAW_TEST -2000 300 0\n");
-            assert(client.line() == "YAW_TEST_ARMED -2000 300 0"); wait_output(true);
+            client.send_text("YAW_TEST -36000 300 0\n");
+            assert(client.line() == "YAW_TEST_ARMED -36000 300 0"); wait_output(true);
         }
         wait_output(false);
-        for (const auto& bad : {"YAW_TEST 12001 300 0", "YAW_TEST 0 -1 0", "YAW_TEST 0 300 50001", "YAW_TEST 0 300 0 extra"})
+        for (const auto& bad : {"YAW_TEST 36001 300 0", "YAW_TEST -36001 300 0", "YAW_TEST 0 15001 0", "YAW_TEST 0 -1 0", "YAW_TEST 0 300 50001", "YAW_TEST 0 300 0 extra"})
         {
             Client client(port); client.send_text(std::string(bad) + "\n");
             assert(client.line() == "ERROR yaw_parameters"); wait_output(false);

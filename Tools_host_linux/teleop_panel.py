@@ -880,7 +880,7 @@ class TeleopPanel(QGroupBox):
             seq, valid, target, measured = map(int, yaw.groups())
             if seq < self._motor_seq:
                 return
-            if seq != self._motor_seq or not self._motor_stamp or abs(target) > 12000 or abs(measured) > 200000:
+            if seq != self._motor_seq or not self._motor_stamp or abs(target) > 36000 or abs(measured) > 200000:
                 self._drop_connection("板端角速度反馈格式错误，已断开停车")
                 return
             self._yaw_stamp = self._motor_stamp if valid else 0.0

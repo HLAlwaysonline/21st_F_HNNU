@@ -105,12 +105,13 @@ class SpeedLoopDialogTests(unittest.TestCase):
         self.assertFalse(self.panel._armed)
         self.assertEqual(yaw.values(), (0, 0, 0))
         yaw.kp_spin.setValue(3)
-        for target in (0, 20, 0, -20, 0):
+        self.assertEqual((yaw.target_spin.minimum(), yaw.target_spin.maximum()), (-360, 360))
+        for target in (0, 20, 0, -20, 0, 360, -360, 0):
             yaw.target_spin.setValue(target)
             yaw.apply_button.click()
             self.wait(lambda: self.panel._armed and not self.panel._arming and self.panel._board_mode == 4)
             self.wait(lambda: f"目标 {target:+.2f}" in yaw.yaw_label.text())
-            expected = target * .003
+            expected = max(-saved[1] / 1000, min(saved[1] / 1000, target * .003))
             right = -expected if expected else 0.0
             self.wait(lambda: f"目标左{expected:+.3f}/右{right:+.3f}" in yaw.motor_label.text())
             self.assertEqual(self.panel._board_tuning, saved)
