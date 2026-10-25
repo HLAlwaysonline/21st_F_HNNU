@@ -12,6 +12,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtTest import QTest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 from teleop_panel import TeleopPanel
 
@@ -95,6 +96,61 @@ class SpeedLoopDialogTests(unittest.TestCase):
         self.dialog.apply_button.click(); QTest.qWait(100)
         self.assertFalse(self.panel._armed)
         self.assertIn("不能同时为0", self.dialog.status_label.text())
+
+    def test_yaw_targets_fixed_speed_pid_and_close(self):
+        self.dialog.close()
+        saved = self.panel._board_tuning
+        self.panel.yaw_test_button.click()
+        yaw = self.panel.yaw_test_dialog
+        self.assertFalse(self.panel._armed)
+        self.assertEqual(yaw.values(), (0, 0, 0))
+        yaw.kp_spin.setValue(3)
+        for target in (0, 20, 0, -20, 0):
+            yaw.target_spin.setValue(target)
+            yaw.apply_button.click()
+            self.wait(lambda: self.panel._armed and not self.panel._arming and self.panel._board_mode == 4)
+            self.wait(lambda: f"目标 {target:+.2f}" in yaw.yaw_label.text())
+            expected = target * .003
+            right = -expected if expected else 0.0
+            self.wait(lambda: f"目标左{expected:+.3f}/右{right:+.3f}" in yaw.motor_label.text())
+            self.assertEqual(self.panel._board_tuning, saved)
+            self.assertFalse(self.panel._tuning_dirty)
+        self.assertIn("实测 +0.00", yaw.yaw_label.text())
+        self.assertFalse(self.panel.arm_button.isEnabled())
+        self.assertFalse(self.panel.speed_test_button.isEnabled())
+        self.assertTrue(all(not b.isEnabled() for b in self.panel.direction_buttons.values()))
+        self.panel._yaw_stamp = time.monotonic() - 1
+        self.panel._refresh_controls()
+        self.assertIn("数据过期", yaw.yaw_label.text())
+        yaw.close()
+        self.wait(lambda: not self.panel._armed and not self.panel._disarming and self.panel._board_mode == 0)
+        self.assertEqual(self.panel._board_tuning, saved)
+        self.assertIn("PWM清零", yaw.status_label.text())
+
+    def test_yaw_disconnect_requires_restart_and_space_stops(self):
+        self.dialog.close(); self.panel.yaw_test_button.click()
+        yaw = self.panel.yaw_test_dialog
+        yaw.kp_spin.setValue(3); yaw.target_spin.setValue(20)
+        yaw.apply_button.click()
+        self.wait(lambda: self.panel._armed and self.panel._board_mode == 4)
+        QTest.qWait(500)
+        self.assertTrue(self.panel._armed)
+        self.panel.connect_button.click()
+        self.assertFalse(self.panel._active_yaw_test)
+        self.panel.connect_button.click()
+        self.wait(lambda: self.panel._tuning_known and self.panel._board_mode == 0)
+        self.assertFalse(self.panel._armed)
+        yaw.apply_button.click()
+        self.wait(lambda: self.panel._armed and self.panel._board_mode == 4)
+        QTest.keyClick(yaw, Qt.Key_Space)
+        self.wait(lambda: not self.panel._armed and not self.panel._disarming)
+        self.assertFalse(self.panel._active_yaw_test)
+
+    def test_yaw_old_board_disables_start(self):
+        self.panel._service = "CONTROL_AUTO_SPEED_GS_TEST"
+        self.panel.yaw_test_button.click()
+        self.assertFalse(self.panel.yaw_test_dialog.apply_button.isEnabled())
+        self.assertIn("不支持", self.panel.yaw_test_dialog.status_label.text())
 
 
 if __name__ == "__main__": unittest.main()

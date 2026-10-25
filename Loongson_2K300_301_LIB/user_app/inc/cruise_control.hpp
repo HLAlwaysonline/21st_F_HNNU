@@ -64,6 +64,7 @@ struct Output
     double deviation_px = 0.0; // 本拍实际用于控制的偏差，含现有保持/预测规则。
     double target_yaw_dps = 0.0;
     double measured_yaw_dps = 0.0;
+    bool yaw_valid = false;
     double yaw_error_dps = 0.0; // 目标减反馈，右转为正。
     double control_dt_s = 0.0; // 实际计算间隔；启动首拍采用0.005秒。
     double turn_mps = 0.0; // 正值右转：左轮目标速度增加，右轮减少。
@@ -73,7 +74,7 @@ struct Output
     int right_pwm = 0;
 };
 
-enum class MotorMode { Stopped, Manual, Cruise, SpeedTest };
+enum class MotorMode { Stopped, Manual, Cruise, SpeedTest, YawTest };
 struct MotorState
 {
     int left_pwm = 0, right_pwm = 0; // 最后实际提交驱动的门控后指令，不是波形测量。
@@ -83,6 +84,8 @@ struct MotorState
     std::uint64_t age_ms = 0;
     double left_target_mps = 0.0, right_target_mps = 0.0;
     double left_mps = 0.0, right_mps = 0.0;
+    double target_yaw_dps = 0.0, measured_yaw_dps = 0.0;
+    bool yaw_valid = false;
 };
 
 // SDK 读数按其线数计算转/秒；本车为 1024 线、编码器/车轮 2.26、轮径 64 mm。
@@ -95,6 +98,8 @@ public:
     explicit Controller(const Config& config) : config_(config) {}
     Output step(const Input& input, std::uint64_t now_ns);
     Output speed_test_step(const Input& input, std::uint64_t now_ns);
+    Output yaw_test_step(const Input& input, std::uint64_t now_ns);
+    bool configure_yaw_test(double target_dps, double kp, double kd);
     bool configure_speed_test(double target_mps, PidGains speed, int left_limit, int right_limit);
     void reset();
     bool configure_speed(double target_mps, double max_turn_mps, double turn_kp = 3.0,
@@ -103,6 +108,7 @@ public:
     bool configure(const Config& config);
 
 private:
+    Output path_step(const Input& input, std::uint64_t now_ns, bool yaw_test);
     struct SpeedState
     {
         double error = 0.0, derivative = 0.0, pwm = 0.0;
@@ -115,6 +121,7 @@ private:
     double turn_error_ = 0.0;
     bool turn_initialized_ = false;
     double test_target_mps_ = 0.0;
+    double test_yaw_dps_ = 0.0, test_yaw_kp_ = 0.0, test_yaw_kd_ = 0.0;
     double last_deviation_px_ = 0.0;
     std::uint64_t vision_loss_ns_ = 0, last_vision_ns_ = 0;
     std::uint64_t prediction_ns_ = 0;
@@ -134,6 +141,7 @@ public:
     bool configure(const Config& config); // 仅停车时更新；不启用输出。
     const char* arm_manual(int left_limit, int right_limit);
     const char* speed_test(std::uint64_t now, double target_mps, PidGains speed);
+    const char* yaw_test(std::uint64_t now, double target_dps, double kp, double kd, const Config& saved);
     const char* manual_drive(int left, int right, std::uint64_t now);
     MotorState motor_state(std::uint64_t now);
     const char* heartbeat();
@@ -147,6 +155,7 @@ private:
     bool drive_, armed_ = false, permitted_ = false;
     bool manual_ = false;
     bool speed_test_ = false;
+    bool yaw_test_ = false;
     std::function<void(int, int)> write_;
     void write_pwm(int left, int right); // 调用者持锁；同时更新回传值和实际写入。
     int max_pwm_, left_limit_, right_limit_;

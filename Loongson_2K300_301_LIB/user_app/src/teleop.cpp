@@ -99,7 +99,7 @@ bool parse_sequence(const std::string& token, std::uint64_t& value)
         return value != 0;
     }
 
-// KP以百分之一为单位，只有此参数允许负号；序号、PWM幅值和KD规则不变。
+// 有符号百分之一整数，复用于KP与测试角速度；序号、PWM幅值和KD规则不变。
 bool parse_kp(const std::string& token, int& value)
 {
     if (token.empty()) return false;
@@ -228,7 +228,7 @@ class ControlServer
             incoming_.clear();
             outgoing_ = "VH2 READY " + std::to_string(kMaxPwm) + " 300" +
                 (cruise_ ? (read_settings_ && write_settings_ ?
-                    (drive_ ? " CONTROL_AUTO_SPEED_GS_TEST\n" : " CONTROL_AUTO_SPEED_GS_TEST_CHECK\n") :
+                    (drive_ ? " CONTROL_AUTO_SPEED_GS_TEST_YAW\n" : " CONTROL_AUTO_SPEED_GS_TEST_YAW_CHECK\n") :
                     (drive_ ? " CONTROL_AUTO_SPEED\n" : " CONTROL_AUTO_SPEED_CHECK\n")) : "\n");
             last_sequence_ = 0;
             if (!cruise_active_) neutral();
@@ -262,6 +262,27 @@ class ControlServer
 
         void command(const std::string& line)
         {
+            if (cruise_ && read_settings_ && write_settings_ && line.compare(0, 8, "YAW_TEST") == 0)
+            {
+                if (cruise_active_ || (armed_ && !test_active_)) { fail("must_disarm"); return; }
+                std::istringstream input(line);
+                std::string verb, target, kp, kd, extra;
+                int yaw100 = 0, kp100 = 0;
+                std::uint64_t kd1000 = 0;
+                if (!(input >> verb >> target >> kp >> kd) || verb != "YAW_TEST" || (input >> extra) ||
+                    !parse_kp(target, yaw100) || std::abs(yaw100) > 12000 ||
+                    !parse_kp(kp, kp100) || kp100 < 0 ||
+                    (kd != "0" && !parse_sequence(kd, kd1000)) || kd1000 > 50000)
+                { fail("yaw_parameters"); return; }
+                ControlRequest request(CruiseAction::YawTest);
+                request.yaw100 = yaw100; request.kp100 = kp100; request.kd1000 = static_cast<int>(kd1000);
+                if (const char* reason = cruise_(request))
+                { neutral(); stopped_reason_ = reason; outgoing_ += std::string("STOPPED ") + reason + "\n"; return; }
+                armed_ = test_active_ = true; stopped_reason_ = nullptr;
+                last_command_ms_ = now_ms();
+                outgoing_ += "YAW_TEST_ARMED " + std::to_string(yaw100) + " " + std::to_string(kp100) + " " + std::to_string(kd1000) + "\n";
+                return;
+            }
             if (cruise_ && line.compare(0, 10, "SPEED_TEST") == 0)
             {
                 if (cruise_active_ || (armed_ && !test_active_)) { fail("must_disarm"); return; }
@@ -321,7 +342,7 @@ class ControlServer
                 std::istringstream query(line);
                 std::string verb, sequence, extra;
                 std::uint64_t seq = 0;
-                if (!(query >> verb >> sequence) || verb != "GET_MOTOR" || (query >> extra) ||
+                if (!(query >> verb >> sequence) || (verb != "GET_MOTOR" && verb != "GET_MOTOR_YAW") || (query >> extra) ||
                     !parse_sequence(sequence, seq)) { fail("motor_query"); return; }
                 const auto state = read_motor_();
                 if (!std::isfinite(state.left_mps) || !std::isfinite(state.right_mps))
@@ -334,6 +355,10 @@ class ControlServer
                     " " + std::to_string(std::lround(state.right_target_mps * 1000)) +
                     " " + std::to_string(std::lround(state.left_mps * 1000)) +
                     " " + std::to_string(std::lround(state.right_mps * 1000)) + "\n";
+                if (verb == "GET_MOTOR_YAW" && read_settings_ && write_settings_)
+                    outgoing_ += "YAW " + std::to_string(seq) + " " + std::to_string(int(state.yaw_valid)) +
+                        " " + std::to_string(std::lround(state.target_yaw_dps * 100)) +
+                        " " + std::to_string(std::lround(state.measured_yaw_dps * 100)) + "\n";
                 return;
             }
             if (line == "DISARM")

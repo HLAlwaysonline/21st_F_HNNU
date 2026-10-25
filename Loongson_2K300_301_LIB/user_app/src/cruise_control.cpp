@@ -115,6 +115,15 @@ bool Controller::configure_speed_test(double target, PidGains gains, int left_li
     test_target_mps_ = target;
     return true; // 调试中改目标/增益不清空历史，零速继续计算制动输出。
 }
+bool Controller::configure_yaw_test(double target, double kp, double kd)
+{
+    if (!std::isfinite(target) || std::abs(target) > std::min(120.0, config_.max_yaw_dps) ||
+        !std::isfinite(kp) || kp < 0 || kp > 150 || !std::isfinite(kd) || kd < 0 || kd > 50)
+        return false;
+    test_yaw_dps_ = target; test_yaw_kp_ = kp; test_yaw_kd_ = kd;
+    return true; // 测试值不覆盖巡航配置、分段增益和速度PID。
+}
+
 // 两轮独立增量式PID，增益共用，误差/PWM历史互不影响。
 double Controller::speed_step(SpeedState& state, double target, double measured, double dt, int pwm_limit)
 {
@@ -155,14 +164,25 @@ Output Controller::speed_test_step(const Input& in, std::uint64_t now)
 // 控制器步进函数，根据输入计算输出。
 Output Controller::step(const Input& in, std::uint64_t now)
 {
+    return path_step(in, now, false);
+}
+Output Controller::yaw_test_step(const Input& in, std::uint64_t now)
+{
+    return path_step(in, now, true);
+}
+Output Controller::path_step(const Input& in, std::uint64_t now, bool yaw_test)
+{
     Output out;
-    out.target_mps = config_.target_mps;
+    out.target_mps = yaw_test ? 0.0 : config_.target_mps;
     out.max_turn_mps = config_.max_turn_mps;
-    out.turn_kp = config_.turn.kp;
-    out.turn_kd = config_.turn.kd;
+    out.turn_kp = yaw_test ? test_yaw_kp_ : config_.turn.kp;
+    out.turn_kd = yaw_test ? test_yaw_kd_ : config_.turn.kd;
+    out.yaw_valid = config_.gyro_z_sign != 0 && in.imu_valid && fresh(in.imu_ns, now, 20000000) &&
+        std::isfinite(in.gyro_z_dps) && std::abs(in.gyro_z_dps) <= 2000;
+    if (out.yaw_valid) out.measured_yaw_dps = in.gyro_z_dps * config_.gyro_z_sign;
     Status status = Status::Ready;
     if (!valid_config(config_)) status = Status::BadConfig;
-    else if (in.vision_ns > now || !std::isfinite(in.deviation_px) || std::abs(in.deviation_px) > 320)
+    else if (!yaw_test && (in.vision_ns > now || !std::isfinite(in.deviation_px) || std::abs(in.deviation_px) > 320))
         status = Status::BadVision;
     else if (!in.imu_valid || !fresh(in.imu_ns, now, 20000000) ||
              !std::isfinite(in.gyro_z_dps) || std::abs(in.gyro_z_dps) > 2000)
@@ -178,7 +198,7 @@ Output Controller::step(const Input& in, std::uint64_t now)
     const bool observed = in.vision_valid && !in.vision_predicted && fresh(in.vision_ns, now, kVisionLossGraceNs) &&
         in.vision_ns >= last_vision_ns_;
     const bool new_frame = observed && in.vision_ns > last_vision_ns_;
-    if (status == Status::Ready && new_frame)
+    if (!yaw_test && status == Status::Ready && new_frame)
     {
         if (last_vision_ns_ && in.vision_ns - last_vision_ns_ > kVisionLossGraceNs)
             status = Status::BadVision; // 迟到的恢复帧不能撤销已经到期的停车。
@@ -192,7 +212,7 @@ Output Controller::step(const Input& in, std::uint64_t now)
     }
     const bool usable = observed && fresh(in.vision_ns, now, 100000000) &&
         (!vision_loss_ns_ || new_frame);
-    if (status == Status::Ready && !usable)
+    if (!yaw_test && status == Status::Ready && !usable)
     {
         if (!last_vision_ns_ || now - last_vision_ns_ >= kVisionLossGraceNs)
             status = Status::BadVision;
@@ -213,7 +233,7 @@ Output Controller::step(const Input& in, std::uint64_t now)
         return out;
     }
 
-    double deviation = last_deviation_px_;
+    double deviation = yaw_test ? 0.0 : last_deviation_px_;
     if (status == Status::Ready)
     {
         vision_loss_ns_ = 0;
@@ -239,21 +259,20 @@ Output Controller::step(const Input& in, std::uint64_t now)
     out.control_dt_s = dt;
     previous_ns_ = now;
     out.deviation_px = deviation;
-    if (config_.schedule.enabled)
+    if (!yaw_test && config_.schedule.enabled)
     {
         const auto& s = config_.schedule;
         const double ratio = limit((std::abs(deviation) - s.low_px) / (s.high_px - s.low_px), 0, 1);
         out.turn_kp = config_.turn.kp + ratio * (s.kp_high - config_.turn.kp);
     }
-    out.target_yaw_dps = limit(deviation * config_.vision_gain,
+    out.target_yaw_dps = yaw_test ? test_yaw_dps_ : limit(deviation * config_.vision_gain,
                               -config_.max_yaw_dps, config_.max_yaw_dps);
-    out.measured_yaw_dps = in.gyro_z_dps * config_.gyro_z_sign;
     const double error = out.target_yaw_dps - out.measured_yaw_dps;
     out.yaw_error_dps = error;
     const double derivative = turn_initialized_ ? (error - turn_error_) / dt : 0;
     // 外环增益单位沿用毫米/秒，进入目标速度计算前统一换算为米/秒。
     const double turn_limit = out.max_turn_mps;
-    const double pd = 0.001 * (out.turn_kp * error + config_.turn.kd * derivative);
+    const double pd = 0.001 * (out.turn_kp * error + out.turn_kd * derivative);
     out.turn_mps = limit(pd, -turn_limit, turn_limit);
     out.turn_at_limit = std::abs(pd) >= turn_limit;
     turn_error_ = error;
@@ -295,7 +314,7 @@ const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_
 {
     std::lock_guard<std::mutex> lock(mutex_);
     // 包括非法参数/重复启动在内的所有启用请求，都先保证旧输出已停止。
-    armed_ = permitted_ = manual_ = speed_test_ = false;
+    armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = false;
     controller_.reset();
     write_pwm(0, 0);
     if (fatal_) return fault_;
@@ -321,7 +340,7 @@ bool RemoteSession::configure(const Config& config)
 const char* RemoteSession::arm_manual(int left_limit, int right_limit)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    armed_ = permitted_ = manual_ = speed_test_ = false;
+    armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = false;
     controller_.reset(); write_pwm(0, 0);
     if (fatal_) return fault_;
     if (left_limit <= 0 || left_limit > max_pwm_ || right_limit <= 0 || right_limit > max_pwm_)
@@ -343,6 +362,25 @@ const char* RemoteSession::speed_test(std::uint64_t now, double target, PidGains
     armed_ = permitted_ = speed_test_ = true; fault_ = nullptr;
     return nullptr;
 }
+const char* RemoteSession::yaw_test(std::uint64_t now, double target, double kp, double kd, const Config& saved)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if ((armed_ && !yaw_test_) || manual_) return "busy";
+    if (fatal_) return fault_;
+    if (!fresh(updated_ns_, now, 20000000)) return "control_not_ready";
+    if (!input_.imu_valid || !fresh(input_.imu_ns, now, 20000000) ||
+        !std::isfinite(input_.gyro_z_dps) || std::abs(input_.gyro_z_dps) > 2000) return "imu";
+    if (!std::isfinite(input_.left_mps) || !std::isfinite(input_.right_mps) ||
+        std::abs(input_.left_mps) > 7 || std::abs(input_.right_mps) > 7) return "encoder";
+    if (!saved.gyro_z_sign) return "gyro_direction";
+    // 首次进入采用板端保存值，应用目标时不重置速度环历史。
+    if (!yaw_test_ && !controller_.configure(saved)) return "config";
+    if (!controller_.configure_yaw_test(target, kp, kd)) return "config";
+    if (!yaw_test_) { controller_.reset(); write_pwm(0, 0); }
+    left_limit_ = saved.left_limit; right_limit_ = saved.right_limit;
+    armed_ = permitted_ = yaw_test_ = true; fault_ = nullptr;
+    return nullptr;
+}
 const char* RemoteSession::manual_drive(int left, int right, std::uint64_t now)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -358,14 +396,17 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
     MotorState state;
     state.left_pwm = actual_left_; state.right_pwm = actual_right_;
     state.left_limit = left_limit_; state.right_limit = right_limit_;
-    state.mode = manual_ ? MotorMode::Manual : speed_test_ ? MotorMode::SpeedTest : armed_ ? MotorMode::Cruise : MotorMode::Stopped;
+    state.mode = manual_ ? MotorMode::Manual : speed_test_ ? MotorMode::SpeedTest : yaw_test_ ? MotorMode::YawTest : armed_ ? MotorMode::Cruise : MotorMode::Stopped;
     state.powered = drive_;
     state.left_mps = input_.left_mps; state.right_mps = input_.right_mps;
     if (armed_ && permitted_)
     {
         state.left_target_mps = latest_.left_target_mps;
         state.right_target_mps = latest_.right_target_mps;
+        state.target_yaw_dps = latest_.target_yaw_dps;
     }
+    state.yaw_valid = latest_.yaw_valid && fresh(input_.imu_ns, now, 20000000);
+    state.measured_yaw_dps = state.yaw_valid ? latest_.measured_yaw_dps : 0;
     const auto sample = manual_ ? manual_ns_ : updated_ns_;
     // 停车后也报告控制样本年龄，避免采集线程停止后把旧轮速标成实时值。
     state.age_ms = sample && sample <= now ? (now - sample) / 1000000 : 999999;
@@ -385,12 +426,12 @@ const char* RemoteSession::fault(std::uint64_t now)
     if (armed_ && !fault_)
     {
         if (!fresh(updated_ns_, now, 20000000)) fault_ = "period";
-        else if (!speed_test_ && latest_.vision_loss_deadline_ns && now >= latest_.vision_loss_deadline_ns) fault_ = "vision";
-        else if (!speed_test_ && !latest_.vision_loss_deadline_ns && !fresh(input_.vision_ns, now, kVisionLossGraceNs)) fault_ = "vision";
+        else if (!speed_test_ && !yaw_test_ && latest_.vision_loss_deadline_ns && now >= latest_.vision_loss_deadline_ns) fault_ = "vision";
+        else if (!speed_test_ && !yaw_test_ && !latest_.vision_loss_deadline_ns && !fresh(input_.vision_ns, now, kVisionLossGraceNs)) fault_ = "vision";
         else if (!speed_test_ && !fresh(input_.imu_ns, now, 20000000)) fault_ = "imu";
         if (fault_)
         {
-            armed_ = permitted_ = manual_ = speed_test_ = false;
+            armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = false;
             controller_.reset();
             write_pwm(0, 0);
         }
@@ -400,7 +441,7 @@ const char* RemoteSession::fault(std::uint64_t now)
 void RemoteSession::stop()
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    armed_ = permitted_ = manual_ = speed_test_ = false;
+    armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = false;
     controller_.reset();
     write_pwm(0, 0);
 }
@@ -408,7 +449,7 @@ void RemoteSession::fail(const char* reason)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     fault_ = reason; fatal_ = true;
-    armed_ = permitted_ = manual_ = speed_test_ = false;
+    armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = false;
     controller_.reset();
     write_pwm(0, 0);
 }
@@ -416,12 +457,13 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!permitted_) controller_.reset();
-    auto output = speed_test_ ? controller_.speed_test_step(input, now) : controller_.step(input, now);
+    auto output = speed_test_ ? controller_.speed_test_step(input, now) :
+        yaw_test_ ? controller_.yaw_test_step(input, now) : controller_.step(input, now);
     if (!period_ok) output.status = Status::BadPeriod;
     if (output.status != Status::Ready && output.status != Status::VisionGrace && !manual_)
     {
         if (armed_) fault_ = fault_code(output.status);
-        armed_ = permitted_ = speed_test_ = false;
+        armed_ = permitted_ = speed_test_ = yaw_test_ = false;
         controller_.reset();
     }
     if (!permitted_)

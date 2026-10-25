@@ -23,7 +23,7 @@ public:
         address.sin_port = htons(port); address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         assert(connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
         timeval timeout{2, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST");
+        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW");
     }
     ~Client() { close(fd); }
     void send_text(const std::string& value)
@@ -68,19 +68,63 @@ int main(int argc, char** argv)
         out = session.step(input, now += 5000000);
         assert(out.status == cruise::Status::BadEncoder && left == 0 && right == 0);
     }
+    {
+        cruise::Config c; c.gyro_z_sign = 1; c.schedule.enabled = true;
+        c.schedule.kp_high = 100; c.speed = {1000, 0, 0};
+        int left = 0, right = 0;
+        cruise::RemoteSession session(c, true, [&](int l, int r) { left = l; right = r; });
+        cruise::Input input; input.imu_valid = true;
+        std::uint64_t now = 1000000000; input.imu_ns = now;
+        session.step(input, now); // 无视觉也能进入角速度测试。
+        assert(!session.yaw_test(now, 0, 3, 0, c));
+        input.gyro_z_dps = 10; input.deviation_px = std::numeric_limits<double>::quiet_NaN();
+        input.imu_ns = now += 5000000;
+        auto out = session.step(input, now);
+        assert(out.status == cruise::Status::Ready && out.target_mps == 0 && out.turn_kp == 3);
+        assert(out.left_target_mps == -0.03 && out.right_target_mps == 0.03);
+        assert(left == -30 && right == 30); // 右转扰动产生左转纠正。
+        assert(!session.fault(now));
+        assert(!session.yaw_test(now, 20, 3, 0, c));
+        input.gyro_z_dps = 0; input.imu_ns = now += 5000000;
+        session.step(input, now); assert(left == 60 && right == -60);
+        assert(!session.yaw_test(now, -20, 3, 0, c));
+        input.imu_ns = now += 5000000;
+        session.step(input, now); assert(left == -60 && right == 60);
+        auto state = session.motor_state(now);
+        assert(state.mode == cruise::MotorMode::YawTest && state.yaw_valid && state.target_yaw_dps == -20);
+        assert(session.speed_test(now, 1, {1000, 0, 0})); // 不能在测试中切换控制模式。
+        assert(session.yaw_test(now, 121, 3, 0, c));
+        input.imu_valid = false; session.step(input, now += 5000000);
+        assert(left == 0 && right == 0 && !session.motor_state(now).yaw_valid);
+        input.imu_valid = true; input.imu_ns = now += 5000000;
+        session.step(input, now);
+        assert(!session.yaw_test(now, 0, 3, 0, c));
+        assert(session.fault(now + 25000000)); assert(left == 0 && right == 0);
+        session.stop();
+        c.gyro_z_sign = 0;
+        assert(session.yaw_test(now, 0, 3, 0, c));
+        // 控制器只联调门控不会输出PWM。
+        c.gyro_z_sign = -1;
+        cruise::RemoteSession check(c, false, [&](int l, int r) { assert(!l && !r); });
+        check.step(input, now); assert(!check.yaw_test(now, 0, 3, 0, c));
+        input.gyro_z_dps = -10; input.imu_ns = now += 5000000;
+        out = check.step(input, now); assert(out.measured_yaw_dps == 10 && out.turn_mps < 0);
+        assert(!check.motor_state(now).powered);
+    }
     const int listener = teleop::make_listener(0, INADDR_LOOPBACK); assert(listener >= 0);
     sockaddr_in address{}; socklen_t size = sizeof(address);
     assert(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == 0);
     const int port = ntohs(address.sin_port);
     std::atomic<std::int64_t> camera{0}; // 全程没有摄像头帧。
     std::atomic<int> left{0}, right{0};
-    cruise::Config config; config.schedule.enabled = true;
+    cruise::Config config; config.schedule.enabled = true; config.gyro_z_sign = 1;
     cruise::RemoteSession session(config, true, [&](int l, int r) { left = l; right = r; });
     const auto command = [&](const teleop::ControlRequest& request) -> const char* {
         switch (request.action)
         {
         case teleop::CruiseAction::Stop: session.stop(); return nullptr;
         case teleop::CruiseAction::SpeedTest: return session.speed_test(ns(), request.speed_mmps / 1000.0, request.speed_gains);
+        case teleop::CruiseAction::YawTest: return session.yaw_test(ns(), request.yaw100 / 100.0, request.kp100 / 100.0, request.kd1000 / 1000.0, config);
         case teleop::CruiseAction::Check: return session.fault(ns());
         case teleop::CruiseAction::Heartbeat: return session.heartbeat();
         default: return "mode";
@@ -96,6 +140,7 @@ int main(int argc, char** argv)
         while (running.load())
         {
             cruise::Input input;
+            input.imu_valid = true; input.imu_ns = ns();
             session.step(input, ns());
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
@@ -136,6 +181,25 @@ int main(int argc, char** argv)
             assert(client.line().find("SPEED_TEST_ARMED") == 0); wait_output(true);
         }
         wait_output(false); // 断连不保留调速输出。
+        {
+            Client client(port); client.send_text("YAW_TEST 2000 300 0\n");
+            assert(client.line() == "YAW_TEST_ARMED 2000 300 0"); wait_output(true);
+            client.send_text("GET_MOTOR_YAW 1\n");
+            assert(client.line().find(" 4 1 ") != std::string::npos);
+            assert(client.line() == "YAW 1 1 2000 0");
+            client.send_text("TEST_KEEP 1\n"); assert(client.line() == "ACK 1");
+            std::this_thread::sleep_for(std::chrono::milliseconds(380));
+            assert(client.line() == "STOPPED timeout"); wait_output(false);
+            client.send_text("TEST_KEEP 2\n"); assert(client.line() == "STOPPED timeout");
+            client.send_text("YAW_TEST -2000 300 0\n");
+            assert(client.line() == "YAW_TEST_ARMED -2000 300 0"); wait_output(true);
+        }
+        wait_output(false);
+        for (const auto& bad : {"YAW_TEST 12001 300 0", "YAW_TEST 0 -1 0", "YAW_TEST 0 300 50001", "YAW_TEST 0 300 0 extra"})
+        {
+            Client client(port); client.send_text(std::string(bad) + "\n");
+            assert(client.line() == "ERROR yaw_parameters"); wait_output(false);
+        }
         for (const auto& bad : {"SPEED_TEST -1 1000 0 0", "SPEED_TEST 7001 1000 0 0",
              "SPEED_TEST 0 0 0 0", "SPEED_TEST 500 1000 0 0 extra"})
         {

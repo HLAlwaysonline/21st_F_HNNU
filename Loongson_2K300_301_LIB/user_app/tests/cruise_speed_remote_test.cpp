@@ -55,6 +55,7 @@ int main(int argc, char** argv)
     const auto command = [&](const teleop::ControlRequest& request) -> const char* {
         switch (request.action)
         {
+        case teleop::CruiseAction::YawTest: return "mode"; // 此旧协议夹具不提供角速度测试。
         case teleop::CruiseAction::Arm:
         {
             const char* reason = session.arm(ns(), request.speed_mmps / 1000.0,
