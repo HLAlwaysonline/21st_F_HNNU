@@ -117,7 +117,7 @@ bool Controller::configure_speed_test(double target, PidGains gains, int left_li
 }
 bool Controller::configure_yaw_test(double target, double kp, double kd)
 {
-    if (!std::isfinite(target) || std::abs(target) > std::min(360.0, config_.max_yaw_dps) ||
+    if (!std::isfinite(target) || std::abs(target) > std::min(720.0, config_.max_yaw_dps) ||
         !std::isfinite(kp) || kp < 0 || kp > 150 || !std::isfinite(kd) || kd < 0 || kd > 50)
         return false;
     test_yaw_dps_ = target; test_yaw_kp_ = kp; test_yaw_kd_ = kd;
@@ -143,6 +143,10 @@ double Controller::speed_step(SpeedState& state, double target, double measured,
 Output Controller::speed_test_step(const Input& in, std::uint64_t now)
 {
     Output out;
+    // 仅供遥测显示，IMU缺失或无效仍不影响独立轮速闭环。
+    out.yaw_valid = config_.gyro_z_sign != 0 && in.imu_valid && fresh(in.imu_ns, now, 20000000) &&
+        std::isfinite(in.gyro_z_dps) && std::abs(in.gyro_z_dps) <= 2000;
+    if (out.yaw_valid) out.measured_yaw_dps = in.gyro_z_dps * config_.gyro_z_sign;
     out.status = Status::Ready;
     if (!valid_config(config_)) out.status = Status::BadConfig;
     else if (!std::isfinite(in.left_mps) || !std::isfinite(in.right_mps) ||

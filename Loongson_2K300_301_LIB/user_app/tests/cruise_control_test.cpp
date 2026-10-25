@@ -65,16 +65,17 @@ int main()
     out = reverse_braking.step(in, now);
     assert(out.right_target_mps < 0 && out.right_pwm > 0); // 反转超速对称地用正PWM减速。
 
-    Controller yaw_limit(config);
+    Config yaw_config = config; yaw_config.vision_gain = 4;
+    Controller yaw_limit(yaw_config);
     for (const int side : {-1, 1})
     {
         yaw_limit.reset();
         in = fresh(now); in.deviation_px = side * 200;
         out = yaw_limit.step(in, now);
-        assert(out.target_yaw_dps == side * 360);
+        assert(out.target_yaw_dps == side * 720);
         in = fresh(now + 5000000); in.deviation_px = side * 150;
         out = yaw_limit.step(in, now + 5000000);
-        assert(out.target_yaw_dps == side * 300); // 原120上限以上、360以内的目标完整保留。
+        assert(out.target_yaw_dps == side * 600); // 原360上限以上、720以内的目标完整保留。
     }
 
     Controller turning(config);
@@ -183,5 +184,5 @@ int main()
     in = fresh(now + 10000000); in.left_mps = in.right_mps = 0.6;
     check.step(in, now + 10000000);
     assert(left == 0 && right == 0); // 只联调模式也不得泄漏反向制动PWM。
-    std::cout << "PASS：双轮速度闭环、零目标/双向超速制动、360度/秒限幅、负载及失效门控。\n";
+    std::cout << "PASS：双轮速度闭环、零目标/双向超速制动、720度/秒限幅、负载及失效门控。\n";
 }

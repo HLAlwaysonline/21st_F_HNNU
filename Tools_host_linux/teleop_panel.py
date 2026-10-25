@@ -56,6 +56,7 @@ class TeleopPanel(QGroupBox):
         self._active_yaw_test = False
         self.yaw_test_dialog = None
         self._yaw_stamp = 0.0
+        self._yaw_text = ""
         self._test_target_mps = 0.0
         self.speed_test_dialog = None
         self._requested_speed = (300, 300, 300, 5000, 5000, 0, 2000, 4000, 0)
@@ -195,6 +196,10 @@ class TeleopPanel(QGroupBox):
             limits_row.addWidget(widget)
         limits_row.addWidget(self.motor_label, 1)
         layout.addLayout(limits_row)
+        self.yaw_label = QLabel("角速度 °/s：目标 — / 实测 —（未连接）")
+        self.yaw_label.setWordWrap(True)
+        self.yaw_label.setToolTip("板端陀螺仪角速度，右转为正；约10次/秒刷新，超过0.5秒无有效样本即隐藏旧值。")
+        layout.addWidget(self.yaw_label)
 
         speed_row = QHBoxLayout()
         speed_row.addWidget(QLabel("速度PID（左右独立计算，共用增益）"))
@@ -501,7 +506,21 @@ class TeleopPanel(QGroupBox):
         if host and not source.startswith("/") and not source.isdecimal():
             self.host_edit.setText(host)
 
+    def _refresh_yaw_feedback(self) -> None:
+        if not self._ready:
+            text = "角速度 °/s：目标 — / 实测 —（未连接）"
+        elif "_YAW" not in self._service:
+            text = "角速度 °/s：目标 — / 实测 —（板端版本不支持，请更新程序）"
+        elif not self._yaw_stamp or time.monotonic() - self._yaw_stamp > 0.5:
+            text = "角速度 °/s：目标 — / 实测 —（未收到、失效或数据过期）"
+        else:
+            text = self._yaw_text
+        self.yaw_label.setText(text)
+        if self.yaw_test_dialog is not None:
+            self.yaw_test_dialog.yaw_label.setText(text)
+
     def _refresh_controls(self) -> None:
+        self._refresh_yaw_feedback()
         manual = self.mode_combo.currentIndex() == 0
         self.setTitle("小车遥控（按住行驶，松开停车）" if manual else "自动巡航（板端独立运行）")
         self.cruise_controls.setVisible(not manual)
@@ -548,8 +567,6 @@ class TeleopPanel(QGroupBox):
                  f"轮速修正限幅±{self._board_tuning[1]/1000:g}m/s；左右PWM限幅{self._board_tuning[3]}/{self._board_tuning[4]}"
                  if self._tuning_known else "尚未读回，请先连接并同步参数。"))
             dialog.motor_label.setText(self.motor_label.text())
-            if not self._yaw_stamp or time.monotonic() - self._yaw_stamp > 0.5:
-                dialog.yaw_label.setText("角速度 °/s：目标 — / 实测 —（未收到或数据过期）")
             if self._ready and "_YAW" not in self._service:
                 dialog.status_label.setText("此板端版本不支持角速度测试，请更新板端程序；启动已禁用。")
         if self.speed_test_dialog is not None:
@@ -880,12 +897,12 @@ class TeleopPanel(QGroupBox):
             seq, valid, target, measured = map(int, yaw.groups())
             if seq < self._motor_seq:
                 return
-            if seq != self._motor_seq or not self._motor_stamp or abs(target) > 36000 or abs(measured) > 200000:
+            if seq != self._motor_seq or not self._motor_stamp or abs(target) > 72000 or abs(measured) > 200000:
                 self._drop_connection("板端角速度反馈格式错误，已断开停车")
                 return
             self._yaw_stamp = self._motor_stamp if valid else 0.0
-            if self.yaw_test_dialog is not None:
-                self.yaw_test_dialog.yaw_label.setText(f"角速度 °/s：目标 {target/100:+.2f} / 实测 {measured/100:+.2f}")
+            self._yaw_text = (f"角速度 °/s：目标 {target/100:+.2f} / 实测 {measured/100:+.2f}"
+                              f" / 误差 {(target-measured)/100:+.2f}（目标上限±720°/s，右转为正）")
             self._refresh_controls()
             return
         test_arm = re.fullmatch(r"SPEED_TEST_ARMED " + " ".join([r"([0-9]{1,6})"] * 4), line)
@@ -1033,6 +1050,7 @@ class TeleopPanel(QGroupBox):
         now = time.monotonic()
         gap = now - self._last_tick
         self._last_tick = now
+        self._refresh_yaw_feedback()
         if self._tuning_deadline and now > self._tuning_deadline:
             self.tuning_label.setText("板端参数读写超时，未确认保存；重连后重新核对。")
             self._drop_connection("板端参数读写超时")
@@ -1051,8 +1069,6 @@ class TeleopPanel(QGroupBox):
                     self.speed_test_dialog.motor_label.setText(self.motor_label.text())
             if self.yaw_test_dialog is not None:
                 self.yaw_test_dialog.motor_label.setText(self.motor_label.text())
-                if not self._yaw_stamp or now - self._yaw_stamp > 0.5:
-                    self.yaw_test_dialog.yaw_label.setText("角速度 °/s：目标 — / 实测 —（未收到或数据过期）")
             if not self._motor_pending and now - self._motor_query_at >= 0.1:
                 self._motor_seq += 1
                 query = "GET_MOTOR_YAW" if "_YAW" in self._service else "GET_MOTOR"

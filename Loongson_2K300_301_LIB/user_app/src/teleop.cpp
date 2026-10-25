@@ -270,7 +270,7 @@ class ControlServer
                 int yaw100 = 0, kp100 = 0;
                 std::uint64_t kd1000 = 0;
                 if (!(input >> verb >> target >> kp >> kd) || verb != "YAW_TEST" || (input >> extra) ||
-                    !parse_kp(target, yaw100, 36000) ||
+                    !parse_kp(target, yaw100, 72000) ||
                     !parse_kp(kp, kp100) || kp100 < 0 ||
                     (kd != "0" && !parse_sequence(kd, kd1000)) || kd1000 > 50000)
                 { fail("yaw_parameters"); return; }

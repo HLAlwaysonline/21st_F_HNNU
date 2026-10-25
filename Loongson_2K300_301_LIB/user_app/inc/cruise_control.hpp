@@ -30,7 +30,7 @@ struct Config
     int left_limit = 5000, right_limit = 5000;
     double max_turn_mps = 0.30; // 每侧速度修正上限；允许内轮反转。
     double vision_gain = 2.0; // 每像素偏差对应的期望角速度。
-    double max_yaw_dps = 360.0; // 期望角速度限制为正负360度/秒，不是累计转角。
+    double max_yaw_dps = 720.0; // 期望角速度限制为正负720度/秒，不是累计转角。
     PidGains turn{3.0, 0.0, 0.0}; // 位置式PD，Ki必须为0；先算毫米/秒修正，最后乘0.001。
     PidGains speed{2000.0, 4000.0, 0.0}; // 左右共用待调增益，分别保存误差和PWM状态。
     TurnSchedule schedule;

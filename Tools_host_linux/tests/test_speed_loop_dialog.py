@@ -97,6 +97,26 @@ class SpeedLoopDialogTests(unittest.TestCase):
         self.assertFalse(self.panel._armed)
         self.assertIn("不能同时为0", self.dialog.status_label.text())
 
+    def test_main_yaw_feedback_without_opening_yaw_window(self):
+        self.dialog.close()
+        self.wait(lambda: "实测 +0.00" in self.panel.yaw_label.text())
+        self.assertIsNone(self.panel.yaw_test_dialog)
+        self.assertFalse(self.panel._armed)
+        seq = self.panel._motor_seq
+        self.panel._handle_line(f"YAW {seq} 1 2000 -1250")
+        text = self.panel.yaw_label.text()
+        self.assertIn("目标 +20.00 / 实测 -12.50 / 误差 +32.50", text)
+        self.assertIn("目标上限±720", text)
+        self.panel._yaw_stamp = time.monotonic() - 1
+        self.panel._refresh_controls()
+        self.assertIn("数据过期", self.panel.yaw_label.text())
+        self.assertNotIn("-12.50", self.panel.yaw_label.text())
+        self.panel._handle_line(f"YAW {seq} 0 0 0")
+        self.assertIn("失效", self.panel.yaw_label.text())
+        self.wait(lambda: "实测 +0.00" in self.panel.yaw_label.text())
+        self.panel.connect_button.click()
+        self.assertIn("未连接", self.panel.yaw_label.text())
+
     def test_yaw_targets_fixed_speed_pid_and_close(self):
         self.dialog.close()
         saved = self.panel._board_tuning
@@ -105,12 +125,13 @@ class SpeedLoopDialogTests(unittest.TestCase):
         self.assertFalse(self.panel._armed)
         self.assertEqual(yaw.values(), (0, 0, 0))
         yaw.kp_spin.setValue(3)
-        self.assertEqual((yaw.target_spin.minimum(), yaw.target_spin.maximum()), (-360, 360))
-        for target in (0, 20, 0, -20, 0, 360, -360, 0):
+        self.assertEqual((yaw.target_spin.minimum(), yaw.target_spin.maximum()), (-720, 720))
+        for target in (0, 20, 0, -20, 0, 720, -720, 0):
             yaw.target_spin.setValue(target)
             yaw.apply_button.click()
             self.wait(lambda: self.panel._armed and not self.panel._arming and self.panel._board_mode == 4)
             self.wait(lambda: f"目标 {target:+.2f}" in yaw.yaw_label.text())
+            self.assertEqual(self.panel.yaw_label.text(), yaw.yaw_label.text())
             expected = max(-saved[1] / 1000, min(saved[1] / 1000, target * .003))
             right = -expected if expected else 0.0
             self.wait(lambda: f"目标左{expected:+.3f}/右{right:+.3f}" in yaw.motor_label.text())
@@ -152,6 +173,7 @@ class SpeedLoopDialogTests(unittest.TestCase):
         self.panel.yaw_test_button.click()
         self.assertFalse(self.panel.yaw_test_dialog.apply_button.isEnabled())
         self.assertIn("不支持", self.panel.yaw_test_dialog.status_label.text())
+        self.assertIn("板端版本不支持", self.panel.yaw_label.text())
 
 
 if __name__ == "__main__": unittest.main()
