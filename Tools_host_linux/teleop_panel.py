@@ -57,6 +57,8 @@ class TeleopPanel(QGroupBox):
         self.yaw_test_dialog = None
         self._yaw_stamp = 0.0
         self._yaw_text = ""
+        self._angle_stamp = 0.0
+        self._angle_text = ""
         self._test_target_mps = 0.0
         self.speed_test_dialog = None
         self._requested_speed = (300, 300, 300, 5000, 5000, 0, 2000, 4000, 0)
@@ -231,7 +233,7 @@ class TeleopPanel(QGroupBox):
         self.tuning_save_button.clicked.connect(self._retry_tuning_save)
         self.speed_test_button = QPushButton("独立速度环调试")
         self.speed_test_button.clicked.connect(self.open_speed_test)
-        self.yaw_test_button = QPushButton("独立角速度环调试")
+        self.yaw_test_button = QPushButton("相对角度保持测试")
         self.yaw_test_button.clicked.connect(self.open_yaw_test)
         self.tuning_label = QLabel("参数修改后自动缓存；连接新版板端并停车后自动保存到小车。")
         self.tuning_label.setWordWrap(True)
@@ -313,23 +315,30 @@ class TeleopPanel(QGroupBox):
     def open_yaw_test(self) -> None:
         if self.yaw_test_dialog is None:
             self.yaw_test_dialog = YawLoopDialog(self)
+        if not (self._armed or self._arming):
+            self.yaw_test_dialog.kp_spin.setValue(self.turn_kp_spin.value())
+            self.yaw_test_dialog.kd_spin.setValue(self.turn_kd_spin.value())
         self.yaw_test_dialog.show()
         self.yaw_test_dialog.raise_()
         self._refresh_controls()
 
     def start_yaw_test(self, values) -> None:
-        if (not self._ready or "_YAW" not in self._service or self._arming or self._disarming
-                or self._board_mode not in (0, 4) or not self._tuning_known or self._tuning_dirty
-                or self._tuning_inflight is not None or self._armed and not self._active_yaw_test):
-            self.yaw_test_dialog.status_label.setText("请连接支持角速度测试的新版板端、停车并等待参数同步完成。")
+        if (not self._ready or "_ANGLE" not in self._service or self._arming or self._disarming
+                or self._board_mode != 0 or self._armed or not self._tuning_known or self._tuning_dirty
+                or self._tuning_inflight is not None):
+            self.yaw_test_dialog.status_label.setText("请连接支持角度保持测试的新版板端、停车并等待参数同步完成。")
+            return
+        if values[1] <= 0:
+            self.yaw_test_dialog.status_label.setText("角度保持需要角速度KP大于0，请先确认角速度环参数。")
             return
         self._clear_inputs()
         self._active_cruise = False
         self._active_yaw_test = self._arming = True
+        self._angle_stamp = 0.0
         self._requested_yaw = tuple(values)
         self._deadline = time.monotonic() + self.HANDSHAKE_SECONDS
-        if self._write("YAW_TEST " + " ".join(map(str, values)) + "\n"):
-            self.yaw_test_dialog.status_label.setText("等待板端确认零前进速度、固定增益和角速度目标…")
+        if self._write("ANGLE_TEST " + " ".join(map(str, values)) + "\n"):
+            self.yaw_test_dialog.status_label.setText("等待板端记录零位并确认相对转角目标…")
         self._refresh_controls()
 
     def start_speed_test(self, values) -> None:
@@ -467,6 +476,9 @@ class TeleopPanel(QGroupBox):
         else:
             self._tuning_dirty = values != self._tuning_values()
         self._board_tuning = values; self._tuning_known = True; self._save_failed = False
+        if self.yaw_test_dialog is not None and not (self._armed or self._arming):
+            self.yaw_test_dialog.kp_spin.setValue(values[2] / 100)
+            self.yaw_test_dialog.kd_spin.setValue(values[5] / 1000)
         self._draft_board = self._endpoint()
         if self._cache_tuning():
             self.tuning_label.setText("电脑草稿已保存，待停车后同步到小车。" if self._tuning_dirty
@@ -518,6 +530,9 @@ class TeleopPanel(QGroupBox):
         self.yaw_label.setText(text)
         if self.yaw_test_dialog is not None:
             self.yaw_test_dialog.yaw_label.setText(text)
+            fresh_angle = self._active_yaw_test and self._angle_stamp and time.monotonic() - self._angle_stamp <= 0.5
+            self.yaw_test_dialog.angle_label.setText(self._angle_text if fresh_angle else
+                "相对转角 °：目标 — / 已转 — / 剩余 —（未启用、无效或数据过期）")
 
     def _refresh_controls(self) -> None:
         self._refresh_yaw_feedback()
@@ -558,17 +573,21 @@ class TeleopPanel(QGroupBox):
         self.yaw_test_button.setEnabled(not (self._armed or self._arming or self._disarming))
         if self.yaw_test_dialog is not None:
             dialog = self.yaw_test_dialog
-            dialog.apply_button.setEnabled(self._ready and "_YAW" in self._service
-                and not (self._arming or self._disarming) and self._board_mode in (0, 4)
-                and not (self._armed and not self._active_yaw_test) and self._tuning_inflight is None
+            dialog.apply_button.setEnabled(self._ready and "_ANGLE" in self._service
+                and not (self._arming or self._armed or self._disarming) and self._board_mode == 0
+                and self._tuning_inflight is None
                 and self._tuning_known and not self._tuning_dirty)
             dialog.fixed_label.setText("板端已保存速度PID：" +
                 (f"KP={self._board_tuning[6]} KI={self._board_tuning[7]} KD={self._board_tuning[8]}；"
                  f"轮速修正限幅±{self._board_tuning[1]/1000:g}m/s；左右PWM限幅{self._board_tuning[3]}/{self._board_tuning[4]}"
                  if self._tuning_known else "尚未读回，请先连接并同步参数。"))
             dialog.motor_label.setText(self.motor_label.text())
-            if self._ready and "_YAW" not in self._service:
-                dialog.status_label.setText("此板端版本不支持角速度测试，请更新板端程序；启动已禁用。")
+            for spin in (dialog.target_spin, dialog.angle_kp_spin, dialog.rate_limit_spin, dialog.kp_spin, dialog.kd_spin):
+                spin.setEnabled(not (self._armed or self._arming or self._disarming))
+            for button in dialog.target_buttons:
+                button.setEnabled(not (self._armed or self._arming or self._disarming))
+            if self._ready and "_ANGLE" not in self._service:
+                dialog.status_label.setText("此板端版本不支持角度保持测试，请更新板端程序；启动禁用。")
         if self.speed_test_dialog is not None:
             self.speed_test_dialog.apply_button.setEnabled(self._ready and "_GS_TEST" in self._service
                 and not (self._arming or self._disarming) and self._board_mode in (0, 3)
@@ -846,7 +865,7 @@ class TeleopPanel(QGroupBox):
             if re.fullmatch(r"VH2 READY [0-9]+ [0-9]+ CONTROL_PD(?:_CHECK)?", line):
                 self._drop_connection("板端仍是PWM巡航，请更新为编码器速度闭环版main")
                 return
-            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CONTROL_SPEED_PD|CONTROL_SPEED_PD_CHECK|CONTROL_AUTO_SPEED|CONTROL_AUTO_SPEED_CHECK|CONTROL_AUTO_SPEED_GS(?:_TEST(?:_YAW)?)?(?:_CHECK)?))?", line)
+            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CONTROL_SPEED_PD|CONTROL_SPEED_PD_CHECK|CONTROL_AUTO_SPEED|CONTROL_AUTO_SPEED_CHECK|CONTROL_AUTO_SPEED_GS(?:_TEST(?:_YAW(?:_ANGLE)?)?)?(?:_CHECK)?))?", line)
             if not match or not 1 <= int(match[1]) <= 10000 or not 100 <= int(match[2]) <= 300:
                 self._drop_connection("不是兼容的遥控服务，请检查板端程序和端口")
                 return
@@ -876,19 +895,19 @@ class TeleopPanel(QGroupBox):
         if self._uses_schedule() and line.startswith(("TUNING ", "TUNING_SAVED ", "TUNING_ERROR ")):
             self._receive_tuning(line)
             return
-        yaw_arm = re.fullmatch(r"YAW_TEST_ARMED (-?[0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5})", line)
+        yaw_arm = re.fullmatch(r"ANGLE_TEST_ARMED (-?[0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,4}) ([0-9]{1,5})", line)
         if yaw_arm:
             if self._disarming:
                 return
             if not (self._active_yaw_test and self._arming and tuple(map(int, yaw_arm.groups())) == self._requested_yaw
                     and self._context_ok()):
-                self._drop_connection("角速度测试确认与请求不一致，已断开停车")
+                self._drop_connection("角度保持测试确认与请求不一致，已断开停车")
                 return
             self._arming = False; self._armed = True; self._deadline = 0.0
             self._last_ack = self._last_tick = now
             self._arm_first_seq = self._seq + 1
             self._pending_drives.clear()
-            self.yaw_test_dialog.status_label.setText("板端已启用角速度测试；前进速度0、固定KP、速度PID不变。" +
+            self.yaw_test_dialog.status_label.setText("板端已记录本次零位，持续保持目标角度；到位不归零，停止测试才解除。" +
                 ("仅联调，实际PWM=0。" if self._service.endswith("_CHECK") else "动力已启用。"))
             self._send_drive(); self._refresh_controls()
             return
@@ -903,6 +922,18 @@ class TeleopPanel(QGroupBox):
             self._yaw_stamp = self._motor_stamp if valid else 0.0
             self._yaw_text = (f"角速度 °/s：目标 {target/100:+.2f} / 实测 {measured/100:+.2f}"
                               f" / 误差 {(target-measured)/100:+.2f}（目标上限±720°/s，右转为正）")
+            self._refresh_controls()
+            return
+        angle = re.fullmatch(r"ANGLE ([0-9]{1,18}) ([01]) (-?[0-9]{1,5}) (-?[0-9]{1,18})", line)
+        if angle and "_ANGLE" in self._service:
+            seq, valid, target, measured = map(int, angle.groups())
+            if seq < self._motor_seq:
+                return
+            if seq != self._motor_seq or not self._motor_stamp or abs(target) > 36000:
+                self._drop_connection("板端角度反馈格式错误，已断开停车")
+                return
+            self._angle_stamp = self._motor_stamp if valid else 0.0
+            self._angle_text = f"相对转角 °：目标 {target/100:+.2f} / 已转 {measured/100:+.2f} / 剩余 {(target-measured)/100:+.2f}"
             self._refresh_controls()
             return
         test_arm = re.fullmatch(r"SPEED_TEST_ARMED " + " ".join([r"([0-9]{1,6})"] * 4), line)
@@ -953,11 +984,11 @@ class TeleopPanel(QGroupBox):
                     self.speed_test_dialog.status_label.setText("板端速度环测试已停止；重新启动才输出。")
                 elif self._active_yaw_test and mode == 0:
                     self._active_yaw_test = self._armed = False
-                    self.yaw_test_dialog.status_label.setText("板端角速度测试已停止；重新启动才输出。")
+                    self.yaw_test_dialog.status_label.setText("板端角度保持已停止；重新启动才建立新零位。")
                 self._refresh_controls()
             self._motor_stamp = now - min(age / 1000.0 + now - self._motor_pending_at, 999)
             self._board_mode = mode
-            self._motor_text = f"板端指令PWM：左 {left:+d} / 右 {right:+d} · " + ("停车", "手动", "巡航", "独立速度环", "角速度测试")[mode]
+            self._motor_text = f"板端指令PWM：左 {left:+d} / 右 {right:+d} · " + ("停车", "手动", "巡航", "独立速度环", "转向测试")[mode]
             self._motor_text += f"\n轮速m/s：目标左{lt / 1000:+.3f}/右{rt / 1000:+.3f} · 实测左{lm / 1000:+.3f}/右{rm / 1000:+.3f}"
             if not powered:
                 self._motor_text += " · 只联调（实际PWM=0）"
@@ -994,7 +1025,7 @@ class TeleopPanel(QGroupBox):
             self._refresh_controls()
         elif line == "DISARMED":
             if self._active_yaw_test and self.yaw_test_dialog is not None:
-                self.yaw_test_dialog.status_label.setText("板端已确认停止角速度测试、PWM清零；巡航保存参数未改变。")
+                self.yaw_test_dialog.status_label.setText("板端已确认停止角度保持、PWM清零；巡航保存参数未改变。")
             if self._active_speed_test and self.speed_test_dialog is not None:
                 self.speed_test_dialog.status_label.setText("板端已确认停止测试、PWM清零；PID等待停车后自动保存。")
             self._armed = self._arming = self._disarming = False
@@ -1071,7 +1102,7 @@ class TeleopPanel(QGroupBox):
                 self.yaw_test_dialog.motor_label.setText(self.motor_label.text())
             if not self._motor_pending and now - self._motor_query_at >= 0.1:
                 self._motor_seq += 1
-                query = "GET_MOTOR_YAW" if "_YAW" in self._service else "GET_MOTOR"
+                query = "GET_MOTOR_ANGLE" if "_ANGLE" in self._service else "GET_MOTOR_YAW" if "_YAW" in self._service else "GET_MOTOR"
                 if self._write(f"{query} {self._motor_seq}\n"):
                     self._motor_pending = self._motor_query_at = now
                     self._motor_pending_at = now

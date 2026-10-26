@@ -82,6 +82,9 @@ void Controller::reset()
         last_deviation_px_ = 0.0;
         vision_loss_ns_ = last_vision_ns_ = 0;
         prediction_ns_ = 0; prediction_deviation_px_ = 0;
+        angle_hold_ = false;
+        angle_deg_ = angle_previous_rate_ = 0;
+        angle_previous_ns_ = 0;
     }
 bool Controller::configure_speed(double target_mps, double max_turn_mps, double turn_kp, int left_limit, int right_limit, double turn_kd, PidGains speed, TurnSchedule schedule)
 {
@@ -121,7 +124,19 @@ bool Controller::configure_yaw_test(double target, double kp, double kd)
         !std::isfinite(kp) || kp < 0 || kp > 150 || !std::isfinite(kd) || kd < 0 || kd > 50)
         return false;
     test_yaw_dps_ = target; test_yaw_kp_ = kp; test_yaw_kd_ = kd;
+    angle_hold_ = false;
     return true; // 测试值不覆盖巡航配置、分段增益和速度PID。
+}
+bool Controller::configure_angle_test(double target, double kp, double rate_limit, const Input& input, std::uint64_t now)
+{
+    if (!std::isfinite(target) || std::abs(target) > 360 || !std::isfinite(kp) || kp <= 0 || kp > 20 ||
+        !std::isfinite(rate_limit) || rate_limit < 1 || rate_limit > std::min(720.0, config_.max_yaw_dps) ||
+        !input.imu_valid || !fresh(input.imu_ns, now, 20000000) || !config_.gyro_z_sign ||
+        !std::isfinite(input.gyro_z_dps) || std::abs(input.gyro_z_dps) > 2000) return false;
+    angle_hold_ = true; angle_target_ = target; angle_kp_ = kp; angle_rate_limit_ = rate_limit;
+    angle_deg_ = 0; angle_previous_ns_ = now;
+    angle_previous_rate_ = input.gyro_z_dps * config_.gyro_z_sign;
+    return true; // 零位只在显式启动时建立，到位/拨动均不重置。
 }
 
 // 两轮独立增量式PID，增益共用，误差/PWM历史互不影响。
@@ -271,6 +286,16 @@ Output Controller::path_step(const Input& in, std::uint64_t now, bool yaw_test)
     }
     out.target_yaw_dps = yaw_test ? test_yaw_dps_ : limit(deviation * config_.vision_gain,
                               -config_.max_yaw_dps, config_.max_yaw_dps);
+    if (yaw_test && angle_hold_)
+    {
+        if (now < angle_previous_ns_ || now - angle_previous_ns_ > 20000000)
+        { out.status = Status::BadPeriod; reset(); return out; }
+        // 控制线程实际时间间隔梯形积分；新鲜IMU门控通过后才累计，不用网络/图像时间。
+        angle_deg_ += (angle_previous_rate_ + out.measured_yaw_dps) * 0.5 * (now - angle_previous_ns_) * 1e-9;
+        angle_previous_ns_ = now; angle_previous_rate_ = out.measured_yaw_dps;
+        out.angle_valid = true; out.target_angle_deg = angle_target_; out.angle_deg = angle_deg_;
+        out.target_yaw_dps = limit((angle_target_ - angle_deg_) * angle_kp_, -angle_rate_limit_, angle_rate_limit_);
+    }
     const double error = out.target_yaw_dps - out.measured_yaw_dps;
     out.yaw_error_dps = error;
     const double derivative = turn_initialized_ ? (error - turn_error_) / dt : 0;
@@ -368,8 +393,19 @@ const char* RemoteSession::speed_test(std::uint64_t now, double target, PidGains
 }
 const char* RemoteSession::yaw_test(std::uint64_t now, double target, double kp, double kd, const Config& saved)
 {
+    return start_turn_test(now, target, kp, kd, saved, 0, 0);
+}
+const char* RemoteSession::angle_test(std::uint64_t now, double target, double kp, double kd,
+                                     double angle_kp, double rate_limit, const Config& saved)
+{
+    if (!std::isfinite(angle_kp) || angle_kp <= 0 || !std::isfinite(kp) || kp <= 0) return "config";
+    return start_turn_test(now, target, kp, kd, saved, angle_kp, rate_limit);
+}
+const char* RemoteSession::start_turn_test(std::uint64_t now, double target, double kp, double kd,
+                                          const Config& saved, double angle_kp, double rate_limit)
+{
     std::lock_guard<std::mutex> lock(mutex_);
-    if ((armed_ && !yaw_test_) || manual_) return "busy";
+    if ((armed_ && (!yaw_test_ || angle_kp > 0 || latest_.angle_valid)) || manual_) return "busy";
     if (fatal_) return fault_;
     if (!fresh(updated_ns_, now, 20000000)) return "control_not_ready";
     if (!input_.imu_valid || !fresh(input_.imu_ns, now, 20000000) ||
@@ -379,8 +415,9 @@ const char* RemoteSession::yaw_test(std::uint64_t now, double target, double kp,
     if (!saved.gyro_z_sign) return "gyro_direction";
     // 首次进入采用板端保存值，应用目标时不重置速度环历史。
     if (!yaw_test_ && !controller_.configure(saved)) return "config";
-    if (!controller_.configure_yaw_test(target, kp, kd)) return "config";
-    if (!yaw_test_) { controller_.reset(); write_pwm(0, 0); }
+    if (!controller_.configure_yaw_test(angle_kp > 0 ? 0 : target, kp, kd)) return "config";
+    if (!yaw_test_) { controller_.reset(); write_pwm(0, 0); latest_ = Output{}; }
+    if (angle_kp > 0 && !controller_.configure_angle_test(target, angle_kp, rate_limit, input_, now)) return "config";
     left_limit_ = saved.left_limit; right_limit_ = saved.right_limit;
     armed_ = permitted_ = yaw_test_ = true; fault_ = nullptr;
     return nullptr;
@@ -411,6 +448,9 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
     }
     state.yaw_valid = latest_.yaw_valid && fresh(input_.imu_ns, now, 20000000);
     state.measured_yaw_dps = state.yaw_valid ? latest_.measured_yaw_dps : 0;
+    state.angle_valid = state.yaw_valid && armed_ && permitted_ && latest_.angle_valid;
+    if (state.angle_valid)
+    { state.target_angle_deg = latest_.target_angle_deg; state.angle_deg = latest_.angle_deg; }
     const auto sample = manual_ ? manual_ns_ : updated_ns_;
     // 停车后也报告控制样本年龄，避免采集线程停止后把旧轮速标成实时值。
     state.age_ms = sample && sample <= now ? (now - sample) / 1000000 : 999999;

@@ -65,6 +65,8 @@ struct Output
     double target_yaw_dps = 0.0;
     double measured_yaw_dps = 0.0;
     bool yaw_valid = false;
+    bool angle_valid = false;
+    double target_angle_deg = 0.0, angle_deg = 0.0;
     double yaw_error_dps = 0.0; // 目标减反馈，右转为正。
     double control_dt_s = 0.0; // 实际计算间隔；启动首拍采用0.005秒。
     double turn_mps = 0.0; // 正值右转：左轮目标速度增加，右轮减少。
@@ -86,6 +88,8 @@ struct MotorState
     double left_mps = 0.0, right_mps = 0.0;
     double target_yaw_dps = 0.0, measured_yaw_dps = 0.0;
     bool yaw_valid = false;
+    bool angle_valid = false;
+    double target_angle_deg = 0.0, angle_deg = 0.0;
 };
 
 // SDK 读数按其线数计算转/秒；本车为 1024 线、编码器/车轮 2.26、轮径 64 mm。
@@ -100,6 +104,8 @@ public:
     Output speed_test_step(const Input& input, std::uint64_t now_ns);
     Output yaw_test_step(const Input& input, std::uint64_t now_ns);
     bool configure_yaw_test(double target_dps, double kp, double kd);
+    bool configure_angle_test(double target_deg, double angle_kp, double rate_limit,
+                              const Input& input, std::uint64_t now_ns);
     bool configure_speed_test(double target_mps, PidGains speed, int left_limit, int right_limit);
     void reset();
     bool configure_speed(double target_mps, double max_turn_mps, double turn_kp = 3.0,
@@ -122,6 +128,10 @@ private:
     bool turn_initialized_ = false;
     double test_target_mps_ = 0.0;
     double test_yaw_dps_ = 0.0, test_yaw_kp_ = 0.0, test_yaw_kd_ = 0.0;
+    bool angle_hold_ = false;
+    double angle_target_ = 0, angle_kp_ = 0, angle_rate_limit_ = 0;
+    double angle_deg_ = 0, angle_previous_rate_ = 0;
+    std::uint64_t angle_previous_ns_ = 0;
     double last_deviation_px_ = 0.0;
     std::uint64_t vision_loss_ns_ = 0, last_vision_ns_ = 0;
     std::uint64_t prediction_ns_ = 0;
@@ -142,6 +152,8 @@ public:
     const char* arm_manual(int left_limit, int right_limit);
     const char* speed_test(std::uint64_t now, double target_mps, PidGains speed);
     const char* yaw_test(std::uint64_t now, double target_dps, double kp, double kd, const Config& saved);
+    const char* angle_test(std::uint64_t now, double target_deg, double kp, double kd,
+                          double angle_kp, double rate_limit, const Config& saved);
     const char* manual_drive(int left, int right, std::uint64_t now);
     MotorState motor_state(std::uint64_t now);
     const char* heartbeat();
@@ -150,6 +162,8 @@ public:
     void fail(const char* reason); // reason须为生命周期覆盖本对象的ASCII字面量。
     Output step(const Input& input, std::uint64_t now, bool period_ok = true);
 private:
+    const char* start_turn_test(std::uint64_t now, double target, double kp, double kd,
+                               const Config& saved, double angle_kp, double rate_limit);
     std::mutex mutex_;
     Controller controller_;
     bool drive_, armed_ = false, permitted_ = false;

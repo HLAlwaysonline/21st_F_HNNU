@@ -31,7 +31,7 @@ public:
         sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         assert(connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0);
         timeval timeout{2, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW");
+        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE");
     }
     ~Client() { close(fd); }
     void send_text(const std::string& s) { assert(send(fd, s.data(), s.size(), MSG_NOSIGNAL) == ssize_t(s.size())); }
@@ -97,6 +97,9 @@ int main(int argc, char** argv)
         {
         case teleop::CruiseAction::YawTest:
             return session.yaw_test(ns(), request.yaw100 / 100.0, request.kp100 / 100.0, request.kd1000 / 1000.0, config);
+        case teleop::CruiseAction::AngleTest:
+            return session.angle_test(ns(), request.angle100 / 100.0, request.kp100 / 100.0, request.kd1000 / 1000.0,
+                request.angle_kp100 / 100.0, request.rate_limit100 / 100.0, config);
         case teleop::CruiseAction::Arm:
             assert(request.use_saved);
             return session.arm(ns(),config.target_mps,config.max_turn_mps,config.turn.kp,

@@ -23,7 +23,7 @@ public:
         address.sin_port = htons(port); address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         assert(connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
         timeval timeout{2, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW");
+        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE");
     }
     ~Client() { close(fd); }
     void send_text(const std::string& value)
@@ -137,6 +137,8 @@ int main(int argc, char** argv)
         case teleop::CruiseAction::Stop: session.stop(); return nullptr;
         case teleop::CruiseAction::SpeedTest: return session.speed_test(ns(), request.speed_mmps / 1000.0, request.speed_gains);
         case teleop::CruiseAction::YawTest: return session.yaw_test(ns(), request.yaw100 / 100.0, request.kp100 / 100.0, request.kd1000 / 1000.0, config);
+        case teleop::CruiseAction::AngleTest: return session.angle_test(ns(), request.angle100 / 100.0, request.kp100 / 100.0,
+            request.kd1000 / 1000.0, request.angle_kp100 / 100.0, request.rate_limit100 / 100.0, config);
         case teleop::CruiseAction::Check: return session.fault(ns());
         case teleop::CruiseAction::Heartbeat: return session.heartbeat();
         default: return "mode";
@@ -208,6 +210,32 @@ int main(int argc, char** argv)
             assert(client.line() == "YAW_TEST_ARMED -72000 300 0"); wait_output(true);
         }
         wait_output(false);
+        {
+            Client client(port); client.send_text("ANGLE_TEST 9000 300 0 100 2000\n");
+            assert(client.line() == "ANGLE_TEST_ARMED 9000 300 0 100 2000"); wait_output(true);
+            client.send_text("GET_MOTOR_ANGLE 1\n");
+            assert(client.line().find(" 4 1 ") != std::string::npos);
+            assert(client.line() == "YAW 1 1 2000 0");
+            assert(client.line() == "ANGLE 1 1 9000 0");
+            client.send_text("TEST_KEEP 1\n"); assert(client.line() == "ACK 1");
+            std::this_thread::sleep_for(std::chrono::milliseconds(380));
+            assert(client.line() == "STOPPED timeout"); wait_output(false);
+            client.send_text("TEST_KEEP 2\n"); assert(client.line() == "STOPPED timeout");
+            client.send_text("ANGLE_TEST 0 300 0 100 2000\n");
+            assert(client.line() == "ANGLE_TEST_ARMED 0 300 0 100 2000");
+            client.send_text("DISARM\n"); assert(client.line() == "DISARMED");
+        }
+        {
+            Client client(port); client.send_text("ANGLE_TEST -9000 300 0 100 2000\n");
+            assert(client.line() == "ANGLE_TEST_ARMED -9000 300 0 100 2000"); wait_output(true);
+        }
+        wait_output(false);
+        for (const auto& bad : {"ANGLE_TEST 36001 300 0 100 2000", "ANGLE_TEST 0 0 0 100 2000",
+             "ANGLE_TEST 0 300 0 0 2000", "ANGLE_TEST 0 300 0 100 72001", "ANGLE_TEST 0 300 0 100 2000 extra"})
+        {
+            Client client(port); client.send_text(std::string(bad) + "\n");
+            assert(client.line() == "ERROR angle_parameters"); wait_output(false);
+        }
         for (const auto& bad : {"YAW_TEST 72001 300 0", "YAW_TEST -72001 300 0", "YAW_TEST 0 15001 0", "YAW_TEST 0 -1 0", "YAW_TEST 0 300 50001", "YAW_TEST 0 300 0 extra"})
         {
             Client client(port); client.send_text(std::string(bad) + "\n");

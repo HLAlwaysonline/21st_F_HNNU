@@ -12,7 +12,7 @@ namespace teleop
 // VH2 通过 IP 连接，无配对码；初始电机 PWM 为 0，须 ARM 并持续发送 DRIVE 心跳。
 bool run_with_vision();
 
-enum class CruiseAction { Stop, Arm, Heartbeat, Check, ArmManual, ManualDrive, SpeedTest, YawTest };
+enum class CruiseAction { Stop, Arm, Heartbeat, Check, ArmManual, ManualDrive, SpeedTest, YawTest, AngleTest };
 // 回调返回稳定的ASCII拒绝原因；空指针表示接受。不会在网络线程运行PID。
 struct ControlRequest
 {
@@ -23,6 +23,7 @@ struct ControlRequest
     int left_limit = 5000, right_limit = 5000;
     int left = 0, right = 0;
     int yaw100 = 0;
+    int angle100 = 0, angle_kp100 = 100, rate_limit100 = 2000;
     bool use_saved = false; // 新协议启动只采用板端已保存的完整参数。
 };
 using CruiseCommand = std::function<const char*(const ControlRequest&)>;

@@ -170,6 +170,7 @@ class ControlServer
             armed_ = false;
             cruise_active_ = false;
             test_active_ = false;
+            angle_active_ = false;
         }
 
         void disconnect()
@@ -228,7 +229,7 @@ class ControlServer
             incoming_.clear();
             outgoing_ = "VH2 READY " + std::to_string(kMaxPwm) + " 300" +
                 (cruise_ ? (read_settings_ && write_settings_ ?
-                    (drive_ ? " CONTROL_AUTO_SPEED_GS_TEST_YAW\n" : " CONTROL_AUTO_SPEED_GS_TEST_YAW_CHECK\n") :
+                    (drive_ ? " CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE\n" : " CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK\n") :
                     (drive_ ? " CONTROL_AUTO_SPEED\n" : " CONTROL_AUTO_SPEED_CHECK\n")) : "\n");
             last_sequence_ = 0;
             if (!cruise_active_) neutral();
@@ -262,9 +263,33 @@ class ControlServer
 
         void command(const std::string& line)
         {
+            if (cruise_ && read_settings_ && write_settings_ && line.compare(0, 10, "ANGLE_TEST") == 0)
+            {
+                if (armed_ || cruise_active_) { fail("must_disarm"); return; }
+                std::istringstream input(line);
+                std::string verb, target, kp, kd, ap, rate, extra;
+                int angle100 = 0, kp100 = 0;
+                std::uint64_t kd1000 = 0, ap100 = 0, rate100 = 0;
+                if (!(input >> verb >> target >> kp >> kd >> ap >> rate) || verb != "ANGLE_TEST" || (input >> extra) ||
+                    !parse_kp(target, angle100, 36000) || !parse_kp(kp, kp100) || kp100 <= 0 ||
+                    (kd != "0" && !parse_sequence(kd, kd1000)) || kd1000 > 50000 ||
+                    !parse_sequence(ap, ap100) || ap100 > 2000 ||
+                    !parse_sequence(rate, rate100) || rate100 < 100 || rate100 > 72000)
+                { fail("angle_parameters"); return; }
+                ControlRequest request(CruiseAction::AngleTest);
+                request.angle100 = angle100; request.kp100 = kp100; request.kd1000 = static_cast<int>(kd1000);
+                request.angle_kp100 = static_cast<int>(ap100); request.rate_limit100 = static_cast<int>(rate100);
+                if (const char* reason = cruise_(request))
+                { neutral(); stopped_reason_ = reason; outgoing_ += std::string("STOPPED ") + reason + "\n"; return; }
+                armed_ = test_active_ = angle_active_ = true; stopped_reason_ = nullptr;
+                last_command_ms_ = now_ms();
+                outgoing_ += "ANGLE_TEST_ARMED " + std::to_string(angle100) + " " + std::to_string(kp100) + " " +
+                    std::to_string(kd1000) + " " + std::to_string(ap100) + " " + std::to_string(rate100) + "\n";
+                return;
+            }
             if (cruise_ && read_settings_ && write_settings_ && line.compare(0, 8, "YAW_TEST") == 0)
             {
-                if (cruise_active_ || (armed_ && !test_active_)) { fail("must_disarm"); return; }
+                if (angle_active_ || cruise_active_ || (armed_ && !test_active_)) { fail("must_disarm"); return; }
                 std::istringstream input(line);
                 std::string verb, target, kp, kd, extra;
                 int yaw100 = 0, kp100 = 0;
@@ -342,7 +367,7 @@ class ControlServer
                 std::istringstream query(line);
                 std::string verb, sequence, extra;
                 std::uint64_t seq = 0;
-                if (!(query >> verb >> sequence) || (verb != "GET_MOTOR" && verb != "GET_MOTOR_YAW") || (query >> extra) ||
+                if (!(query >> verb >> sequence) || (verb != "GET_MOTOR" && verb != "GET_MOTOR_YAW" && verb != "GET_MOTOR_ANGLE") || (query >> extra) ||
                     !parse_sequence(sequence, seq)) { fail("motor_query"); return; }
                 const auto state = read_motor_();
                 if (!std::isfinite(state.left_mps) || !std::isfinite(state.right_mps))
@@ -355,10 +380,14 @@ class ControlServer
                     " " + std::to_string(std::lround(state.right_target_mps * 1000)) +
                     " " + std::to_string(std::lround(state.left_mps * 1000)) +
                     " " + std::to_string(std::lround(state.right_mps * 1000)) + "\n";
-                if (verb == "GET_MOTOR_YAW" && read_settings_ && write_settings_)
+                if ((verb == "GET_MOTOR_YAW" || verb == "GET_MOTOR_ANGLE") && read_settings_ && write_settings_)
                     outgoing_ += "YAW " + std::to_string(seq) + " " + std::to_string(int(state.yaw_valid)) +
                         " " + std::to_string(std::lround(state.target_yaw_dps * 100)) +
                         " " + std::to_string(std::lround(state.measured_yaw_dps * 100)) + "\n";
+                if (verb == "GET_MOTOR_ANGLE" && read_settings_ && write_settings_)
+                    outgoing_ += "ANGLE " + std::to_string(seq) + " " + std::to_string(int(state.angle_valid)) +
+                        " " + std::to_string(std::lround(state.target_angle_deg * 100)) +
+                        " " + std::to_string(std::lround(state.angle_deg * 100)) + "\n";
                 return;
             }
             if (line == "DISARM")
@@ -509,6 +538,7 @@ class ControlServer
         bool armed_ = false;
         bool cruise_active_ = false;
         bool test_active_ = false; // 独立轮速调试需要心跳，断连即停车，不依赖摄像头。
+        bool angle_active_ = false;
         const char* stopped_reason_ = nullptr;
         std::uint64_t last_sequence_ = 0;
         std::int64_t last_command_ms_ = 0;

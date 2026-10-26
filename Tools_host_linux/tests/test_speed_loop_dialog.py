@@ -117,37 +117,58 @@ class SpeedLoopDialogTests(unittest.TestCase):
         self.panel.connect_button.click()
         self.assertIn("未连接", self.panel.yaw_label.text())
 
-    def test_yaw_targets_fixed_speed_pid_and_close(self):
+    def test_angle_targets_fixed_speed_pid_and_close(self):
         self.dialog.close()
         saved = self.panel._board_tuning
         self.panel.yaw_test_button.click()
         yaw = self.panel.yaw_test_dialog
         self.assertFalse(self.panel._armed)
-        self.assertEqual(yaw.values(), (0, 0, 0))
-        yaw.kp_spin.setValue(3)
-        self.assertEqual((yaw.target_spin.minimum(), yaw.target_spin.maximum()), (-720, 720))
-        for target in (0, 20, 0, -20, 0, 720, -720, 0):
+        self.assertEqual(yaw.values(), (0, 300, 0, 100, 2000))
+        self.assertEqual((yaw.target_spin.minimum(), yaw.target_spin.maximum()), (-360, 360))
+        for index, target in enumerate((0, 90, -90, 360, -360, 0)):
             yaw.target_spin.setValue(target)
             yaw.apply_button.click()
             self.wait(lambda: self.panel._armed and not self.panel._arming and self.panel._board_mode == 4)
-            self.wait(lambda: f"目标 {target:+.2f}" in yaw.yaw_label.text())
+            self.wait(lambda: f"目标 {target:+.2f}" in yaw.angle_label.text())
+            rate = max(-20, min(20, target))
+            self.wait(lambda: f"目标 {rate:+.2f}" in yaw.yaw_label.text())
             self.assertEqual(self.panel.yaw_label.text(), yaw.yaw_label.text())
-            expected = max(-saved[1] / 1000, min(saved[1] / 1000, target * .003))
+            expected = rate * .003
             right = -expected if expected else 0.0
             self.wait(lambda: f"目标左{expected:+.3f}/右{right:+.3f}" in yaw.motor_label.text())
+            self.assertFalse(yaw.apply_button.isEnabled()) # 运行时不能重置参考朝向。
+            self.assertFalse(yaw.target_spin.isEnabled())
+            self.assertTrue(all(not b.isEnabled() for b in yaw.target_buttons))
             self.assertEqual(self.panel._board_tuning, saved)
             self.assertFalse(self.panel._tuning_dirty)
-        self.assertIn("实测 +0.00", yaw.yaw_label.text())
+            if index < 5:
+                yaw.stop_button.click()
+                self.wait(lambda: not self.panel._disarming and self.panel._board_mode == 0)
+        QTest.qWait(500)
+        self.assertTrue(self.panel._armed) # 目标0到位后仍保持。
+        seq = self.panel._motor_seq
+        self.panel._handle_line(f"ANGLE {seq} 1 0 1000")
+        self.assertIn("已转 +10.00 / 剩余 -10.00", yaw.angle_label.text())
+        self.assertTrue(self.panel._armed)
+        self.panel._angle_stamp = time.monotonic() - 1
+        self.panel._refresh_controls()
+        self.assertIn("数据过期", yaw.angle_label.text())
+        self.assertNotIn("+10.00", yaw.angle_label.text())
         self.assertFalse(self.panel.arm_button.isEnabled())
         self.assertFalse(self.panel.speed_test_button.isEnabled())
         self.assertTrue(all(not b.isEnabled() for b in self.panel.direction_buttons.values()))
-        self.panel._yaw_stamp = time.monotonic() - 1
-        self.panel._refresh_controls()
-        self.assertIn("数据过期", yaw.yaw_label.text())
         yaw.close()
         self.wait(lambda: not self.panel._armed and not self.panel._disarming and self.panel._board_mode == 0)
         self.assertEqual(self.panel._board_tuning, saved)
         self.assertIn("PWM清零", yaw.status_label.text())
+
+    def test_angle_zero_rate_kp_never_starts(self):
+        self.dialog.close(); self.panel.yaw_test_button.click()
+        yaw = self.panel.yaw_test_dialog
+        yaw.kp_spin.setValue(0); yaw.apply_button.click()
+        QTest.qWait(100)
+        self.assertFalse(self.panel._armed)
+        self.assertIn("KP大于0", yaw.status_label.text())
 
     def test_yaw_disconnect_requires_restart_and_space_stops(self):
         self.dialog.close(); self.panel.yaw_test_button.click()

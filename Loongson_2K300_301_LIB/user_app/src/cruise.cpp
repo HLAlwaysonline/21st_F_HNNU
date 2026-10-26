@@ -129,6 +129,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                   << " Z原轴(dps)=" << snapshot.z_dps
                   << " 角速度目标/反馈=" << out.target_yaw_dps << '/' << out.measured_yaw_dps
                   << " 角速度误差(dps)=" << out.yaw_error_dps
+                  << " 角度保持/目标/已转(deg)=" << out.angle_valid << '/' << out.target_angle_deg << '/' << out.angle_deg
                   << " 目标车速(m/s)=" << out.target_mps << " 转向速度上限(m/s)=" << out.max_turn_mps
                   << " 转向KP=" << out.turn_kp
                   << " 转向KD=" << out.turn_kd
@@ -258,6 +259,10 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     case teleop::CruiseAction::YawTest:
                         return session.yaw_test(now_ns(), request.yaw100 / 100.0,
                             request.kp100 / 100.0, request.kd1000 / 1000.0, saved_config);
+                    case teleop::CruiseAction::AngleTest:
+                        return session.angle_test(now_ns(), request.angle100 / 100.0,
+                            request.kp100 / 100.0, request.kd1000 / 1000.0,
+                            request.angle_kp100 / 100.0, request.rate_limit100 / 100.0, saved_config);
                     case teleop::CruiseAction::Heartbeat: return session.heartbeat();
                     case teleop::CruiseAction::Check: return session.fault(now_ns());
                     case teleop::CruiseAction::Stop: session.stop(); return nullptr;
