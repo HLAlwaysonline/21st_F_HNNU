@@ -41,6 +41,7 @@ int main()
                 assert(out.status == Status::VisionGrace);
                 assert(out.vision_loss_deadline_ns == start + timeout);
                 assert(out.target_mps > 0 && out.target_mps <= previous);
+                assert(out.max_turn_mps == config.max_turn_mps);
                 previous = out.target_mps;
             }
         }
@@ -71,10 +72,29 @@ int main()
             {
                 assert(out.status == Status::VisionGrace && out.target_yaw_dps == 30);
                 assert(out.vision_loss_deadline_ns == start + timeout);
-                assert(out.target_mps <= config.target_mps && out.max_turn_mps <= config.max_turn_mps);
+                assert(out.target_mps <= config.target_mps && out.max_turn_mps == config.max_turn_mps);
             }
             else assert(out.status == Status::BadVision && out.left_pwm == 0 && out.right_pwm == 0);
         }
+    }
+    // 缓降不削弱左右转向：接近截止仍能打满原差速，内轮允许反转。
+    for(int side:{-1,1}) for(bool predicted:{false,true})
+    {
+        Controller turning(config); auto real=sample(start); real.deviation_px=side*100;
+        turning.step(real,start);
+        for(std::uint64_t elapsed=tick;elapsed<timeout;elapsed+=tick)
+        {
+            auto input=sample(start+elapsed,predicted); input.vision_predicted=predicted;
+            input.deviation_px=side*100;
+            const auto out=turning.step(input,start+elapsed);
+            assert(out.status==Status::VisionGrace && out.max_turn_mps==config.max_turn_mps);
+            assert(std::abs(out.turn_mps-side*config.max_turn_mps)<1e-12);
+            assert(std::abs(out.left_target_mps-out.right_target_mps-2*out.turn_mps)<1e-12);
+            if(elapsed==timeout-tick) assert(out.target_mps<0.01 &&
+                (side>0?out.right_target_mps:out.left_target_mps)<0);
+        }
+        const auto stopped=turning.step(sample(start+timeout,false),start+timeout);
+        assert(stopped.status==Status::BadVision && !stopped.left_pwm && !stopped.right_pwm);
     }
     {
         Controller predicted(config); auto real=sample(start); real.deviation_px=10;

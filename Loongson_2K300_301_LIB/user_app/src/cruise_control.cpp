@@ -271,7 +271,7 @@ Output Controller::path_step(const Input& in, std::uint64_t now, bool yaw_test)
         const double scale = double(out.vision_loss_deadline_ns - now) /
             double(out.vision_loss_deadline_ns - vision_loss_ns_);
         out.target_mps = config_.target_mps * scale;
-        out.max_turn_mps = config_.max_turn_mps * scale;
+        // 缓降只减前进速度；差速上限不随剩余时间降低，保留救弯能力。
     }
 
     const double dt = previous_ns_ ? (now - previous_ns_) * 1e-9 : 0.005;
