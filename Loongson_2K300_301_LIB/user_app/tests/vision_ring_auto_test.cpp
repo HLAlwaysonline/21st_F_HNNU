@@ -33,11 +33,18 @@ int main(int argc,char**argv)
         feed(216);const auto turn=feed(216);
         assert(turn.status.stage==RingPatchStage::EntryTurn && turn.reason==RingFrameReason::Blocked);
         assert(turn.patch.points.empty()); // ROI固定下角是黑区，不能硬画。
-        feed(221);assert(feed(221).status.stage==RingPatchStage::Inside);
-        feed(235);feed(235);assert(feed(235).status.stage==RingPatchStage::ExitApproach);
-        feed(241);assert(feed(241).status.stage==RingPatchStage::Leaving);
-        for(int i=0;i<3;++i)assert(feed(260).status.stage==RingPatchStage::Leaving);
-        feed(260);feed(260);assert(feed(260).status.stage==RingPatchStage::Normal);
+        // 必须回放角点近移/离场的中间帧；稀疏跳过运动证据不能作为新阶段的正例。
+        bool inside=false,approach=false,leaving=false;
+        for (int n=217;n<=260;++n)
+        {
+            const auto f=feed(n);
+            inside|=f.status.stage==RingPatchStage::Inside;
+            approach|=f.status.stage==RingPatchStage::ExitApproach;
+            leaving|=f.status.stage==RingPatchStage::Leaving;
+            if (f.status.stage==RingPatchStage::Leaving)
+                assert(f.follow_boundary==(mirror?RingSide::Left:RingSide::Right));
+        }
+        assert(inside && approach && leaving && machine.status().stage==RingPatchStage::Normal);
         machine.reset();assert(machine.status().stage==RingPatchStage::Normal && machine.status().side==RingSide::None);
         // 重复/倒退时间戳、无起点图像不构成阶段事件；长断流后也不能把消失当作出环。
         auto b=read(118);if(mirror)cv::flip(b,b,1);

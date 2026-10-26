@@ -33,9 +33,11 @@ public:
 private:
     RingPatchStatus status_;
     bool timed_=false, confirming_=false, saw_inner_=false, inner_progress_=false, saw_outer_near_=false;
-    std::uint64_t last_ms_=0, confirm_ms_=0, inner_ms_=0, outer_ms_=0;
+    bool outer_progress_=false, exit_progress_=false;
+    std::uint64_t last_ms_=0, confirm_ms_=0, inner_ms_=0, outer_ms_=0, exit_ms_=0;
     RingSide confirming_side_=RingSide::None;
     int entry_inner_y_=-1;
+    int entry_outer_y_=-1;
 };
 
 struct RingPatchFeatures
@@ -66,10 +68,11 @@ struct RingPatchFrame
     RingFrameReason reason=RingFrameReason::BadInput;
     cv::Point blocked{-1,-1};
     bool transitioned=false;
+    RingSide follow_boundary=RingSide::None; // 出环选侧策略；不代表边界/中线有效。
 };
 
 // 给定状态和特征点，生成补线候选；缺点即拒绝，不缓存旧点、不修改二值图或实测轮廓。
-// 当前ROI：start.y=92、top_y=25；状态2取实测外侧起扫点→内侧V，其余固定角点取ROI角点。
+// 当前ROI：start.y=92、top_y=25；状态2取外侧实测起点→内V，出环取外侧实测起点→外V/断裂。
 // Ready只表示线段几何成立，不表示中线可用，更不授权动力输出。
 RingPatch make_ring_patch(const RingPatchStatus& status, const RingPatchFeatures& features,
     const StartLine& start, cv::Size image_size, int top_y);

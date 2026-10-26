@@ -84,8 +84,9 @@ RingPatch make_ring_patch(const RingPatchStatus& status, const RingPatchFeatures
         if (f.outer_break == cv::Point(-1, -1)) { patch.reason = RingPatchReason::NoPatch; return patch; }
         from = f.outer_break; to = inner_far; patch.boundary = outer;
         break;
-    case RingPatchStage::Leaving: // 图1.14：ROI内侧近角→内侧断裂点。
-        from = inner_near; to = f.inner_break; patch.boundary = inner;
+    case RingPatchStage::Leaving: // 最新要求：左环跟右边，右环跟左边；不用固定画框近角。
+        from = {left ? start.right_x : start.left_x, start.y};
+        to = f.outer_v.x>=0 ? f.outer_v : f.outer_break; patch.boundary = outer;
         break;
     case RingPatchStage::Normal:
     case RingPatchStage::ExitApproach: // 状态6依靠正常巡线，不强制补线。
@@ -341,8 +342,8 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
     if (timed_ && now-last_ms_>500)
     {
         // 断流不等于V消失：清掉时序证据、保留阶段；必须重新观测后才能继续。
-        confirming_=saw_inner_=inner_progress_=saw_outer_near_=false;
-        entry_inner_y_=-1;
+        confirming_=saw_inner_=inner_progress_=saw_outer_near_=outer_progress_=exit_progress_=false;
+        entry_inner_y_=entry_outer_y_=-1;
     }
     timed_=true;last_ms_=now;
     const int scale=binary.cols/160;
@@ -375,7 +376,8 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
         ap=lc?std::move(l):std::move(r);
         if (!confirm(true,side)) { frame.reason=RingFrameReason::Ordinary;return frame; }
         this->start(side);confirming_=false;
-        saw_inner_=inner_progress_=saw_outer_near_=false;entry_inner_y_=-1;
+        saw_inner_=inner_progress_=saw_outer_near_=outer_progress_=exit_progress_=false;
+        entry_inner_y_=entry_outer_y_=-1;
         frame.transitioned=true;
     }
     else if (status_.stage==RingPatchStage::FirstSeen)
@@ -427,6 +429,19 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
         }
     }
     if (ov) { outer_ms_=now;if (f.outer_v.y>=start.y-26*scale) saw_outer_near_=true; }
+    // 同一个外侧角点先向近端移动，再经过起扫区域；不能用另一侧V重现来触发出环。
+    // 记录阶段内的位移证据，暂停图像不会仅因计时而走完多个状态。
+    const auto moving_outer=f.outer_v.x>=0?f.outer_v:f.outer_break;
+    if ((status_.stage==RingPatchStage::Inside || status_.stage==RingPatchStage::ExitApproach) && moving_outer.x>=0)
+    {
+        outer_ms_=now;
+        if (entry_outer_y_<0) entry_outer_y_=moving_outer.y;
+        if (moving_outer.y>=entry_outer_y_+6*scale && moving_outer.y>=start.y-20*scale)
+            outer_progress_=true;
+    }
+    if ((status_.stage==RingPatchStage::Inside || status_.stage==RingPatchStage::ExitApproach) && entry_outer_y_>=0 &&
+        f.outer_break.y>=entry_outer_y_+12*scale && f.outer_break.y>=start.y-8*scale)
+    { exit_progress_=true;exit_ms_=now; }
     const auto reaches=[&](const BorderTrace& border) {
         const auto n=observed_border_size(border);
         if (n<8u*scale) return false;
@@ -436,6 +451,13 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
     };
     const bool recovered=reaches(left) && reaches(right);
     const auto& outer=ring_left?right:left;
+    if ((status_.stage==RingPatchStage::Inside || status_.stage==RingPatchStage::ExitApproach) &&
+        outer_progress_ && !ov && f.outer_break.x<0 && reaches(outer))
+    {
+        // 角点也可能从外侧画框离场，而非经过底行；须同时看到外侧近端到框和远端恢复。
+        const int seed=ring_left?start.right_x:binary.cols-1-start.left_x;
+        if (seed>=binary.cols-1-8*scale) { exit_progress_=true;exit_ms_=now; }
+    }
     bool event=false;
     switch (status_.stage)
     {
@@ -443,8 +465,8 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
     case RingPatchStage::InitialEntry: event=inner_progress_ && saw_inner_ && now-inner_ms_<=250;break;
     case RingPatchStage::FirstExit: event=!iv && ov;break;
     case RingPatchStage::EntryTurn: event=ov && saw_outer_near_;break;
-    case RingPatchStage::Inside: event=!ov && saw_outer_near_ && now-outer_ms_>=200 && reaches(outer);break;
-    case RingPatchStage::ExitApproach: event=iv;break;
+    case RingPatchStage::Inside: event=outer_progress_ && now-outer_ms_<=250;break;
+    case RingPatchStage::ExitApproach: event=exit_progress_ && now-exit_ms_<=250;break;
     case RingPatchStage::Leaving: event=!iv && saw_inner_ && now-inner_ms_>=500 && recovered;break;
     case RingPatchStage::Normal: break;
     }
@@ -455,10 +477,34 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
         advance(next);confirming_=false;frame.transitioned=true;
         if (next==RingPatchStage::InitialEntry) { entry_inner_y_=f.inner_v.y;inner_progress_=false; }
         if (next==RingPatchStage::EntryTurn) saw_outer_near_=false;
+        if (next==RingPatchStage::Inside)
+        { entry_outer_y_=f.outer_v.y;outer_progress_=exit_progress_=false; }
+        if (next==RingPatchStage::ExitApproach && exit_progress_ && now-exit_ms_<=250)
+        {
+            // 低采样率下断裂点可能在阶段5去抖期间已到近端；续接已观测事件，不等它重现。
+            confirming_=true;confirming_side_=status_.side;confirm_ms_=now;
+        }
         if (next==RingPatchStage::Leaving) { saw_inner_=iv;inner_ms_=now; }
-        if (next==RingPatchStage::Normal) saw_inner_=inner_progress_=saw_outer_near_=false;
+        if (next==RingPatchStage::Normal)
+        { saw_inner_=inner_progress_=saw_outer_near_=outer_progress_=exit_progress_=false;entry_outer_y_=-1; }
+    }
+    if (status_.stage==RingPatchStage::Leaving)
+    {
+        if (f.outer_v.y<start.y-26*scale) f.outer_v={-1,-1};
+        if (f.outer_break.y<start.y-26*scale) f.outer_break={-1,-1};
     }
     frame.status=status_;frame.features=f;
+    if (status_.stage==RingPatchStage::Leaving)
+    {
+        frame.follow_boundary=ring_left?RingSide::Right:RingSide::Left;
+        if (f.outer_v.x<0 && f.outer_break.x<0)
+        {
+            // 只续接刚经过近端的角点；远处新支路的V不应再次引导入环。
+            // 实测外边界连续时直接使用，不为“有绿线”强造一条补线。
+            frame.reason=reaches(outer)?RingFrameReason::Ordinary:RingFrameReason::UntrustedBorder;
+            return frame;
+        }
+    }
     if (status_.stage==RingPatchStage::FirstSeen || status_.stage==RingPatchStage::InitialEntry)
     {
         // 离线阶段复用已验证入口，不削弱AP/阶段2的外侧连续/直线保护。
