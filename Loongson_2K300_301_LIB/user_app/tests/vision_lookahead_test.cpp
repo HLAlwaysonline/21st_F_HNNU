@@ -1,0 +1,79 @@
+#include "vision_lookahead.hpp"
+#include <algorithm>
+#include <cassert>
+#include <iostream>
+
+int main()
+{
+    using namespace vision;
+    cv::Mat image(120,160,CV_8UC1,cv::Scalar(0));
+    image.colRange(20,141).setTo(255);
+    StartLine start{true,92,60,100};
+    auto config=camera_debug_config();
+    assert(adaptive_lookahead_config(config) && config.lookahead==37);
+    BorderTrace none;
+    const std::vector<cv::Point2f> points;
+    const std::vector<BorderTurn> turns;
+    const std::vector<CornerType> types;
+    const GuidanceBorder missing{none,points,turns,types};
+    const auto trace=[](int slope, int last) {
+        RoadTrace t;
+        for(int y=92;y>=last;--y) {
+            const int x=80+slope*std::max(0,55-y);
+            t.left.emplace_back(x-20,y); t.right.emplace_back(x+20,y);
+            t.center.emplace_back(x,y);
+        }
+        return t;
+    };
+    AdaptiveLookahead adaptive;
+    CrossTracker tracker;
+    CrossStraightPath cross;
+    std::uint64_t frame=0;
+    const auto run=[&](const cv::Mat& binary,const RoadTrace& t) {
+        ++frame;
+        auto p=adaptive.select(binary,start,t,tracker,cross,missing,missing,{},{},config,frame,frame*11,25);
+        assert(p.result.target_y>=45 && p.result.target_y<=55);
+        return p;
+    };
+    // 直线逐帧恢复45，前瞻不裁中线；目标变化不使用旧偏差。
+    for(int y=54;y>=45;--y) {
+        const auto p=run(image,trace(0,25));
+        assert(p.result.valid && p.result.target_y==y && p.center.back().y==25);
+    }
+    const auto turn=run(image,trace(1,45));
+    assert(turn.result.valid && turn.result.target_y==55);
+    assert(run(image,trace(-1,45)).result.target_y==55); // 左右对称。
+    assert(run(image,trace(0,25)).result.target_y==54);
+    assert(run(image,trace(0,50)).result.target_y==55); // 远端中线不足。
+    // trace仍报告远端时，实际白通道在52行中断：重新核验55可用，不越过黑区。
+    for(int i=0;i<10;++i) run(image,trace(0,25));
+    auto blocked=image.clone(); blocked.row(52).setTo(0);
+    const auto near=run(blocked,trace(0,25));
+    assert(near.result.valid && near.result.target_y==55 && near.center.back().y==53);
+    for(int pixel:{kRoadBlack,kRoadInvalid}) {
+        auto invalid=image.clone(); invalid.row(60).setTo(pixel);
+        assert(!run(invalid,trace(0,25)).result.valid); // 55也不可达，不放宽保护。
+    }
+    // 真正的缺上角十字：同帧提取角点，不能用动态前瞻绕过未知出口。
+    cv::Mat junction(120,160,CV_8UC1,cv::Scalar(0));
+    junction.rowRange(50,120).colRange(60,101).setTo(255);
+    junction.rowRange(50,69).setTo(255);
+    const auto seed=find_start_line(junction,27,6);
+    BorderTrace l,r; trace_borders(junction,seed,l,r,25);
+    const auto lp=process_border(l,junction.size()),rp=process_border(r,junction.size());
+    const auto lc=find_corner_candidates(calculate_border_turns(lp),true);
+    const auto rc=find_corner_candidates(calculate_border_turns(rp),false);
+    const auto lt=classify_corners(lp,lc),rt=classify_corners(rp,rc);
+    const auto observed=make_road_trace(l,r,lp,rp,seed,160,config,25);
+    CrossTracker jt; CrossStraightPath jc; AdaptiveLookahead ja;
+    const auto refused=ja.select(junction,seed,observed,jt,jc,{l,lp,lc,lt},{r,rp,rc,rt},
+        {},{},config,1,1000,25);
+    assert(jc.candidate && jc.reason==CrossReason::NoUpper && !refused.result.valid);
+    const auto empty=run(image,{});
+    assert(!empty.result.valid && empty.result.frame==frame);
+    start.valid=false;
+    assert(!run(image,trace(0,25)).result.valid);
+    config.bottom_skip=64;
+    assert(!adaptive_lookahead_config(config)); // 起扫55不能覆盖45～55完整范围。
+    std::cout<<"PASS: adaptive 45..55, immediate near/gradual far, current white/cross guards\n";
+}

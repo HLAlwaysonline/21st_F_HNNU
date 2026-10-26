@@ -1,4 +1,5 @@
 #include "vision_debug_server.hpp"
+#include "vision_lookahead.hpp"
 
 #include <arpa/inet.h>
 #include <poll.h>
@@ -65,7 +66,7 @@ DebugServer::DebugServer(std::atomic<bool>& app_running, std::string config_path
             config_path_ = path.substr(0, path.find_last_of('/')) + "/vision_params.conf";
         }
     }
-    config_.lookahead = 0; // 无保存文件时未设置，绝不悄悄恢复固定65行。
+    adaptive_lookahead_config(config_);
     DebugConfig saved;
     std::ifstream file(config_path_);
     std::string tag, extra;
@@ -74,8 +75,10 @@ DebugServer::DebugServer(std::atomic<bool>& app_running, std::string config_path
              >> saved.max_shift >> saved.lookahead >> saved.cross_expand >> saved.ring_expand >> saved.stable_limit)
     {
         saved.auto_threshold = automatic == 1;
-        if (tag == "VISION_PARAMS" && version == 3 && (automatic == 0 || automatic == 1) &&
-            !(file >> extra) && valid_debug_config(saved, kCameraHeight)) config_ = saved;
+        if (tag == "VISION_PARAMS" && (version == 3 || version == 4) && (automatic == 0 || automatic == 1) &&
+            !(file >> extra) && valid_debug_config(saved, kCameraHeight) &&
+            (version == 3 || saved.lookahead == kCameraHeight - 1 - saved.bottom_skip - kLookaheadNearY) &&
+            adaptive_lookahead_config(saved)) config_ = saved;
     }
     applied_config_ = config_;
 }
@@ -84,7 +87,7 @@ bool DebugServer::save_config(const DebugConfig& c)
 {
     if (config_path_.empty()) return false;
     std::ostringstream out;
-    out << "VISION_PARAMS 3 " << c.threshold << ' ' << int(c.auto_threshold) << ' '
+    out << "VISION_PARAMS 4 " << c.threshold << ' ' << int(c.auto_threshold) << ' '
         << c.bottom_skip << ' ' << c.min_width << ' ' << c.max_shift << ' ' << c.lookahead << ' '
         << c.cross_expand << ' ' << c.ring_expand << ' ' << c.stable_limit << '\n';
     const auto data = out.str(), temp = config_path_ + ".tmp";
@@ -181,7 +184,7 @@ bool DebugServer::send_state(int client)
         path = latest_path_;
         }
         std::ostringstream out;
-        out << "STATE 3 " << d.frame << ' ' << d.threshold_used << ' '
+        out << "STATE 4 " << d.frame << ' ' << d.threshold_used << ' '
             << d.start_y << ' ' << d.start_left << ' ' << d.start_right << ' '
             << d.target_y << ' ' << d.target_left << ' ' << d.target_right << ' '
             << d.valid_rows << ' ' << d.left_expand << ' ' << d.right_expand << ' '
@@ -190,7 +193,7 @@ bool DebugServer::send_state(int client)
             << c.lookahead << ' ' << c.cross_expand << ' ' << c.ring_expand << ' '
             << c.stable_limit << '\n';
     std::ostringstream path_out;
-    path_out << "PATH 3 " << path.frame << ' ' << path.timestamp_ms << ' '
+    path_out << "PATH 4 " << path.frame << ' ' << path.timestamp_ms << ' '
              << int(path.valid) << ' ' << path.target_y << ' '
              << path.center_x2 << ' ' << path.deviation_x2 << ' '
              << path.road_width << ' ' << path.valid_rows << '\n';
@@ -243,7 +246,7 @@ bool DebugServer::command(int client, const std::string& line)
         std::string verb, extra;
         DebugConfig c;
         int automatic = -1;
-        if (!(input >> verb) || (verb != "SET" && verb != "SAVE") ||
+        if (!(input >> verb) || (verb != "SET4" && verb != "SAVE4") ||
             !(input >> c.threshold >> automatic >> c.bottom_skip >> c.min_width
                     >> c.max_shift >> c.lookahead >> c.cross_expand
                     >> c.ring_expand >> c.stable_limit) ||
@@ -252,19 +255,20 @@ bool DebugServer::command(int client, const std::string& line)
             return send_line(client, "ERR syntax\n");
         }
         c.auto_threshold = automatic == 1;
-        if (!valid_debug_config(c,kCameraHeight))
+        if (c.lookahead != kCameraHeight - 1 - c.bottom_skip - kLookaheadNearY ||
+            !valid_debug_config(c,kCameraHeight))
         {
             return send_line(client, "ERR range\n");
         }
-        if (verb == "SAVE" && !save_config(c)) return send_line(client, "ERR persist\n");
+        if (verb == "SAVE4" && !save_config(c)) return send_line(client, "ERR persist\n");
         {
             std::lock_guard<std::mutex> lock(mutex_);
             config_ = c;
         }
-        if (verb == "SAVE")
+        if (verb == "SAVE4")
         {
             std::ostringstream reply;
-            reply << "SAVED 3 " << c.threshold << ' ' << automatic << ' ' << c.bottom_skip << ' '
+            reply << "SAVED 4 " << c.threshold << ' ' << automatic << ' ' << c.bottom_skip << ' '
                   << c.min_width << ' ' << c.max_shift << ' ' << c.lookahead << ' '
                   << c.cross_expand << ' ' << c.ring_expand << ' ' << c.stable_limit << '\n';
             if (!send_line(client, reply.str())) return false;
@@ -302,7 +306,7 @@ void DebugServer::serve()
                     if (client >= 0) close(client);
                     client = next;
                     incoming.clear();
-                    if (!send_line(client, "BOARDVISION 3\n"))
+                    if (!send_line(client, "BOARDVISION 4\n"))
                     {
                         close(client);
                         client = -1;

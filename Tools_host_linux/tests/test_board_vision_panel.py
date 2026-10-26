@@ -31,7 +31,7 @@ class FakeVisionBoard:
         self.client = None
         self.buffer = bytearray()
         self.commands = []
-        self.config = (120, 1, 25, 6, 18, 29, 15, 13, 4)
+        self.config = (120, 1, 25, 6, 18, 39, 15, 13, 4)
         self.system_line = None
         self.send_state = True
         self.camera_line = None
@@ -40,7 +40,7 @@ class FakeVisionBoard:
     def accept(self):
         self.client = self.server.nextPendingConnection()
         self.client.readyRead.connect(self.read)
-        self.client.write(b"BOARDVISION 3\n")
+        self.client.write(b"BOARDVISION 4\n")
 
     def read(self):
         self.buffer.extend(bytes(self.client.readAll()))
@@ -49,16 +49,16 @@ class FakeVisionBoard:
             self.buffer = bytearray(rest)
             command = raw.decode("ascii")
             self.commands.append(command)
-            if command.startswith(("SET ", "SAVE ")):
+            if command.startswith(("SET4 ", "SAVE4 ")):
                 self.config = tuple(map(int, command.split()[1:]))
-                if command.startswith("SAVE "):
-                    self.client.write(("SAVED 3 " + " ".join(map(str, self.config)) + "\n").encode())
+                if command.startswith("SAVE4 "):
+                    self.client.write(("SAVED 4 " + " ".join(map(str, self.config)) + "\n").encode())
             if not self.send_state:
                 continue
-            self.client.write(("STATE 3 42 119 94 50 110 65 35 125 "
+            self.client.write(("STATE 4 42 119 94 50 110 50 35 125 "
                                "33 15 15 1 " +
                                " ".join(map(str, self.config)) + "\n").encode("ascii"))
-            self.client.write(b"PATH 3 42 123456 1 65 161 1 91 33\n")
+            self.client.write(b"PATH 4 42 123456 1 50 161 1 91 33\n")
             if self.system_line:
                 self.client.write(self.system_line)
             if self.camera_line:
@@ -135,10 +135,10 @@ class BoardVisionPanelTests(unittest.TestCase):
 
     def test_scan_window_defaults(self):
         self.assertEqual(self.dialog.bottom.value(), 27)
-        self.assertEqual(self.dialog.lookahead.value(), 24)
-        self.assertEqual(self.dialog.lookahead.maximum(), 118)
-        self.assertFalse(self.dialog.lookahead.isReadOnly())
-        self.assertFalse(self.dialog._valid_values(self.dialog._values()))
+        self.assertEqual(self.dialog.lookahead.value(), 55)
+        self.assertEqual(self.dialog.lookahead.maximum(), 55)
+        self.assertTrue(self.dialog.lookahead.isReadOnly())
+        self.assertTrue(self.dialog._valid_values(self.dialog._values()))
         self.assertIn("不受前瞻行截断", self.dialog.lookahead.toolTip())
 
     def wait_for(self, predicate, timeout=800):
@@ -150,19 +150,32 @@ class BoardVisionPanelTests(unittest.TestCase):
     def test_save_roundtrip_survives_host_restart(self):
         self.dialog.connect_board()
         self.wait_for(lambda: self.dialog.apply_button.isEnabled())
-        self.dialog.lookahead.setValue(58)
+        self.dialog.lookahead.setValue(48)
         self.dialog.save_config()
         self.wait_for(self.config_path.exists)
-        self.assertEqual(json.loads(self.config_path.read_text())["parameters"]["lookahead_y"], 58)
+        saved = json.loads(self.config_path.read_text())
+        self.assertEqual(saved["parameters"]["lookahead_y"], 55)
+        self.assertEqual(saved["lookahead_mode"], "adaptive_y_45_55")
+        self.assertEqual(saved["version"], 4)
         replacement = BoardVisionDialog(FrameCanvas, config_path=self.config_path)
-        self.assertEqual(replacement.lookahead.value(), 58)
+        self.assertEqual(replacement.lookahead.value(), 55)
         replacement.close()
-        self.assertEqual(self.board.config[5], 119 - self.board.config[2] - 58)
+        self.assertEqual(self.board.config[5], 119 - self.board.config[2] - 55)
+
+    def test_actual_row_does_not_change_saved_policy(self):
+        self.dialog._handle_line("PATH 4 43 123457 1 45 162 2 0 30")
+        self.assertEqual(self.dialog.lookahead.value(), 45)
+        self.assertEqual(self.dialog._values()[5], 37)
+        self.dialog._handle_line("PATH 4 44 123458 0 55 0 0 0 0")
+        self.assertEqual(self.dialog.lookahead.value(), 55)
+        self.assertIn("无效", self.dialog.path_label.text())
+        self.dialog._handle_line("PATH 4 45 123459 1 70 162 2 0 30")
+        self.assertEqual(self.dialog.lookahead.value(), 55)
 
     def test_local_save_failure_stays_visible_after_board_state(self):
         self.dialog.connect_board()
         self.wait_for(lambda: self.dialog.apply_button.isEnabled())
-        self.dialog.lookahead.setValue(58)
+        self.dialog.lookahead.setValue(48)
         with patch("board_vision_panel.QSaveFile") as factory:
             factory.return_value.open.return_value = True
             factory.return_value.write.side_effect = lambda data: len(data)
@@ -186,7 +199,7 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.dialog.cross.setValue(17)
         self.dialog.lookahead.setValue(60)
         self.dialog.apply_config()
-        self.wait_for(lambda: any(line.startswith("SET 120 1 27 6 18 32 17 13 4")
+        self.wait_for(lambda: any(line.startswith("SET4 120 1 27 6 18 37 17 13 4")
                                   for line in self.board.commands))
         self.wait_for(lambda: self.board.config[2] == 27 and
                       self.dialog._pending_apply is None)
@@ -202,7 +215,7 @@ class BoardVisionPanelTests(unittest.TestCase):
         QTest.qWait(20)
         self.assertEqual(self.board.commands, ["GET"])
         # 真实套接字收到迟到的合法状态后，下一轮才允许再请求。
-        self.board.client.write(("STATE 3 42 119 94 50 110 65 35 125 33 15 15 1 "
+        self.board.client.write(("STATE 4 42 119 94 50 110 50 35 125 33 15 15 1 "
                                 + " ".join(map(str, self.board.config)) + "\n").encode())
         self.wait_for(lambda: self.dialog.applied_config is not None)
         self.dialog._poll()
@@ -214,8 +227,8 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.dialog.bottom.setValue(93)
         self.dialog.lookahead.setValue(65)
         self.dialog.apply_config()
-        self.assertIn("前瞻y必须在25至起扫行上方", self.dialog.status_label.text())
-        self.assertFalse(any(line.startswith("SET ") for line in self.board.commands))
+        self.assertIn("起扫行必须大于55", self.dialog.status_label.text())
+        self.assertFalse(any(line.startswith("SET4 ") for line in self.board.commands))
 
     def test_stalled_diagnostics_reconnect_without_reapplying_parameters(self):
         self.board.send_state = False
@@ -229,13 +242,13 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.dialog._retry_connection()
         self.wait_for(lambda: self.dialog.applied_config is not None)
         self.assertEqual(self.dialog.threshold.value(), 137)
-        self.assertFalse(any(line.startswith("SET ") for line in self.board.commands))
+        self.assertFalse(any(line.startswith("SET4 ") for line in self.board.commands))
         self.dialog.disconnect_board()
         self.assertFalse(self.dialog.retry_timer.isActive())
         self.assertFalse(self.dialog._want_connection)
 
     def test_single_border_path_does_not_claim_measured_width(self):
-        self.dialog._handle_line("PATH 3 43 123457 1 65 162 2 0 30")
+        self.dialog._handle_line("PATH 4 43 123457 1 50 162 2 0 30")
         self.assertIn("偏差 +1.0 px", self.dialog.path_label.text())
         self.assertIn("赛道宽度未测（推断路径）", self.dialog.path_label.text())
         self.assertNotIn("宽度 0px", self.dialog.path_label.text())
@@ -248,7 +261,10 @@ class BoardVisionPanelTests(unittest.TestCase):
                                  + " ".join(map(str, self.board.config)))
         self.assertIsNone(self.dialog.applied_config)
         self.assertFalse(self.dialog.apply_button.isEnabled())
-        self.assertIn("V3", self.dialog.status_label.text())
+        self.assertIn("V4", self.dialog.status_label.text())
+        self.dialog._handle_line("STATE 3 42 119 94 50 110 65 35 125 33 15 15 1 "
+                                 + " ".join(map(str, self.board.config)))
+        self.assertFalse(self.dialog.apply_button.isEnabled())
 
     def test_image_refresh_is_independent_of_diagnostic_requests(self):
         self.assertEqual(self.dialog.image_timer.interval(), 33)

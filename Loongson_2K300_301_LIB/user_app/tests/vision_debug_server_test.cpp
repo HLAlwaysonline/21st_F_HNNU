@@ -46,7 +46,7 @@ int main(int argc, char** argv)
         return state;
     });
     server.publish_camera(0, 90, 90, true);
-    assert(server.config().lookahead == 0); // 首次无保存值不强制默认前瞻。
+    assert(server.config().lookahead == 37); // 动态策略的近端基准55行。
     assert(server.start());
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
     assert(fd >= 0);
@@ -56,30 +56,30 @@ int main(int argc, char** argv)
     address.sin_family = AF_INET; address.sin_port = htons(8091);
     assert(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
     assert(connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
-    assert(read_line(fd) == "BOARDVISION 3");
-    send_text(fd, "SAVE 130 0 27 6 18 34 15 13 4\n");
-    assert(read_line(fd) == "SAVED 3 130 0 27 6 18 34 15 13 4");
-    assert(read_line(fd).find("STATE 3 0 ") == 0);
-    assert(read_line(fd).find("PATH 3 0 ") == 0);
+    assert(read_line(fd) == "BOARDVISION 4");
+    send_text(fd, "SAVE4 130 0 27 6 18 37 15 13 4\n");
+    assert(read_line(fd) == "SAVED 4 130 0 27 6 18 37 15 13 4");
+    assert(read_line(fd).find("STATE 4 0 ") == 0);
+    assert(read_line(fd).find("PATH 4 0 ") == 0);
     assert(read_line(fd).find("SYSTEM 1 ") == 0);
     assert(read_line(fd) == "CAMERA 1 0 90 90000 2");
     assert(read_line(fd) == "MOTION 1 5 1 0 300 250 290 240 600 500");
-    assert(server.config().lookahead == 34);
+    assert(server.config().lookahead == 37);
     vision::DebugServer restarted(running, argv[1]);
-    assert(restarted.config().lookahead == 34 && restarted.config().bottom_skip == 27);
+    assert(restarted.config().lookahead == 37 && restarted.config().bottom_skip == 27);
     assert(!restarted.config().auto_threshold);
-    send_text(fd, "SAVE 130 0 100 6 18 34 15 13 4\n");
+    send_text(fd, "SAVE4 130 0 100 6 18 37 15 13 4\n");
     assert(read_line(fd) == "ERR range");
     vision::DebugServer unchanged(running, argv[1]);
-    assert(unchanged.config().lookahead == 34);
+    assert(unchanged.config().lookahead == 37);
     const std::string temp = std::string(argv[1]) + ".tmp";
     assert(mkdir(temp.c_str(), 0700) == 0); // 制造可重复的写盘失败，不覆盖旧保存值。
-    send_text(fd, "SAVE 131 0 27 6 18 32 15 13 4\n");
+    send_text(fd, "SAVE4 131 0 27 6 18 37 15 13 4\n");
     assert(read_line(fd) == "ERR persist");
-    assert(server.config().lookahead == 34);
+    assert(server.config().lookahead == 37);
     assert(rmdir(temp.c_str()) == 0);
     vision::DebugServer after_failure(running, argv[1]);
-    assert(after_failure.config().lookahead == 34);
+    assert(after_failure.config().lookahead == 37);
     send_text(fd, "CAMERA_FPS 0\n");
     assert(read_line(fd) == "ERR camera_range");
     send_text(fd, "CAMERA_FPS 181\n");
@@ -113,8 +113,17 @@ int main(int argc, char** argv)
     }
     assert(chdir("/") == 0);
     vision::DebugServer default_location(running);
-    assert(default_location.config().lookahead == 34);
+    assert(default_location.config().lookahead == 37);
     unlink(default_path.c_str());
+    // V3固定目标只迁移其余参数，V4须保存合法的动态基准。
+    { std::ofstream old(argv[1]); old << "VISION_PARAMS 3 141 0 30 7 16 25 15 13 4\n"; }
+    vision::DebugServer migrated(running, argv[1]);
+    assert(migrated.config().threshold == 141 && migrated.config().bottom_skip == 30);
+    assert(migrated.config().lookahead == 34); // start89-55，不恢复旧y64。
+    send_text(fd, "SET 130 0 27 6 18 37 15 13 4\n");
+    assert(read_line(fd) == "ERR syntax"); // 旧上位机不能再写固定前瞻。
+    send_text(fd, "SAVE4 130 0 27 6 18 34 15 13 4\n");
+    assert(read_line(fd) == "ERR range");
     close(fd); running.store(false);
-    std::cout << "PASS: V3 atomic save/reload, no default lookahead, invalid-save preservation\n";
+    std::cout << "PASS: V4 adaptive policy save/reload, V3 migration, invalid-save preservation\n";
 }

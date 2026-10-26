@@ -2189,3 +2189,62 @@ find_road.cpp::find_mid_line_from_left法线偏移。本车使用地面标定与
 
 全部视频、逐帧数据、离线适配及原生/交叉编译检查产物：
 `/home/hl/05_AI/01_codex/03_Data/ring-left-arc-20261026/`。
+
+
+## 正式链路动态前瞻45～55行（2026-10-26）
+
+用户本轮要求替代固定前瞻，急弯或远端中线不足时自动靠近，范围为160×120原图
+绝对y=45～55；y越大越近。按用户“继续”实施已说明的板端和上位机同步范围。
+这不是保证生成缺失中线：55行仍不可用时输出无效，原500ms视觉失效保护不改。
+
+开始及结束核对理工find_road.cpp::find_curve_from_left/right与find_curve_all，及
+start.cpp调用处：理工按speed_true/mid_speed缩放far_num并受当前线长限制，以
+选中路径点计算方向/误差；本工程按原图指定行取点，未复制其速度比例、点距或控制增益。
+先检索GitHub成熟方案并核对[Navigation2](https://github.com/ros-navigation/navigation2)的
+[Regulated Pure Pursuit配置](https://docs.nav2.org/rolling/configuration_and_development/configuration_guide/controller_plugins/configuring_regulated_pp/)：
+其速度缩放路径距离前瞻不等同本次图像45～55行规则，不引入ROS或假称算法一致。
+
+新增vision_lookahead.hpp/cpp并接正式vision.cpp。以本帧实测双边中线在45与55行的
+横移作图像方向启发式：desired_y=45+min(10,abs(x45-x55))；缺任一端先取55。
+靠近立即生效，恢复远看每帧最多1行。该量不是标定后的地面曲率，直线有偏航也可能
+收近；单侧推断时缺少双边依据则保守取55。只保留上次行号，不缓存旧图或偏差。
+
+CrossTracker与选路按同一目标配置运行。较远目标失败时最多重试55一次；重试从
+帧前十字状态重新计算，不把同一帧计成两次出口确认。保留原未知拐点、白通道、
+贴框身份与十字等待保护；仍用现有预测标记/时间门控，不把预测当可靠视觉续期。
+中线保持本帧可信完整范围，前瞻横线、交点、诊断、控制结果使用最终选中的同一行。
+独立的环岛弧长取点仍是离线模块，本轮未将其接入正式控制，也未借本轮改环岛识别。
+
+诊断和保存升级V4（STATE/PATH/BOARDVISION/SAVED 4，SET4/SAVE4），防止旧界面
+把动态模式误写为固定行。保存字段lookahead保留低层行距形式，但V4只允许近端55
+基准；实际目标只从逐帧PATH回传。V3合法文件保留阈值等其他参数并迁移动态模式，
+V4两端保存/重启继续自动选择；不保存某一帧行号。起扫须大于55，bottom_skip≤63。
+HMI只读显示实际动态行，Python不运行实时前瞻或底盘闭环。用户未提交的vision.hpp、
+vision_path、vision_elements、board_system_monitor、cruise_remote_test等修改未混入构建。
+
+ponytail full/review：复用现有CrossTracker和select_guidance_path，lambda仅合并同帧
+首选/回退共同步骤，无新库、线程、图像缓存或用户未要求的调参项；没有单独确认的
+可删项。视觉模块集中检查计数0/3→1/3。验证明细与限制见下方最终记录。
+
+
+最终验证：隔离HEAD 50890a8加本次6个板端文件的快照，完整LoongArch main构建通过。
+17组C++原生ASan/UBSan检查通过，含动态直线/左右弯、近端回退、黑色/125无效区、
+真实缺上角十字、空路径/起点、两端协议与写盘失败、V3迁移及旧客户端拒绝。
+27项Qt板端面板/主窗口检查通过，覆盖实际行只读回传、不写死当前行、保存后重启、
+V3导入、旧固件禁用与离线不发送控制。未新增动力测试。
+
+三段完整原生二值回放：
+
+| 片段 | 帧数 | 固定45行有效 | 动态45～55有效 | 固定55行有效 |
+|---|---:|---:|---:|---:|
+| new | 162 | 52 | 158 | 158 |
+| previous | 1196 | 524 | 746 | 746 |
+| legacy | 988 | 751 | 959 | 959 |
+
+动态所有2346帧的目标均在45～55；每帧中线检查白像素、画框、遮挡范围。
+动态中的预测帧分别0/26/47，未混称可靠实测。previous仍未达到90%全段有效验收，
+有效计数也不等于路线正确率。本轮解决取点范围与回退，不宣称解决全部环岛/十字。
+原生带检测器的耗时不可当作板端FPS；最多多一次选路/十字检查，板端CPU与实际
+转向稳定性待实测，未部署、未运行电机。ponytail review未发现必要的额外抽象或可删项。
+构建隔离快照、main、SHA256、17组检查日志、完整逐帧CSV和JSON：
+`/home/hl/05_AI/01_codex/03_Data/adaptive-lookahead-20261026/`。

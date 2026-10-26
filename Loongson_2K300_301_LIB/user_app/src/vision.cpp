@@ -1,6 +1,7 @@
 #include "vision.hpp"
 #include "vision_cross.hpp"
 #include "vision_guidance.hpp"
+#include "vision_lookahead.hpp"
 #include "vision_debug_server.hpp"
 #include "vision_binary_capture.hpp"
 #include "lq_camera_ex.hpp"
@@ -121,6 +122,7 @@ bool stream_gray_http(void (*on_frame)(),
             }
             CrossTracker cross_tracker;
             GuidancePredictor predictor;
+            AdaptiveLookahead lookahead;
             DebugConfig previous_config = debug_control.config();
             std::uint64_t frame_number = 0, last_log_ms = 0, last_log_frame = 0;
             StreamCadence stream_cadence;
@@ -149,6 +151,7 @@ bool stream_gray_http(void (*on_frame)(),
                     }
                     cross_tracker = {};
                     predictor = {};
+                    lookahead = {};
                 }
                 cv::Mat gray = camera.get_frame_gray();
                 if (gray.empty()) continue;
@@ -175,6 +178,7 @@ bool stream_gray_http(void (*on_frame)(),
                 {
                     cross_tracker = CrossTracker{};
                     predictor = GuidancePredictor{};
+                    lookahead = AdaptiveLookahead{};
                 }
                 previous_config = config;
 
@@ -192,21 +196,19 @@ bool stream_gray_http(void (*on_frame)(),
                 const auto right_types = classify_corners(right_path, right_corners);
                 const auto trace = make_road_trace(
                     left_border, right_border, left_path, right_path, start, binary.cols, config, border_top_y);
-                const auto cross = cross_tracker.update(
-                    binary, start, left_path, right_path, trace,
-                    cross_entry_corner(left_path, left_corners, left_types),
-                    cross_entry_corner(right_path, right_corners, right_types),
-                    config, RingPhase::Normal, frame_number + 1, timestamp_ms, border_top_y);
-                auto guidance = select_guidance_path(
-                    binary, start, trace, cross,
+                CrossStraightPath cross;
+                auto guidance = lookahead.select(
+                    binary, start, trace, cross_tracker, cross,
                     {left_border, left_path, left_corners, left_types},
                     {right_border, right_path, right_corners, right_types},
                     ground_H, ground_inverse, config, frame_number + 1, timestamp_ms, border_top_y);
-                predictor.update(binary, start, cross, config, guidance, border_top_y);
+                DebugConfig selected = config;
+                selected.lookahead = start.y - guidance.result.target_y;
+                predictor.update(binary, start, cross, selected, guidance, border_top_y);
                 const auto& path = guidance.result;
                 if (on_result) on_result(path);
 
-                auto diagnostic = diagnose_elements(trace, start, config);
+                auto diagnostic = diagnose_elements(trace, start, selected);
                 diagnostic.frame = frame_number + 1;
                 diagnostic.threshold_used = static_cast<int>(std::lround(threshold));
                 if (diagnostic.candidate != 1) diagnostic.candidate = 0; // 本轮不运行环岛识别。
