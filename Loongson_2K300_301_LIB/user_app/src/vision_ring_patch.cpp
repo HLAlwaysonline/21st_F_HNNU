@@ -88,8 +88,12 @@ RingPatch make_ring_patch(const RingPatchStatus& status, const RingPatchFeatures
         from = {left ? start.right_x : start.left_x, start.y};
         to = f.outer_v.x>=0 ? f.outer_v : f.outer_break; patch.boundary = outer;
         break;
+    case RingPatchStage::ExitApproach: // 右V尚在时切掉右上支路，连接本帧左上白色出口。
+        from = f.outer_v.x>=0 ? f.outer_v : f.outer_break;
+        if (from.x<0) { patch.reason=RingPatchReason::NoPatch;return patch; }
+        to=f.exit_anchor;patch.boundary=outer;
+        break;
     case RingPatchStage::Normal:
-    case RingPatchStage::ExitApproach: // 状态6依靠正常巡线，不强制补线。
         patch.reason = RingPatchReason::NoPatch;
         return patch;
     }
@@ -529,6 +533,27 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
     {
         if (f.outer_v.y<start.y-26*scale) f.outer_v={-1,-1};
         if (f.outer_break.y<start.y-26*scale) f.outer_break={-1,-1};
+    }
+    if (status_.stage==RingPatchStage::ExitApproach)
+    {
+        const auto v=f.outer_v.x>=0?f.outer_v:f.outer_break;
+        const int x=ring_left?0:binary.cols-1, direction=ring_left?1:-1;
+        for(int y=top_y+1;v.x>=0 && y<=v.y-8*scale;++y)
+        {
+            if (road_pixel_at(binary,x,y-1)!=kRoadBlack) continue;
+            bool supported=true;
+            // 排除左上细白条：入口须有局部白路支持，不能只靠端点为白。
+            for(int dy=0;dy<6*scale && supported;++dy)
+                for(int dx=0;dx<6*scale;++dx)
+                    if(road_pixel_at(binary,x+direction*dx,y+dy)!=kRoadWhite)
+                    {supported=false;break;}
+            if(!supported) continue;
+            auto candidate=f;candidate.exit_anchor={x,y};
+            const auto bridge=make_ring_patch(status_,candidate,start,binary.size(),top_y);
+            if(bridge.reason==RingPatchReason::Ready &&
+                blocked_patch_pixel(binary,bridge,status_.side)==cv::Point(-1,-1))
+            {f.exit_anchor=candidate.exit_anchor;break;}
+        }
     }
     frame.status=status_;frame.features=f;
     if (status_.stage==RingPatchStage::Leaving)

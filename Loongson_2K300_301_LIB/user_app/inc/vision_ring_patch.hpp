@@ -46,6 +46,7 @@ struct RingPatchFeatures
     cv::Point a{-1, -1}, p{-1, -1};
     cv::Point inner_v{-1, -1}, outer_v{-1, -1};
     cv::Point inner_break{-1, -1}, outer_break{-1, -1};
+    cv::Point exit_anchor{-1, -1}; // 阶段6：内侧画框上本帧白色出口的上缘，不是固定ROI角点。
 };
 // 仅核对本帧点位：P必须来自ROI内封闭黑岛；内侧V为与内侧画框相连黑支路的下尖端，
 // 外侧V为实测外边界向赛道内折返的凹点。未确认的断裂点保持(-1,-1)。
@@ -73,6 +74,7 @@ struct RingPatchFrame
 
 // 给定状态和特征点，生成补线候选；缺点即拒绝，不缓存旧点、不修改二值图或实测轮廓。
 // 当前ROI：start.y=92、top_y=25；状态2取外侧实测起点→内V，出环取外侧实测起点→外V/断裂。
+// 阶段6的外V/断裂尚在时，连接本帧内侧白色出口上缘；无点才沿用普通扫线。
 // Ready只表示线段几何成立，不表示中线可用，更不授权动力输出。
 RingPatch make_ring_patch(const RingPatchStatus& status, const RingPatchFeatures& features,
     const StartLine& start, cv::Size image_size, int top_y);

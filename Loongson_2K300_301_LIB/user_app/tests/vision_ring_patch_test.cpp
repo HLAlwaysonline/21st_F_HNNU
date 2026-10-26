@@ -10,11 +10,13 @@ int main()
     RingPatchFeatures f;
     f.a={35,80}; f.p={60,40}; f.inner_v={70,45}; f.outer_v={110,55};
     f.inner_break={45,50}; f.outer_break={115,60};
+    f.exit_anchor={0,45};
     const auto mirrored = [](cv::Point p) { return cv::Point(159-p.x,p.y); };
     RingPatchFeatures mirror;
     mirror.a=mirrored(f.a); mirror.p=mirrored(f.p);
     mirror.inner_v=mirrored(f.inner_v); mirror.outer_v=mirrored(f.outer_v);
     mirror.inner_break=mirrored(f.inner_break); mirror.outer_break=mirrored(f.outer_break);
+    mirror.exit_anchor=mirrored(f.exit_anchor);
     const StartLine right_start{true,92,29,129};
     RingPatchMachine l, r;
     assert(!l.start(RingSide::None) && !l.start(static_cast<RingSide>(99)));
@@ -23,15 +25,12 @@ int main()
     assert(!l.start(RingSide::Right));
     assert(!l.advance(RingPatchStage::FirstExit)); // 不准1→3跳步。
     assert(!l.advance(RingPatchStage::Normal)); // 不准活动中直接当作绕环完成。
-    const cv::Point near[]={{35,80},{130,92},{130,92},{159,92},{115,60},{-1,-1},{130,92}};
-    const cv::Point far[]={{60,40},{70,45},{70,45},{110,55},{0,25},{-1,-1},{110,55}};
+    const cv::Point near[]={{35,80},{130,92},{130,92},{159,92},{115,60},{110,55},{130,92}};
+    const cv::Point far[]={{60,40},{70,45},{70,45},{110,55},{0,25},{0,45},{110,55}};
     for (unsigned step=1; step<=7; ++step)
     {
         const auto lp=make_ring_patch(l.status(),f,start,{160,120},25);
         const auto rp=make_ring_patch(r.status(),mirror,right_start,{160,120},25);
-        if(step==6)
-            assert(lp.reason==RingPatchReason::NoPatch && lp.points.empty());
-        else
         {
             assert(lp.reason==RingPatchReason::Ready && rp.reason==lp.reason);
             assert(lp.points.front()==cv::Point2f(near[step-1]));
@@ -56,6 +55,9 @@ int main()
     assert(missing.reason==RingPatchReason::MissingFeature && missing.points.empty());
     const RingPatchStatus inside{RingPatchStage::Inside,RingSide::Left};
     assert(make_ring_patch(inside,{},start,{160,120},25).reason==RingPatchReason::NoPatch);
+    assert(make_ring_patch({RingPatchStage::ExitApproach,RingSide::Left},{},start,{160,120},25).reason==RingPatchReason::NoPatch);
+    auto no_anchor=f;no_anchor.exit_anchor={-1,-1};
+    assert(make_ring_patch({RingPatchStage::ExitApproach,RingSide::Left},no_anchor,start,{160,120},25).reason==RingPatchReason::MissingFeature);
     for(cv::Point invalid : {cv::Point(50,24),cv::Point(50,93),cv::Point(160,50)})
     {
         auto bad=f; bad.p=invalid;
