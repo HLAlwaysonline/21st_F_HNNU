@@ -359,7 +359,12 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
         auto r=locate_ring_ap(binary,start,left,right,RingSide::Right,top_y);
         if (l.reason==RingAPReason::BadInput || r.reason==RingAPReason::BadInput)
         { confirming_=false;return frame; }
-        const bool lc=l.reason==RingAPReason::Ready, rc=r.reason==RingAPReason::Ready;
+        // AP身份及外侧连续/直线检查已通过后，补线穿黑只拒绝补线，不抹掉识别证据。
+        // 录屏/像素取整会让AP有限线段触黑；阶段确认不能依赖该段恰好可用。
+        const auto identified=[](const RingAPResult& p) {
+            return p.reason==RingAPReason::Ready || p.reason==RingAPReason::PatchBlocked;
+        };
+        const bool lc=identified(l), rc=identified(r);
         if (lc==rc)
         {
             confirming_=false;

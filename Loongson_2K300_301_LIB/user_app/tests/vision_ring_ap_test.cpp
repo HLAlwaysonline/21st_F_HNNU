@@ -38,6 +38,22 @@ int main()
         auto blocked=image.clone();blocked.at<unsigned char>(50,76)=value;
         const auto result=detect(blocked,RingSide::Left);
         assert(result.reason==RingAPReason::PatchBlocked && result.patch.points.empty());
+        for (bool mirror:{false,true})
+        {
+            cv::Mat input=blocked.clone();if (mirror)cv::flip(input,input,1);
+            const auto before=input.clone();
+            const auto s=find_start_line(input,27,6);
+            BorderTrace bl,br;trace_borders(input,s,bl,br,25);
+            RingPatchMachine machine;
+            machine.update(input,s,bl,br,0,25);
+            assert(machine.update(input,s,bl,br,40,25).status.stage==RingPatchStage::Normal);
+            const auto f=machine.update(input,s,bl,br,80,25);
+            assert(f.status.stage==RingPatchStage::FirstSeen);
+            assert(f.status.side==(mirror?RingSide::Right:RingSide::Left));
+            assert(f.reason==RingFrameReason::Blocked && f.patch.points.empty());
+            assert(f.features.a.x>=0 && f.features.p.x>=0);
+            assert(cv::norm(input,before,cv::NORM_INF)==0);
+        }
     }
     auto no_island=image.clone();cv::fillConvexPoly(no_island,island,3,cv::Scalar(255));
     assert(detect(no_island,RingSide::Left).reason!=RingAPReason::Ready);
