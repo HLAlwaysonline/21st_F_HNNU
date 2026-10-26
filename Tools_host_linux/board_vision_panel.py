@@ -231,6 +231,7 @@ class BoardVisionDialog(QDialog):
         parameter_layout.addWidget(self.load_config_button)
         note = QLabel("画面和结果来自板端 C++。应用只影响本次运行；保存同时写入电脑和板端，重启后恢复。\n"
                       "扫线为1像素细线，按本帧可靠范围显示；红横线为前瞻行，紫点为有效中线交点。\n"
+                      "方向兜底时只提供转向参考，不显示紫色交点，仍保留原失效停车期限。\n"
                       "拐点：紫色 L 为左边，青色 R 为右边；D 下拐点、U 上拐点、? 分类未定。"
                       "需更新板端绘图程序后显示。")
         note.setWordWrap(True)
@@ -609,8 +610,8 @@ class BoardVisionDialog(QDialog):
             if valid:
                 width_text = f"赛道宽度 {width}px" if width > 0 else "赛道宽度未测（推断路径）"
                 self.path_label.setText(
-                    f"板端路径第 {frame} 帧 · 实际前瞻行 y={target} · "
-                    f"中线 x={center2 / 2:.1f} · 偏差 {deviation2 / 2:+.1f} px · "
+                    f"板端路径第 {frame} 帧 · 前瞻参考行 y={target} · "
+                    f"参考中线 x={center2 / 2:.1f} · 控制偏差 {deviation2 / 2:+.1f} px · "
                     f"{width_text} · 有效行 {rows} · 单调时间 {timestamp} ms")
             else:
                 self.path_label.setText(

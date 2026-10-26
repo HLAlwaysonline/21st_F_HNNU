@@ -231,7 +231,11 @@ void connect_meeting(const cv::Mat& binary, const StartLine& start,
         if (extension.size() < 3) return;
         path.center = std::move(extension);
     }
-    else path.center.insert(path.center.end(), extension.begin(), extension.end());
+    else
+    {
+        path.direction_prefix_size = path.center.size();
+        path.center.insert(path.center.end(), extension.begin(), extension.end());
+    }
     path.path_source = PathSource::EdgeMeeting;
     path.reason = "EDGE_MEETING";
     auto& result = path.result;
@@ -403,19 +407,23 @@ void GuidancePredictor::update(const cv::Mat& binary, const StartLine& start,
     if ((!known_cross && (cross.candidate || cross.phase != CrossPhase::Normal ||
                          cross.reason != CrossReason::NoCorners)) || path.center.size() < 3 ||
         (std::strcmp(path.reason, "TARGET_MISSING") && std::strcmp(path.reason, "EDGE_MEETING"))) return;
-    const auto end = path.center.back();
+    const std::size_t count = path.path_source == PathSource::EdgeMeeting && path.direction_prefix_size ?
+        path.direction_prefix_size : path.center.size();
+    if (count < 3 || count > path.center.size()) return;
+    const auto end = path.center[count-1];
     if (!std::isfinite(end.x) || !std::isfinite(end.y) || end.x < 1 || end.x > binary.cols - 2 ||
         end.y != std::floor(end.y) ||
         end.y > start.y || end.y <= result.target_y) return;
     // 使用末端12原生行，过端点的最小二乘直线；不重扫、不使用历史预测作新证据。
     double numerator = 0, denominator = 0;
     std::size_t fit_count = 0;
-    for (std::size_t i = 0; i < path.center.size(); ++i)
+    for (std::size_t i = 0; i < count; ++i)
     {
         const auto p = path.center[i];
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || p.x < 1 || p.x > binary.cols - 2 ||
             p.y != std::floor(p.y) || p.y < top_y || p.y > start.y ||
-            (i && path.center[i-1].y != p.y + 1)) return;
+            (i && (path.center[i-1].y != p.y + 1 ||
+                   std::abs(path.center[i-1].x-p.x) > config.max_shift))) return;
         const cv::Point pixel(static_cast<int>(std::lround(p.x)), static_cast<int>(p.y));
         const auto q = i ? path.center[i-1] : p;
         if (!white_connection(binary, {static_cast<int>(std::lround(q.x)),static_cast<int>(q.y)}, pixel)) return;
@@ -427,18 +435,68 @@ void GuidancePredictor::update(const cv::Mat& binary, const StartLine& start,
     if (fit_count < 3 || denominator <= 0) return;
     const double slope = numerator / denominator;
     const double target_x = end.x + slope * (result.target_y - end.y);
-    if (!std::isfinite(target_x) || target_x < 1 || target_x > binary.cols - 2) return;
+    if (!std::isfinite(target_x)) return;
+    const auto direction_only = [&] {
+        const int span = 6 * binary.rows / 120;
+        const int visible_near = std::min(start.y,image_y(kVehicleTopY,binary.rows)-1);
+        if (known_cross || (path.path_source==PathSource::EdgeMeeting && !path.direction_prefix_size) ||
+            path.center.front().y < visible_near -
+            (visible_near-result.target_y)/4 || path.center.front().y-end.y < span) return;
+        // 急弯使用更局部的末端切线；不要求整段弯曲中线接近一条直线。
+        double n=0,d=0;
+        for(std::size_t i=0;i<count;++i)
+        {
+            const auto p=path.center[i];
+            if(p.y-end.y > span) continue;
+            const double dy=p.y-end.y;
+            n+=dy*(p.x-end.x); d+=dy*dy;
+        }
+        if(d<=0) return;
+        const double direction=n/d;
+        for (std::size_t i=0;i<count;++i)
+        {
+            const auto p=path.center[i];
+            if (p.y-end.y <= span &&
+                std::abs(p.x-(end.x+direction*(p.y-end.y))) > 2*binary.rows/120.0) return;
+        }
+        // ponytail: 图像切线仅换算参考行的有界等效偏差，不冒充地面曲率或可走的延长线。
+        const double equivalent_x=std::max(1.0,std::min(double(binary.cols-2),
+            end.x+direction*(result.target_y-end.y)));
+        path.center.resize(count);
+        path.path_source=PathSource::TrendPrediction;
+        path.reason="DIRECTION_ONLY";
+        path.result.valid=true; path.result.target_found=false;
+        path.result.center_x2=static_cast<int>(std::lround(2*equivalent_x));
+        path.result.deviation_x2=path.result.center_x2-binary.cols;
+        path.result.source=PathSource::TrendPrediction;
+        path.result.left_visible=path.result.right_visible=false;
+        path.result.road_width=0;
+        path.result.valid_rows=static_cast<int>(count);
+    };
+    if (target_x < 1 || target_x > binary.cols - 2) { direction_only(); return; }
     cv::Point previous(static_cast<int>(std::lround(end.x)), static_cast<int>(end.y));
     std::vector<cv::Point2f> extension;
     extension.reserve(static_cast<std::size_t>(end.y - result.target_y));
+    bool outside_road = false;
     for (int y = previous.y - 1; y >= result.target_y; --y)
     {
         const float x = static_cast<float>(end.x + slope * (y - end.y));
         const cv::Point pixel(static_cast<int>(std::lround(x)), y);
-        if (std::abs(pixel.x - previous.x) > config.max_shift ||
-            !white_connection(binary, previous, pixel)) return;
-        extension.emplace_back(x, y); previous = pixel;
+        if (std::abs(pixel.x - previous.x) > config.max_shift) return;
+        if (outside_road || !white_connection(binary, previous, pixel))
+        {
+            // 离开可见道路后直到参考行须连续为黑；中途黑块后又入白、未知区均拒绝。
+            if (road_pixel_at(binary,pixel.x,pixel.y)!=kRoadBlack) return;
+            for(int dx=-1;dx<=1;++dx)
+                if(road_pixel_at(binary,pixel.x+dx,pixel.y)==kRoadInvalid ||
+                    vehicle_occluded(pixel.x+dx,pixel.y,binary.size())) return;
+            outside_road = true;
+        }
+        if (!outside_road) extension.emplace_back(x, y);
+        previous = pixel;
     }
+    if (outside_road) { direction_only(); return; }
+    path.center.resize(count);
     path.center.insert(path.center.end(), extension.begin(), extension.end());
     path.path_source = PathSource::TrendPrediction;
     path.reason = "CENTER_EXTEND";

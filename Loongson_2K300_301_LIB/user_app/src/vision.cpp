@@ -252,7 +252,8 @@ bool stream_gray_http(void (*on_frame)(),
                             "/" + cross_reason_name(cross.reason),
                             {3, 17}, cv::FONT_HERSHEY_SIMPLEX, 0.25, cv::Scalar(255, 255, 255), 1);
                         const std::string deviation = path.valid
-                            ? cv::format("DEV %+.1f", path.deviation_x2 / 2.0) : "DEV INVALID";
+                            ? cv::format(path.target_found ? "DEV %+.1f" : "TURN %+.1f",
+                                path.deviation_x2 / 2.0) : "DEV INVALID";
                         cv::putText(overlay, deviation + " F" + std::to_string(diagnostic.frame),
                             {3, kCameraHeight-3}, cv::FONT_HERSHEY_SIMPLEX, 0.3, cv::Scalar(255, 255, 255), 1);
                         if (!debug_stream.push_frame(overlay, 75))

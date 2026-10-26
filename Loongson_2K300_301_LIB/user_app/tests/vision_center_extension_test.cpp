@@ -49,7 +49,8 @@ int main()
     auto outside=make_curve();
     for(auto& p:outside.center) p.x=50+3*(p.y-75);
     GuidancePredictor bounds; bounds.update(binary,start,{},config,outside,25);
-    assert(!outside.result.valid); // 不把出画的预测夹到画框上。
+    assert(outside.result.valid && !outside.result.target_found &&
+        outside.result.source==PathSource::TrendPrediction); // 出画只给有界方向，不伪造交点。
     CrossStraightPath cross; cross.candidate=true; cross.phase=CrossPhase::UpperContinuation;
     cross.reason=CrossReason::UpperExtension;
     auto known=make_curve(); known.path_source=PathSource::CrossStraight;

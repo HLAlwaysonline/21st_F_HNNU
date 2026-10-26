@@ -19,6 +19,7 @@ struct GuidancePath
     PathSource path_source = PathSource::None; // 当前可显示路径；不代表固定目标可用于控制。
     std::vector<cv::Point2f> center; // 已核验白区的连续中线；预测续段另标来源，不含车头遮挡。
     const char* reason = "NO_PATH";
+    std::size_t direction_prefix_size = 0; // EDGE_MEETING连接前的可靠中线；连接段不参与方向拟合。
 };
 
 enum class RingArcReason { BadInput, Blocked, TooShort, Ready };
@@ -34,7 +35,8 @@ RingArcTarget sample_ring_arc_target(const cv::Mat& binary,
     const std::vector<cv::Point2f>& center, const cv::Mat& image_to_ground,
     float distance_mm);
 
-// 本帧中线末段拟合方向并续到前瞻，不依赖历史偏差或20行上限；控制仍按预测处理。
+// 本帧中线末段拟合方向；白区允许时续到前瞻，否则仅输出方向等效偏差。
+// 方向兜底不画虚假交点、不续期可靠视觉；控制统一按预测处理。
 class GuidancePredictor
 {
 public:
