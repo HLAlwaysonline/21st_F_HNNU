@@ -46,7 +46,12 @@ private:
 int main()
 {
     car::MotorOutput motor;
-    motor.set(800, 800);
+    motor.set(800, 1200);
+    assert(duties[0] == 1200 && duties[1] == 800);
+    assert(levels[0] == GPIO_HIGH && levels[1] == GPIO_LOW);
+    motor.set(0, 1200); // 左轮停止只清零GPIO82，右轮仍由GPIO81输出。
+    assert(duties[0] == 1200 && duties[1] == 0);
+    motor.set(800, 1200);
     const auto reverse = [&](int left, int right) {
         events.clear();
         motor.set(left, right);
@@ -55,12 +60,12 @@ int main()
         assert(!events[1].direction && events[1].value == 0);
         assert(events[2].direction);
         assert(events[2].time - events[1].time >= std::chrono::milliseconds(2));
-        assert(duties[0] == std::abs(left) && duties[1] == std::abs(right));
+        assert(duties[0] == std::abs(right) && duties[1] == std::abs(left));
     };
-    reverse(800, -800);
+    reverse(800, -1200);
     assert(levels[0] == GPIO_LOW && levels[1] == GPIO_LOW);
     motor.set(0, 0); // 中间归零不能抹掉上一次非零方向。
-    reverse(-800, 800);
+    reverse(-1000, 600);
     assert(levels[0] == GPIO_HIGH && levels[1] == GPIO_HIGH);
     motor.set(0, 0);
     assert(duties[0] == 0 && duties[1] == 0);

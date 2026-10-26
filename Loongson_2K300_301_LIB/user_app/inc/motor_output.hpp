@@ -14,9 +14,10 @@ class MotorOutput
     {
     public:
         MotorOutput()
-            : left_pwm_(ATIM_PWM0_PIN81, 10000, 0, ATIM_PWM_POL_INV),
-            right_pwm_(ATIM_PWM1_PIN82, 10000, 0, ATIM_PWM_POL_INV),
-            left_dir_(PIN_21, GPIO_MODE_OUT), right_dir_(PIN_22, GPIO_MODE_OUT)
+            // 左右电机整组线已互换；编码器和各物理轮的前进极性保持不变。
+            : left_pwm_(ATIM_PWM1_PIN82, 10000, 0, ATIM_PWM_POL_INV),
+            right_pwm_(ATIM_PWM0_PIN81, 10000, 0, ATIM_PWM_POL_INV),
+            left_dir_(PIN_22, GPIO_MODE_OUT), right_dir_(PIN_21, GPIO_MODE_OUT)
         {
             left_dir_.gpio_level_set(GPIO_LOW);
             right_dir_.gpio_level_set(GPIO_HIGH);
