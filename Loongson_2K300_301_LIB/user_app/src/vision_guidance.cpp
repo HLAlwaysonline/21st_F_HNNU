@@ -8,6 +8,63 @@
 
 namespace vision
 {
+RingArcTarget sample_ring_arc_target(const cv::Mat& binary,
+    const std::vector<cv::Point2f>& center,const cv::Mat& H,float distance_mm)
+{
+    RingArcTarget target;
+    if(binary.type()!=CV_8UC1 || !supported_image_size(binary.size()) ||
+        center.size()<2 || center.size()>512 || !std::isfinite(distance_mm) || distance_mm<=0 ||
+        H.type()!=CV_64FC1 || H.size()!=cv::Size(3,3) || !cv::checkRange(H)) return target;
+    const auto& first=center.front();
+    const double reference=H.at<double>(2,0)*first.x+H.at<double>(2,1)*first.y+H.at<double>(2,2);
+    const double scale=std::abs(H.at<double>(2,0)*first.x)+
+        std::abs(H.at<double>(2,1)*first.y)+std::abs(H.at<double>(2,2));
+    if(!std::isfinite(reference) || scale==0 || std::abs(reference)<=1e-9*scale) return target;
+    const cv::Mat normalized=H/reference;
+    cv::Mat inverse;
+    if(!cv::checkRange(normalized) || !cv::invert(normalized,inverse) || !cv::checkRange(inverse)) return target;
+    for(auto p:center)
+    {
+        const double w=normalized.at<double>(2,0)*p.x+normalized.at<double>(2,1)*p.y+normalized.at<double>(2,2);
+        if(!std::isfinite(p.x) || !std::isfinite(p.y) || p.x<1 || p.x>binary.cols-2 ||
+            p.y<0 || p.y>binary.rows-1 || !std::isfinite(w) || w<=1e-9)
+            return target;
+    }
+    std::vector<cv::Point2f> ground;
+    cv::perspectiveTransform(center,ground,normalized);
+    for(auto p:ground) if(!std::isfinite(p.x) || !std::isfinite(p.y)) return target;
+    const auto white=[&](cv::Point from,cv::Point to) {
+        cv::LineIterator pixels(binary,from,to,8);
+        for(int i=0;i<pixels.count;++i,++pixels)
+            for(int dx=-1;dx<=1;++dx)
+                if(road_pixel_at(binary,pixels.pos().x+dx,pixels.pos().y)!=kRoadWhite ||
+                    vehicle_occluded(pixels.pos().x+dx,pixels.pos().y,binary.size())) return false;
+        return true;
+    };
+    cv::Point previous(cvRound(first.x),cvRound(first.y));
+    if(!white(previous,previous)) {target.reason=RingArcReason::Blocked;return target;}
+    double remaining=distance_mm;
+    for(std::size_t i=1;i<ground.size();++i)
+    {
+        const double length=cv::norm(ground[i]-ground[i-1]);
+        if(length<=1e-6) continue;
+        cv::Point2f end=center[i];
+        const bool reached=length>=remaining;
+        if(reached)
+        {
+            std::vector<cv::Point2f> point{ground[i-1]+(ground[i]-ground[i-1])*float(remaining/length)};
+            cv::perspectiveTransform(point,point,inverse);end=point.front();
+        }
+        if(!std::isfinite(end.x) || !std::isfinite(end.y) || end.x<1 || end.x>binary.cols-2 ||
+            end.y<0 || end.y>binary.rows-1) return target;
+        const cv::Point pixel(cvRound(end.x),cvRound(end.y));
+        if(!white(previous,pixel)) {target.reason=RingArcReason::Blocked;return target;}
+        if(reached) {target.reason=RingArcReason::Ready;target.point=end;return target;}
+        remaining-=length;previous=pixel;
+    }
+    target.reason=RingArcReason::TooShort;
+    return target;
+}
 namespace
 {
 std::size_t drawable_border_size(const BorderTrace& border)

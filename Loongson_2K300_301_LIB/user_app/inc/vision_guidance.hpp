@@ -21,6 +21,19 @@ struct GuidancePath
     const char* reason = "NO_PATH";
 };
 
+enum class RingArcReason { BadInput, Blocked, TooShort, Ready };
+struct RingArcTarget
+{
+    RingArcReason reason=RingArcReason::BadInput;
+    cv::Point2f point{-1,-1};
+};
+// 仅供已选定的本帧环岛中线取点：从近端沿地面弧长前进，不要求经过固定图像行。
+// 长度不足不外推；到目标的连续像素、左右相邻像素及车头遮挡检查失败均拒绝。
+// Ready表示几何与白区核验通过，路线身份和动力门控仍由调用方负责。
+RingArcTarget sample_ring_arc_target(const cv::Mat& binary,
+    const std::vector<cv::Point2f>& center, const cv::Mat& image_to_ground,
+    float distance_mm);
+
 // 本帧中线末段拟合方向并续到前瞻，不依赖历史偏差或20行上限；控制仍按预测处理。
 class GuidancePredictor
 {
