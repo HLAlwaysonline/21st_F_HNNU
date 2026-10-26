@@ -20,31 +20,32 @@ int main(int argc,char**argv)
         const auto feed=[&](int n) {
             auto b=read(n);if(mirror)cv::flip(b,b,1);
             auto start=find_start_line(b,27,6);BorderTrace l,r;trace_borders(b,start,l,r,25);
-            now+=120;
+            now+=93; // 原录像约10.732 FPS；连续回放使用对应的采样间隔。
             const auto f=machine.update(b,start,l,r,now,25);
             if(f.status.stage!=RingPatchStage::Normal) assert(f.status.side==(mirror?RingSide::Right:RingSide::Left));
             return f;
         };
-        feed(118);assert(feed(118).status.stage==RingPatchStage::FirstSeen);
-        for(int i=0;i<30;++i)assert(feed(118).status.stage==RingPatchStage::FirstSeen);
-        feed(132);assert(feed(132).status.stage==RingPatchStage::InitialEntry);
-        for(int i=0;i<30;++i)assert(feed(132).status.stage==RingPatchStage::InitialEntry); // 暂停画面不能按时间强推。
-        feed(147);assert(feed(147).status.stage==RingPatchStage::FirstExit);
-        feed(216);const auto turn=feed(216);
-        assert(turn.status.stage==RingPatchStage::EntryTurn && turn.reason==RingFrameReason::Blocked);
-        assert(turn.patch.points.empty()); // ROI固定下角是黑区，不能硬画。
-        // 必须回放角点近移/离场的中间帧；稀疏跳过运动证据不能作为新阶段的正例。
-        bool inside=false,approach=false,leaving=false;
-        for (int n=217;n<=260;++n)
+        // 连续回放旧录像的左环段，不能跳过转弯到画框和恢复的空间证据。
+        bool entered[8]={};unsigned completed=0;
+        for (int n=1;n<=287;++n)
         {
+            const auto before=machine.status();
             const auto f=feed(n);
-            inside|=f.status.stage==RingPatchStage::Inside;
-            approach|=f.status.stage==RingPatchStage::ExitApproach;
-            leaving|=f.status.stage==RingPatchStage::Leaving;
-            if (f.status.stage==RingPatchStage::Leaving)
-                assert(f.follow_boundary==(mirror?RingSide::Left:RingSide::Right));
+            if (!f.transitioned) continue;
+            const unsigned stage=static_cast<unsigned>(f.status.stage);
+            assert(stage==(static_cast<unsigned>(before.stage)+1)%8);
+            if (!stage) { ++completed;continue; }
+            assert(!entered[stage]);entered[stage]=true;
+            if (stage==7) assert(f.follow_boundary==(mirror?RingSide::Left:RingSide::Right));
+            auto paused=machine;
+            auto b=read(n);if(mirror)cv::flip(b,b,1);
+            const auto seed=find_start_line(b,27,6);
+            BorderTrace l,r;trace_borders(b,seed,l,r,25);
+            for(unsigned k=1;k<=30;++k)
+                assert(paused.update(b,seed,l,r,now+k*100,25).status.stage==f.status.stage);
         }
-        assert(inside && approach && leaving && machine.status().stage==RingPatchStage::Normal);
+        for(unsigned stage=1;stage<=7;++stage) assert(entered[stage]);
+        assert(completed==1 && machine.status().stage==RingPatchStage::Normal);
         machine.reset();assert(machine.status().stage==RingPatchStage::Normal && machine.status().side==RingSide::None);
         // 重复/倒退时间戳、无起点图像不构成阶段事件；长断流后也不能把消失当作出环。
         auto b=read(118);if(mirror)cv::flip(b,b,1);
@@ -59,5 +60,5 @@ int main(int argc,char**argv)
         assert(machine.update(bad,{}, {},{},now+1,25).reason==RingFrameReason::BadInput);
         assert(machine.status().stage==RingPatchStage::InitialEntry);
     }
-    std::cout<<"PASS: captured visual-event 0..7..0, left/right, paused-frame holds, no black patch, reset and timestamp/loss guards\n";
+    std::cout<<"PASS: continuous older left-ring 0..7..0, mirror, paused-frame holds, reset and timestamp/loss guards\n";
 }

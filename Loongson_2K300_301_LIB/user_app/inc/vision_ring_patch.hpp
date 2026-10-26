@@ -34,7 +34,7 @@ private:
     RingPatchStatus status_;
     bool timed_=false, confirming_=false, saw_inner_=false, inner_progress_=false, saw_outer_near_=false;
     bool outer_progress_=false, exit_progress_=false;
-    std::uint64_t last_ms_=0, confirm_ms_=0, inner_ms_=0, outer_ms_=0, exit_ms_=0;
+    std::uint64_t last_ms_=0, confirm_ms_=0, inner_ms_=0, outer_ms_=0;
     RingSide confirming_side_=RingSide::None;
     int entry_inner_y_=-1;
     int entry_outer_y_=-1;

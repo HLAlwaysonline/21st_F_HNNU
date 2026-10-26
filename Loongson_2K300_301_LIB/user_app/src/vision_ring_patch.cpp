@@ -425,49 +425,85 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
         if (status_.stage==RingPatchStage::InitialEntry)
         {
             if (entry_inner_y_<0) entry_inner_y_=f.inner_v.y;
-            if (f.inner_v.y>=entry_inner_y_+4*scale) inner_progress_=true;
+            if (f.inner_v.y>=entry_inner_y_+6*scale) inner_progress_=true;
         }
     }
-    if (ov) { outer_ms_=now;if (f.outer_v.y>=start.y-26*scale) saw_outer_near_=true; }
+    if (status_.stage==RingPatchStage::FirstExit && f.outer_v.y>=top_y+2*scale)
+    {
+        // 首次出口的外V仍在远端，不能套用环内的近端门限。
+        // 必须观察同侧角点向下移动；短暂漏检不抹去已观测的位移。
+        if (entry_outer_y_<0) entry_outer_y_=f.outer_v.y;
+        if (f.outer_v.y>=entry_outer_y_+2*scale) outer_progress_=true;
+        outer_ms_=now;
+    }
     // 同一个外侧角点先向近端移动，再经过起扫区域；不能用另一侧V重现来触发出环。
     // 记录阶段内的位移证据，暂停图像不会仅因计时而走完多个状态。
-    const auto moving_outer=f.outer_v.x>=0?f.outer_v:f.outer_break;
-    if ((status_.stage==RingPatchStage::Inside || status_.stage==RingPatchStage::ExitApproach) && moving_outer.x>=0)
+    if (status_.stage==RingPatchStage::Inside && ov)
     {
         outer_ms_=now;
-        if (entry_outer_y_<0) entry_outer_y_=moving_outer.y;
-        if (moving_outer.y>=entry_outer_y_+6*scale && moving_outer.y>=start.y-20*scale)
+        if (entry_outer_y_<0) entry_outer_y_=f.outer_v.y;
+        if (f.outer_v.y>=entry_outer_y_+4*scale)
             outer_progress_=true;
     }
-    if ((status_.stage==RingPatchStage::Inside || status_.stage==RingPatchStage::ExitApproach) && entry_outer_y_>=0 &&
-        f.outer_break.y>=entry_outer_y_+12*scale && f.outer_break.y>=start.y-8*scale)
-    { exit_progress_=true;exit_ms_=now; }
-    const auto reaches=[&](const BorderTrace& border) {
-        const auto n=observed_border_size(border);
-        if (n<8u*scale) return false;
+    const auto min_y=[&](const BorderTrace& border) {
         int min_y=start.y;
-        for (std::size_t i=0;i<n;++i) min_y=std::min(min_y,border.points[i].y);
-        return min_y<=start.y-27*scale;
+        for (std::size_t i=0;i<observed_border_size(border);++i) min_y=std::min(min_y,border.points[i].y);
+        return min_y;
+    };
+    const auto reaches=[&](const BorderTrace& border) {
+        return observed_border_size(border)>=8u*scale && min_y(border)<=start.y-27*scale;
     };
     const bool recovered=reaches(left) && reaches(right);
     const auto& outer=ring_left?right:left;
-    if ((status_.stage==RingPatchStage::Inside || status_.stage==RingPatchStage::ExitApproach) &&
-        outer_progress_ && !ov && f.outer_break.x<0 && reaches(outer))
+    const auto& inner=ring_left?left:right;
+    const int outer_seed=ring_left?start.right_x:binary.cols-1-start.left_x;
+    if (status_.stage==RingPatchStage::EntryTurn && outer_seed>=binary.cols-1-8*scale)
+        saw_outer_near_=true;
+    if (status_.stage==RingPatchStage::EntryTurn && ov)
     {
-        // 角点也可能从外侧画框离场，而非经过底行；须同时看到外侧近端到框和远端恢复。
-        const int seed=ring_left?start.right_x:binary.cols-1-start.left_x;
-        if (seed>=binary.cols-1-8*scale) { exit_progress_=true;exit_ms_=now; }
+        // 较小转弯也可能不触画框：须实际看到角点继续向近端移动。
+        if (entry_outer_y_<0) entry_outer_y_=f.outer_v.y;
+        if (f.outer_v.y>=entry_outer_y_+6*scale && f.outer_v.y>=start.y-26*scale)
+            saw_outer_near_=true;
+    }
+    // 第6阶段先看到外侧角点经过近端，再等外边界恢复至第二次出口。
+    // 近端角点本身不是第7阶段；断流时上述公共入口会清除此证据。
+    if (status_.stage==RingPatchStage::ExitApproach &&
+        (f.outer_break.y>=start.y-12*scale ||
+         (observed_border_size(outer)>=8u*scale && min_y(outer)>=start.y-14*scale)))
+        exit_progress_=true;
+    bool inner_fold=false;
+    if (status_.stage==RingPatchStage::Leaving)
+    {
+        // 最后路口的凸折仍在实测内边界上时，双边够长也不等于已离环。
+        const int support=8*scale, sign=ring_left?1:-1;
+        for (std::size_t i=support;i+support<observed_border_size(inner);++i)
+        {
+            const auto a=inner.points[i-support], p=inner.points[i], b=inner.points[i+support];
+            if (a.y-p.y>=3*scale && p.y-b.y>=3*scale &&
+                (p.x-a.x)*sign>=3*scale && (p.x-b.x)*sign>=3*scale)
+            { inner_fold=true;break; }
+        }
     }
     bool event=false;
     switch (status_.stage)
     {
     case RingPatchStage::FirstSeen: event=(f.a.x<0 || f.p.x<0) && iv; break;
     case RingPatchStage::InitialEntry: event=inner_progress_ && saw_inner_ && now-inner_ms_<=250;break;
-    case RingPatchStage::FirstExit: event=!iv && ov;break;
-    case RingPatchStage::EntryTurn: event=ov && saw_outer_near_;break;
+    case RingPatchStage::FirstExit: event=!iv && outer_progress_ && now-outer_ms_<=250;break;
+    case RingPatchStage::EntryTurn:
+        // 外侧经过画框再恢复，或角点已近移；内侧此时退到近端。
+        event=saw_outer_near_ && outer_seed<=binary.cols-1-16*scale &&
+            min_y(inner)>=start.y-20*scale && reaches(outer);
+        break;
     case RingPatchStage::Inside: event=outer_progress_ && now-outer_ms_<=250;break;
-    case RingPatchStage::ExitApproach: event=exit_progress_ && now-exit_ms_<=250;break;
-    case RingPatchStage::Leaving: event=!iv && saw_inner_ && now-inner_ms_>=500 && recovered;break;
+    case RingPatchStage::ExitApproach:
+        event=exit_progress_ && !ov && f.outer_break.x<0 && reaches(outer) &&
+            outer_seed<=binary.cols-1-12*scale;
+        break;
+    case RingPatchStage::Leaving:
+        event=!iv && f.inner_break.x<0 && !inner_fold && saw_inner_ && now-inner_ms_>=500 && recovered;
+        break;
     case RingPatchStage::Normal: break;
     }
     if (!frame.transitioned && confirm(event,status_.side))
@@ -476,14 +512,15 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
             static_cast<RingPatchStage>(static_cast<unsigned>(status_.stage)+1);
         advance(next);confirming_=false;frame.transitioned=true;
         if (next==RingPatchStage::InitialEntry) { entry_inner_y_=f.inner_v.y;inner_progress_=false; }
-        if (next==RingPatchStage::EntryTurn) saw_outer_near_=false;
+        if (next==RingPatchStage::FirstExit) { entry_outer_y_=-1;outer_progress_=false; }
+        if (next==RingPatchStage::EntryTurn)
+        {
+            saw_outer_near_=false;
+            entry_outer_y_=f.outer_v.x>=0?f.outer_v.y:f.outer_break.y;
+        }
         if (next==RingPatchStage::Inside)
         { entry_outer_y_=f.outer_v.y;outer_progress_=exit_progress_=false; }
-        if (next==RingPatchStage::ExitApproach && exit_progress_ && now-exit_ms_<=250)
-        {
-            // 低采样率下断裂点可能在阶段5去抖期间已到近端；续接已观测事件，不等它重现。
-            confirming_=true;confirming_side_=status_.side;confirm_ms_=now;
-        }
+        if (next==RingPatchStage::ExitApproach) exit_progress_=false;
         if (next==RingPatchStage::Leaving) { saw_inner_=iv;inner_ms_=now; }
         if (next==RingPatchStage::Normal)
         { saw_inner_=inner_progress_=saw_outer_near_=outer_progress_=exit_progress_=false;entry_outer_y_=-1; }
