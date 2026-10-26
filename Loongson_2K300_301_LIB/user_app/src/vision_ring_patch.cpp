@@ -49,10 +49,7 @@ RingPatch make_ring_patch(const RingPatchStatus& status, const RingPatchFeatures
     case RingPatchStage::FirstSeen: // 图1.6：A→P，补内侧。
         from = f.a; to = f.p; patch.boundary = inner;
         break;
-    case RingPatchStage::InitialEntry: // 当前入环规则：实测外侧起扫点→P，补外侧以引导入环。
-        from = {left ? start.right_x : start.left_x, start.y};
-        to = f.p; patch.boundary = outer;
-        break;
+    case RingPatchStage::InitialEntry: // 用户确认：外侧实测起点→内侧V，补外侧以引导入环。
     case RingPatchStage::FirstExit: // 图1.8/1.9：外侧实测近端→内侧V，补外侧。
         from = {left ? start.right_x : start.left_x, start.y};
         to = f.inner_v; patch.boundary = outer;
@@ -100,6 +97,7 @@ const char* ring_ap_reason_name(RingAPReason reason)
     {
     case RingAPReason::NoA: return "NO_A";
     case RingAPReason::NoP: return "NO_P";
+    case RingAPReason::NoV: return "NO_V";
     case RingAPReason::OuterMissing: return "OUTER_MISSING";
     case RingAPReason::OuterCurved: return "OUTER_CURVED";
     case RingAPReason::PatchBlocked: return "PATCH_BLOCKED";
@@ -146,6 +144,7 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
         }
     const int scale=binary.cols/160, support=4*scale, search=12*scale;
     const bool first=status.stage==RingPatchStage::FirstSeen;
+    const bool entry=status.stage==RingPatchStage::InitialEntry;
     cv::Point from(side==RingSide::Left?start.right_x:start.left_x,start.y);
     if (first)
     {
@@ -220,15 +219,15 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
         return true;
     };
     int py=-1;
-    // 初入时P常有连续几行的平台；扩大一行取样跨度，不降低2像素凸出量。
-    const int gap=(first?3:4)*scale;
-    for (int y=from.y-8*scale; y>=top_y+gap; --y)
+    // 状态2只找V，不再运行P候选/黑岛闭合检查。
+    const int gap=3*scale;
+    for (int y=from.y-8*scale; !entry && y>=top_y+gap; --y)
         if (px[y]>=0 && px[y-gap]>=0 && px[y+gap]>=0 && black_width[y]>=6*scale &&
             px[y]-std::max(px[y-gap],px[y+gap])>=2*scale && (py<0 || px[y]>px[py]) &&
             enclosed(px[y]-1,y)) py=y;
     result.reason=RingAPReason::NoP;
     if (py>=0) result.features.p={cx(px[py]),py};
-    if (points_only)
+    if (points_only || entry)
     {
         // 近端八邻域可能先沿画框绕行：内侧V从同一外侧实测轮廓所限定的白段续找，
         // 必须能在上方support行内连到内侧画框；封闭岛尖端不能充当V。
@@ -247,26 +246,28 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
             if (attached) { result.features.inner_v={cx(px[y]),y};break; }
         }
         const int count=static_cast<int>(observed_border_size(outer));
-        for (int i=support;i+support<count;++i)
+        for (int i=support;points_only && i+support<count;++i)
         {
             const auto p=outer.points[i], before=outer.points[i-support], after=outer.points[i+support];
             if (cx(before.x)-cx(p.x)>=3*scale && cx(after.x)-cx(p.x)>=3*scale &&
                 before.y-p.y>=2*scale && p.y-after.y>=2*scale)
             { result.features.outer_v=p;break; }
         }
-        return result;
+        if (points_only) return result;
     }
-    if (py<0) return result;
+    const int target_y=entry?result.features.inner_v.y:py;
+    result.reason=entry?RingAPReason::NoV:RingAPReason::NoP;
+    if (target_y<0) return result;
     // 外侧必须有完整同行支持且近似直线；单帧A/P不是自动确认环岛的充分条件。
     double sy=0,sx=0,syy=0,sxy=0;
-    for (int y=py; y<=start.y; ++y)
+    for (int y=target_y; y<=start.y; ++y)
     {
         if (outside[y]<0) { result.reason=RingAPReason::OuterMissing; return result; }
         sy+=y; sx+=outside[y]; syy+=double(y)*y; sxy+=double(y)*outside[y];
     }
-    const int count=start.y-py+1;
+    const int count=start.y-target_y+1;
     const double slope=(count*sxy-sy*sx)/(count*syy-sy*sy), intercept=(sx-slope*sy)/count;
-    for (int y=py; y<=start.y; ++y)
+    for (int y=target_y; y<=start.y; ++y)
         if (std::abs(outside[y]-(slope*y+intercept))>4*scale)
         { result.reason=RingAPReason::OuterCurved; return result; }
     auto patch=make_ring_patch(status,result.features,start,binary.size(),top_y);

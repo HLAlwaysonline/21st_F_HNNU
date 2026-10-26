@@ -24,7 +24,7 @@ int main()
     assert(!l.advance(RingPatchStage::FirstExit)); // 不准1→3跳步。
     assert(!l.advance(RingPatchStage::Normal)); // 不准活动中直接当作绕环完成。
     const cv::Point near[]={{35,80},{130,92},{130,92},{159,92},{115,60},{-1,-1},{0,92}};
-    const cv::Point far[]={{60,40},{60,40},{70,45},{110,55},{0,25},{-1,-1},{45,50}};
+    const cv::Point far[]={{60,40},{70,45},{70,45},{110,55},{0,25},{-1,-1},{45,50}};
     for (unsigned step=1; step<=7; ++step)
     {
         const auto lp=make_ring_patch(l.status(),f,start,{160,120},25);
@@ -67,6 +67,8 @@ int main()
     assert(make_ring_patch({static_cast<RingPatchStage>(99),RingSide::Left},f,start,{160,120},25).points.empty());
     assert(make_ring_patch(l.status(),f,{}, {160,120},25).points.empty());
     assert(make_ring_patch(l.status(),f,start,{160,120},92).points.empty());
+    auto no_v=f; no_v.inner_v={-1,-1}; // 即使有P，第二阶段也不能退回连接P。
+    assert(make_ring_patch({RingPatchStage::InitialEntry,RingSide::Left},no_v,start,{160,120},25).reason==RingPatchReason::MissingFeature);
     // 几何补线没有二值图输入，更没有控制valid字段；不能把Ready冒充可行驶中线。
     std::cout<<"PASS: stages 0..7, requested outer-side entry, locked side, sequential confirmation and mirrored patches\n";
 }

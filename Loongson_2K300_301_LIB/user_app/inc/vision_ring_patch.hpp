@@ -49,25 +49,25 @@ struct RingPatch
 };
 
 // 给定状态和特征点，生成补线候选；缺点即拒绝，不缓存旧点、不修改二值图或实测轮廓。
-// 当前ROI：start.y=92、top_y=25；状态2取实测外侧起扫点，其余固定角点取ROI角点。
+// 当前ROI：start.y=92、top_y=25；状态2取实测外侧起扫点→内侧V，其余固定角点取ROI角点。
 // Ready只表示线段几何成立，不表示中线可用，更不授权动力输出。
 RingPatch make_ring_patch(const RingPatchStatus& status, const RingPatchFeatures& features,
     const StartLine& start, cv::Size image_size, int top_y);
 
 enum class RingAPReason : std::uint8_t
 {
-    BadInput, NoA, NoP, OuterMissing, OuterCurved, PatchBlocked, Ready
+    BadInput, NoA, NoP, OuterMissing, OuterCurved, PatchBlocked, Ready, NoV
 };
 struct RingAPResult
 {
     RingAPReason reason = RingAPReason::BadInput;
     RingPatchFeatures features;
-    RingPatch patch; // 仅Ready时提供点列；拒绝时仍可显示已找到的A/P诊断点。
+    RingPatch patch; // 仅Ready时提供点列；拒绝时仍可显示已找到的A/P/V诊断点。
 };
 // 状态1的单帧定位；复用本帧八邻域轮廓，不改变状态机、不缓存旧特征、不输出控制valid。
 RingAPResult locate_ring_ap(const cv::Mat& binary, const StartLine& start,
     const BorderTrace& left, const BorderTrace& right, RingSide side, int top_y);
-// 状态2：仅接受已确认的InitialEntry及锁定侧；不再要求A，用本帧外侧起扫点连接P并补外侧。
+// 状态2：仅接受已确认的InitialEntry及锁定侧；不要求A/P，用本帧外侧起扫点连接内侧V并补外侧。
 // 仍检查外侧实测连续性与逐像素白区，不自动切状态、不授权控制输出。
 RingAPResult locate_ring_entry(const cv::Mat& binary, const StartLine& start,
     const BorderTrace& left, const BorderTrace& right, const RingPatchStatus& status, int top_y);
