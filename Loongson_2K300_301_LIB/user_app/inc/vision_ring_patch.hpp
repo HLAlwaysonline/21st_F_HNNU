@@ -17,15 +17,25 @@ struct RingPatchStatus
     RingSide side = RingSide::None;
 };
 
-// 只接受外部已经确认的事件，不检测图像、不设置阈值、不自动推进。
+struct RingPatchFrame;
+// start/advance保留手动事件检查；update用于原始二值帧的离线自动阶段试判。
+// 不接控制输出；新录像必须reset，不允许把上一段录像的阶段带入下一段。
 class RingPatchMachine
 {
 public:
     bool start(RingSide side);
     bool advance(RingPatchStage next); // 只允许1→2→…→7→0；活动期间不能换侧。
     RingPatchStatus status() const { return status_; }
+    // timestamp_ms是单调递增的采集时间；阈值仅为离线初版，阶段输出不表示控制可用。
+    RingPatchFrame update(const cv::Mat& binary, const StartLine& start,
+        const BorderTrace& left, const BorderTrace& right, std::uint64_t timestamp_ms, int top_y);
+    void reset();
 private:
     RingPatchStatus status_;
+    bool timed_=false, confirming_=false, saw_inner_=false, inner_progress_=false, saw_outer_near_=false;
+    std::uint64_t last_ms_=0, confirm_ms_=0, inner_ms_=0, outer_ms_=0;
+    RingSide confirming_side_=RingSide::None;
+    int entry_inner_y_=-1;
 };
 
 struct RingPatchFeatures
@@ -46,6 +56,16 @@ struct RingPatch
     RingPatchReason reason = RingPatchReason::BadInput;
     RingSide boundary = RingSide::None; // 被替换的边界侧，不是中线侧。
     std::vector<cv::Point2f> points; // 近→远、每行一点；仅推断补线段，不是实测边界。
+};
+enum class RingFrameReason : std::uint8_t { Ordinary, Ready, MissingFeature, Blocked, Ambiguous, BadInput, UntrustedBorder };
+struct RingPatchFrame
+{
+    RingPatchStatus status;
+    RingPatchFeatures features; // 含本帧断裂候选；尚不是人工阶段真值。
+    RingPatch patch; // 仅Ready提供点列；没有控制valid，不把阶段推进视为补线成功。
+    RingFrameReason reason=RingFrameReason::BadInput;
+    cv::Point blocked{-1,-1};
+    bool transitioned=false;
 };
 
 // 给定状态和特征点，生成补线候选；缺点即拒绝，不缓存旧点、不修改二值图或实测轮廓。
