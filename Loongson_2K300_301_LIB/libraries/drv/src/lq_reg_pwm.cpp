@@ -25,13 +25,11 @@ ls_pwm::ls_pwm() : gpio(PIN_INVALID), mux(GPIO_MUX_INVALID), ch(PWM_CH_INVALID),
  *          例如: 要设置周期为 50Hz, 周期值填入 50 即可.
  *          设置占空比的话, 无论周期是多少, 占空比范围都为 0 - 10000
  ********************************************************************************/
-ls_pwm::ls_pwm(pwm_pin_t _ch, uint32_t _period, uint32_t _duty, pwm_polarity_t _pola)
+ls_pwm::ls_pwm(pwm_pin_t _ch, uint32_t _period, uint32_t _duty, pwm_polarity_t _pola) : ls_pwm()
 {
     this->gpio = (gpio_pin_t)(_ch & 0xFF);
     this->ch   = (pwm_channel_t)((_ch >> 8) & 0x03);
     this->mux  = (gpio_mux_mode_t)((_ch >> 10) & 0x03);
-    // 配置 gpio 复用
-    gpio_mux_set(this->gpio, this->mux);
     // 获取 PWMx 控制器基地址
     this->pwm_base = LQ::ls_addr_mmap(this->LS_PWM_BASE_ADDR + (this->ch * LS_PWM_OFF));
     if (this->pwm_base == nullptr)
@@ -44,9 +42,14 @@ ls_pwm::ls_pwm(pwm_pin_t _ch, uint32_t _period, uint32_t _duty, pwm_polarity_t _
     this->pwm_full_buf = ls_reg_addr_calc(this->pwm_base, LS_PWM_FULL_BUF_OFF);
     this->pwm_ctrl     = ls_reg_addr_calc(this->pwm_base, LS_PWM_CTRL_OFF);
     
+    // 仅复位所选通道，退出旧的捕获/单脉冲模式，初始化后才接通引脚复用。
+    ls_writel(this->pwm_ctrl, LS_PWM_CTRL_RST);
+    ls_writel(this->pwm_ctrl, 0);
+    ls_writel(this->pwm_low_buf, 0);
     this->pwm_set_polarity(_pola);
     this->pwm_set_period(_period);
     this->pwm_set_duty(_duty);
+    gpio_mux_set(this->gpio, this->mux);
 }
 
 /********************************************************************************

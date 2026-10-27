@@ -30,10 +30,15 @@ using CruiseCommand = std::function<const char*(const ControlRequest&)>;
 using MotorRead = std::function<cruise::MotorState()>;
 using SettingsRead = std::function<cruise::Config()>;
 using SettingsWrite = std::function<const char*(const cruise::Config&)>;
+struct EscPwmControl
+{
+    std::function<unsigned()> read;
+    std::function<bool(unsigned)> write;
+};
 int open_control_listener(); // 成功返回监听fd，由调用者关闭；先占端口，再初始化电机。
 bool run_cruise_server(int listener, std::atomic<bool>& running,
     const std::atomic<std::int64_t>& camera_frame, CruiseCommand command, bool drive, MotorRead read_motor,
-    SettingsRead read_settings = {}, SettingsWrite write_settings = {});
+    SettingsRead read_settings = {}, SettingsWrite write_settings = {}, EscPwmControl esc = {});
 }
 
 #endif

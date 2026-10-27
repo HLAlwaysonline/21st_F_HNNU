@@ -51,6 +51,8 @@ class TeleopPanel(QGroupBox):
         self._disarming = False
         self._closed = False
         self._service = ""
+        self._esc_supported = self._esc_known = False
+        self._esc_deadline = 0.0
         self._active_cruise = False
         self._active_speed_test = False
         self._active_yaw_test = False
@@ -198,6 +200,22 @@ class TeleopPanel(QGroupBox):
             limits_row.addWidget(widget)
         limits_row.addWidget(self.motor_label, 1)
         layout.addLayout(limits_row)
+
+        esc_row = QHBoxLayout()
+        self.esc_duty_spin = QDoubleSpinBox()
+        self.esc_duty_spin.setRange(5.0, 10.0)  # 连接后以板端公布范围为准。
+        self.esc_duty_spin.setDecimals(2)
+        self.esc_duty_spin.setSingleStep(0.1)
+        self.esc_duty_spin.setValue(5.0)
+        self.esc_duty_spin.setSuffix(" %")
+        self.esc_apply_button = QPushButton("应用电调占空比")
+        self.esc_apply_button.clicked.connect(self._apply_esc)
+        self.esc_status_label = QLabel("电调 PWM：未连接；停止或断连后回默认值")
+        self.esc_status_label.setWordWrap(True)
+        for widget in (QLabel("电调高电平占空比"), self.esc_duty_spin,
+                       self.esc_apply_button, self.esc_status_label):
+            esc_row.addWidget(widget)
+        layout.addLayout(esc_row)
         self.yaw_label = QLabel("角速度 °/s：目标 — / 实测 —（未连接）")
         self.yaw_label.setWordWrap(True)
         self.yaw_label.setToolTip("板端陀螺仪角速度，右转为正；约10次/秒刷新，超过0.5秒无有效样本即隐藏旧值。")
@@ -299,6 +317,44 @@ class TeleopPanel(QGroupBox):
 
     def _uses_schedule(self) -> bool:
         return self._service.startswith("CONTROL_AUTO_SPEED_GS")
+
+    def _apply_esc(self) -> None:
+        if not (self._ready and self._esc_supported and self._esc_known) or self._esc_deadline:
+            return
+        duty = round(self.esc_duty_spin.value() * 100)
+        if self._write(f"SET_ESC {duty}\n"):
+            self._esc_deadline = time.monotonic() + 3
+            self.esc_status_label.setText("电调 PWM：等待板端确认…")
+        self._refresh_controls()
+
+    def _receive_esc(self, line: str) -> None:
+        if line.startswith("ESC_ERROR "):
+            self._esc_deadline = 0.0
+            self.esc_status_label.setText("电调 PWM：板端拒绝设置（" + line[10:] + "）")
+            self._refresh_controls()
+            return
+        match = re.fullmatch(r"ESC_PWM ([0-9]{1,6}) ([0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5})", line)
+        if not match:
+            self._drop_connection("电调PWM反馈格式错误")
+            return
+        frequency, lower, upper, duty = map(int, match.groups())
+        if not (frequency > 0 and 0 <= lower <= duty <= upper <= 10000):
+            self._drop_connection("电调PWM反馈范围错误")
+            return
+        self._esc_known = True
+        self._esc_deadline = 0.0
+        with QSignalBlocker(self.esc_duty_spin):
+            self.esc_duty_spin.setRange(lower / 100, upper / 100)
+            self.esc_duty_spin.setValue(duty / 100)
+        self.esc_status_label.setText(
+            f"板端已设 {duty/100:.2f}% · {frequency} Hz · 高电平 {duty*100/frequency:.0f} μs"
+            f" · 范围 {lower/100:g}%～{upper/100:g}%（本次运行）")
+        self._refresh_controls()
+
+    def _clear_esc(self) -> None:
+        self._esc_supported = self._esc_known = False
+        self._esc_deadline = 0.0
+        self.esc_status_label.setText("电调 PWM：连接已断开，输出状态未知")
 
     def open_speed_test(self) -> None:
         if self.speed_test_dialog is None:
@@ -536,6 +592,9 @@ class TeleopPanel(QGroupBox):
 
     def _refresh_controls(self) -> None:
         self._refresh_yaw_feedback()
+        esc_editable = self._ready and self._esc_supported and self._esc_known and not self._esc_deadline
+        self.esc_duty_spin.setEnabled(esc_editable)
+        self.esc_apply_button.setEnabled(esc_editable)
         manual = self.mode_combo.currentIndex() == 0
         self.setTitle("小车遥控（按住行驶，松开停车）" if manual else "自动巡航（板端独立运行）")
         self.cruise_controls.setVisible(not manual)
@@ -607,7 +666,7 @@ class TeleopPanel(QGroupBox):
             values += "；警告：负KP反转P项，勿直接落地运行"
         limits = (f"单轮限幅±{self.left_limit_spin.value()}" if self.left_limit_spin.value() == self.right_limit_spin.value()
                   else f"左右限幅{self.left_limit_spin.value()}/{self.right_limit_spin.value()}")
-        self.cruise_note.setText("只联调：实际PWM=0；" + values if self._service.endswith("_CHECK")
+        self.cruise_note.setText("只联调：两轮电机PWM=0；" + values if self._service.endswith("_CHECK")
             else "动力巡航：" + values + f"；{limits}；先架空验收" if self._service and not self._service.endswith("_CHECK")
             else "当前服务仅支持手动遥控；板端须以巡航模式启动。")
 
@@ -649,6 +708,7 @@ class TeleopPanel(QGroupBox):
         self._refresh_controls()
 
     def _drop_connection(self, reason: str) -> None:
+        self._clear_esc()
         print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] {reason}", flush=True)
         if self._active_cruise and self._service.startswith("CONTROL_AUTO_SPEED"):
             reason += "；观察连接已断开，板端巡航可能仍在运行"
@@ -674,6 +734,7 @@ class TeleopPanel(QGroupBox):
         self._refresh_controls()
 
     def _disconnected(self) -> None:
+        self._clear_esc()
         if self._ready or self._deadline:
             print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] 遥控连接由对端或网络断开", flush=True)
         self._ready = self._arming = self._armed = self._disarming = False
@@ -865,7 +926,7 @@ class TeleopPanel(QGroupBox):
             if re.fullmatch(r"VH2 READY [0-9]+ [0-9]+ CONTROL_PD(?:_CHECK)?", line):
                 self._drop_connection("板端仍是PWM巡航，请更新为编码器速度闭环版main")
                 return
-            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CONTROL_SPEED_PD|CONTROL_SPEED_PD_CHECK|CONTROL_AUTO_SPEED|CONTROL_AUTO_SPEED_CHECK|CONTROL_AUTO_SPEED_GS(?:_TEST(?:_YAW(?:_ANGLE)?)?)?(?:_CHECK)?))?", line)
+            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CONTROL_SPEED_PD|CONTROL_SPEED_PD_CHECK|CONTROL_AUTO_SPEED|CONTROL_AUTO_SPEED_CHECK|CONTROL_AUTO_SPEED_GS(?:_TEST(?:_YAW(?:_ANGLE)?)?)?(?:_CHECK)?))?( ESC)?", line)
             if not match or not 1 <= int(match[1]) <= 10000 or not 100 <= int(match[2]) <= 300:
                 self._drop_connection("不是兼容的遥控服务，请检查板端程序和端口")
                 return
@@ -881,6 +942,11 @@ class TeleopPanel(QGroupBox):
                 self.motor_label.setText("旧手动服务不提供板端PWM回传及独立限幅")
             self._ready = True
             self._deadline = 0.0
+            self._esc_supported = bool(match[4])
+            self._esc_known = False
+            self._esc_deadline = now + 3 if self._esc_supported else 0.0
+            self.esc_status_label.setText("电调 PWM：等待板端范围和当前值…" if self._esc_supported
+                                          else "电调 PWM：当前板端版本不支持")
             if self._uses_schedule():
                 with QSignalBlocker(self.turn_kp_spin):
                     self.turn_kp_spin.setMinimum(0)
@@ -891,6 +957,9 @@ class TeleopPanel(QGroupBox):
                                       if self.mode_combo.currentIndex() == 0 else
                                       "已连接 · 请确认模式，点击启动巡航")
             self._refresh_controls()
+            return
+        if self._esc_supported and line.startswith(("ESC_PWM ", "ESC_ERROR ")):
+            self._receive_esc(line)
             return
         if self._uses_schedule() and line.startswith(("TUNING ", "TUNING_SAVED ", "TUNING_ERROR ")):
             self._receive_tuning(line)
@@ -1082,6 +1151,9 @@ class TeleopPanel(QGroupBox):
         gap = now - self._last_tick
         self._last_tick = now
         self._refresh_yaw_feedback()
+        if self._esc_deadline and now > self._esc_deadline:
+            self._drop_connection("电调PWM读写超时，未确认输出；已断开连接")
+            return
         if self._tuning_deadline and now > self._tuning_deadline:
             self.tuning_label.setText("板端参数读写超时，未确认保存；重连后重新核对。")
             self._drop_connection("板端参数读写超时")

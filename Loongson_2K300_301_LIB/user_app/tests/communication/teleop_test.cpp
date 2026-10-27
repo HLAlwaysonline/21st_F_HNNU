@@ -1,5 +1,5 @@
 // Native-only protocol / watchdog test. No GPIO, PWM or camera libraries linked.
-// g++ -std=c++14 -pthread -Iuser_app/communication -Iuser_app/control user_app/tests/communication/teleop_test.cpp user_app/control/cruise_control.cpp user_app/control/cruise_settings.cpp -o /home/hl/05_AI/01_codex/03_Data/teleop_test
+// g++ -std=c++14 -pthread -Iuser_app/communication -Iuser_app/control -Iuser_app/hardware user_app/tests/communication/teleop_test.cpp user_app/control/cruise_control.cpp user_app/control/cruise_settings.cpp -o /home/hl/05_AI/01_codex/03_Data/teleop_test
 // /tmp/teleop_test --serve 0 : loopback fake server, prints LISTEN <port>, no motor hardware.
 #define TELEOP_TEST_BUILD
 #include "../../communication/teleop.cpp"
@@ -273,5 +273,52 @@ int main(int argc, char** argv)
         assert(client.line() == "DISARMED" && !cruise_output.load());
     }
     serving.store(false); cruise_worker.join(); close(cruise_listener);
-    std::cout << "PASS: explicit arm, fragmentation across timeout, late-drive discard, exclusive owner, timeout, camera stall, rearm, disarm, disconnect, validation, sequence, shutdown\n";
+    // 电调独立接口：范围、畸形输入、停车/断连/看门狗回默认；不依赖摄像头或轮子ARM。
+    const int esc_listener = teleop::make_listener(0, INADDR_LOOPBACK);
+    assert(esc_listener >= 0);
+    serving.store(true);
+    std::atomic<unsigned> esc_duty{500};
+    teleop::ControlServer esc_server(esc_listener, serving, camera, [](int, int) {}, {}, false, {}, {}, {},
+        {[&] { return esc_duty.load(); }, [&](unsigned duty) { esc_duty.store(duty); return true; }});
+    std::thread esc_worker([&] { esc_server.run(); });
+    const auto esc_status = [](unsigned duty) { return "ESC_PWM 50 500 1000 " + std::to_string(duty); };
+    {
+        Client client(port_of(esc_listener));
+        assert(client.line() == "VH2 READY 5000 300 ESC");
+        assert(client.line() == esc_status(500));
+        for (unsigned duty : {500U, 750U, 1000U})
+        {
+            client.send_text("SET_ESC " + std::to_string(duty) + "\nGET_ESC\n");
+            assert(client.line() == esc_status(duty));
+            assert(client.line() == esc_status(duty) && esc_duty.load() == duty);
+        }
+        for (const char* invalid : {"499", "1001", "0", "-500", "nan", "7.5", "750 extra", "18446744073709551616"})
+        {
+            client.send_text(std::string("SET_ESC ") + invalid + "\n");
+            assert(client.line() == "ESC_ERROR range" && esc_duty.load() == 1000);
+        }
+        client.send_text("DISARM\n");
+        assert(client.line() == esc_status(500) && client.line() == "DISARMED");
+        camera.store(teleop::now_ms());
+        client.send_text("ARM\nSET_ESC 750\n");
+        assert(client.line() == esc_status(500) && client.line() == "ARMED");
+        assert(client.line() == esc_status(750));
+        assert(client.line() == esc_status(500) && client.line() == "STOPPED timeout");
+        client.send_text("SET_ESC 900\n");
+        assert(client.line() == esc_status(900));
+        client.hangup();
+        for (int retry = 0; esc_duty.load() != 500 && retry < 100; ++retry)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        assert(esc_duty.load() == 500);
+    }
+    {
+        Client client(port_of(esc_listener));
+        assert(client.line() == "VH2 READY 5000 300 ESC" && client.line() == esc_status(500));
+        client.send_text("SET_ESC 1000\n");
+        assert(client.line() == esc_status(1000));
+        serving.store(false); esc_worker.join();
+        assert(esc_duty.load() == 500);
+    }
+    close(esc_listener);
+    std::cout << "PASS: arm, fragmentation, watchdog, exclusive owner, validation, sequence, shutdown; ESC limits, malformed input, disarm, timeout and disconnect reset\n";
 }

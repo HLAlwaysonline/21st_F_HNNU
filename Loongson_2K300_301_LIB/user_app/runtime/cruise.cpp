@@ -4,6 +4,7 @@
 #include "teleop.hpp"
 #include "vofa.hpp"
 #include "motor_output.hpp"
+#include "esc_pwm.hpp"
 #include "mpu6050.hpp"
 #include "vision.hpp"
 #include "lq_reg_pwm_encoder.hpp"
@@ -80,6 +81,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
 
     // 所有 SDK 资源先串行创建，摄像头结束且控制线程退出后才析构，避免注册表竞争。
     car::MotorOutput motors;
+    car::EscPwm esc;
     ls_encoder_pwm left_encoder(BOARD_LEFT_ENCODER_PULSE_PIN, BOARD_LEFT_ENCODER_DIR_PIN);
     ls_encoder_pwm right_encoder(BOARD_RIGHT_ENCODER_PULSE_PIN, BOARD_RIGHT_ENCODER_DIR_PIN);
     gyro::Mpu6050 imu;
@@ -97,7 +99,9 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                   << "，转向速度修正上限(m/s)=±" << config.max_turn_mps << "，PWM上限=" << config.max_pwm
                   << "。首次测试请架起驱动轮；停止/失效不会自动恢复。\n" << std::flush;
     else
-        std::cout << "[巡航] 只联调：实际PWM始终为0，可手动左右转动车体和向前转动车轮。\n" << std::flush;
+        std::cout << "[巡航] 只联调：两轮电机PWM始终为0，可手动左右转动车体和向前转动车轮。\n" << std::flush;
+    std::cout << "[电调] IO" << (BOARD_ESC_PWM_PIN & 0xff) << "，" << board::kEscPwmFrequencyHz
+              << "Hz，默认" << board::kEscPwmDutyDefault / 100.0 << "%高电平占空比；只联调模式也输出电调信号。\n" << std::flush;
 
     std::mutex mutex;
     RemoteSession session(config, drive, [&](int left, int right) { motors.set(left, right); });
@@ -284,7 +288,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                         if (!session.configure(updated)) return "busy";
                         saved_config = updated;
                         return nullptr;
-                    }))
+                    }, {[&] { return esc.duty(); }, [&](unsigned duty) { return esc.set_duty(duty); }}))
                     network_ok.store(false);
             }
             catch (const std::exception& error)

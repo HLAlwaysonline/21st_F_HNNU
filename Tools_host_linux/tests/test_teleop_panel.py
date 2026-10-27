@@ -37,11 +37,18 @@ class FakeBoard:
         self.save_error = None
         self.tuning_saves = 0
         self.banner = b"VH2 READY 1600 300\n"
+        self.esc_duty = 500
+        self.esc_limits = (500, 1000)
 
     def accept(self):
         self.client = self.server.nextPendingConnection()
         self.client.readyRead.connect(self.read)
         self.client.write(self.banner)
+        if self.banner.rstrip().endswith(b" ESC"):
+            self.send_esc()
+
+    def send_esc(self):
+        self.send(f"ESC_PWM 50 {self.esc_limits[0]} {self.esc_limits[1]} {self.esc_duty}\n")
 
     def send(self, text):
         for response in text.splitlines():
@@ -62,7 +69,12 @@ class FakeBoard:
             self.buffer = bytearray(tail)
             line = raw.decode("ascii")
             self.lines.append(line)
-            if line == "GET_TUNING":
+            if line == "GET_ESC":
+                self.send_esc()
+            elif line.startswith("SET_ESC "):
+                self.esc_duty = int(line.split()[1])
+                self.send_esc()
+            elif line == "GET_TUNING":
                 self.send("TUNING 1 " + " ".join(map(str,self.tuning)) + "\n")
             elif line.startswith("SET_TUNING "):
                 if self.save_error:
@@ -88,6 +100,9 @@ class FakeBoard:
                 self.send("ERROR syntax\n")
             elif line == "DISARM" and self.send_disarm:
                 self.motor_mode = self.motor_left = self.motor_right = 0
+                if self.banner.rstrip().endswith(b" ESC"):
+                    self.esc_duty = 500
+                    self.send_esc()
                 self.send("DISARMED\n")
             elif line.startswith("DRIVE ") and self.send_acks:
                 _, _, left, right = line.split()
@@ -834,6 +849,46 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertEqual(wheel_pwm({"W", "D"}, 600), (600, 0))
         self.assertEqual(wheel_pwm({"W", "S", "A", "D"}, 600), (0, 0))
         self.assertEqual(wheel_pwm({"S", "A"}, 600), (-600, 0))
+
+
+    def test_esc_default_apply_stop_disconnect(self):
+        self.assertFalse(self.panel.esc_apply_button.isEnabled())
+        self.board.banner = b"VH2 READY 1600 300 ESC\n"
+        self.connect()
+        self.wait_for(lambda: self.panel._esc_known)
+        self.assertEqual((self.panel.esc_duty_spin.minimum(), self.panel.esc_duty_spin.maximum()), (5, 10))
+        self.assertEqual(self.panel.esc_duty_spin.value(), 5)
+        self.panel.esc_duty_spin.setValue(7.5)
+        self.panel.esc_apply_button.click()
+        self.wait_for(lambda: "SET_ESC 750" in self.board.lines and not self.panel._esc_deadline)
+        self.assertIn("7.50%", self.panel.esc_status_label.text())
+        self.assertIn("1500 μs", self.panel.esc_status_label.text())
+        self.assertNotIn("ARM", self.board.lines)
+        self.panel.stop_button.click()
+        self.wait_for(lambda: "DISARM" in self.board.lines and self.panel.esc_duty_spin.value() == 5)
+        self.panel._drop_connection("test")
+        self.assertFalse(self.panel.esc_apply_button.isEnabled())
+        self.assertFalse(self.panel._esc_known)
+
+    def test_esc_uses_board_range_and_rejects_bad_feedback(self):
+        self.board.banner = b"VH2 READY 1600 300 ESC\n"
+        self.board.esc_limits = (600, 900)
+        self.board.esc_duty = 600
+        self.connect()
+        self.wait_for(lambda: self.panel._esc_known)
+        self.assertEqual((self.panel.esc_duty_spin.minimum(), self.panel.esc_duty_spin.maximum()), (6, 9))
+        self.panel._receive_esc("ESC_PWM 50 600 900 1000")
+        self.assertFalse(self.panel._ready)
+        self.assertFalse(self.panel.esc_apply_button.isEnabled())
+
+    def test_esc_confirmation_timeout_disables_control(self):
+        self.board.banner = b"VH2 READY 1600 300 ESC\n"
+        self.connect()
+        self.wait_for(lambda: self.panel._esc_known)
+        self.panel._esc_deadline = time.monotonic() - 1
+        self.panel._tick()
+        self.assertFalse(self.panel._ready)
+        self.assertFalse(self.panel.esc_apply_button.isEnabled())
 
 
 if __name__ == "__main__":

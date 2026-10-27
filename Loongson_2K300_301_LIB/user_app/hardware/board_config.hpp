@@ -14,6 +14,10 @@
 #define BOARD_RIGHT_MOTOR_DIR_PIN    PIN_21
 #define BOARD_MOTOR_PWM_POLARITY     ATIM_PWM_POL_INV
 
+// 电调：独立 PWM2 / GPIO66，不占用编码器的 PWM0/1 或电机的 ATIM。
+#define BOARD_ESC_PWM_PIN            PWM2_PIN66
+#define BOARD_ESC_PWM_POLARITY       PWM_POL_INV
+
 // 编码器接线：左脉冲 GPIO64、方向 GPIO72；右脉冲 GPIO65、方向 GPIO73。
 #define BOARD_LEFT_ENCODER_PULSE_PIN  ENC_PWM0_PIN64
 #define BOARD_RIGHT_ENCODER_PULSE_PIN ENC_PWM1_PIN65
@@ -26,6 +30,12 @@ namespace board
 constexpr unsigned kMotorPwmFrequencyHz = 10000;
 constexpr bool kLeftMotorForwardHigh = false;
 constexpr bool kRightMotorForwardHigh = true;
+
+// 电调占空比单位为0.01%：500=5%=1ms，1000=10%=2ms（50Hz）。
+constexpr unsigned kEscPwmFrequencyHz = 50;
+constexpr unsigned kEscPwmDutyMin = 500;
+constexpr unsigned kEscPwmDutyMax = 1000;
+constexpr unsigned kEscPwmDutyDefault = 500;
 
 // 编码器及机械尺寸：轮径单位 m，传动比为编码器转数/车轮转数。
 constexpr int kLeftEncoderForwardSign = -1;

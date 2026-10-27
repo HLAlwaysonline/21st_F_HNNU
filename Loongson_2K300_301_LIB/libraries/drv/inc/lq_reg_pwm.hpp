@@ -94,6 +94,7 @@ public:
 public:
     void pwm_enable(void);  // 使能 PWM 通道
     void pwm_disable(void); // 失能 PWM 通道
+    bool pwm_ready() const { return pwm_base != nullptr; }
 
     void pwm_set_period(uint32_t _period);      // 设置 PWM 周期
     void pwm_set_duty(uint32_t _duty);          // 设置 PWM 占空比度
