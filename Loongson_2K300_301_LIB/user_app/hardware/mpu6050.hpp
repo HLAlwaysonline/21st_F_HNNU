@@ -24,7 +24,7 @@ public:
 
     // 总线路径必须按实际接线传入；地址为 AD0 决定的七位地址 0x68 或 0x69。
     // 总线频率由板端内核配置，本接口不会把 I²C 引脚改成其他复用功能。
-    bool open(const std::string& bus_path, std::uint8_t address = 0x68);
+    bool open(const std::string& bus_path, std::uint8_t address = board::kImuI2cAddress);
     void close();
 
     // 检查身份并复位；角速度 ±2000 度/秒、加速度 ±2 g、输出率 1 kHz。
@@ -61,7 +61,7 @@ private:
 
     mutable std::mutex mutex_;
     int fd_ = -1;
-    std::uint8_t address_ = 0x68;
+    std::uint8_t address_ = board::kImuI2cAddress;
     bool initialized_ = false;
     bool calibrated_ = false;
     std::array<float, 3> bias_dps_{};

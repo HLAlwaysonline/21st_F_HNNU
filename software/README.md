@@ -12,6 +12,7 @@
 | 视觉算法 | [vision/](../Loongson_2K300_301_LIB/user_app/vision/) | 像素读取、边界、几何、中线、前瞻、十字和圆环 |
 | 控制计算 | [control/](../Loongson_2K300_301_LIB/user_app/control/) | `cruise_control`、`cruise_settings`：闭环、门控和参数持久化 |
 | 本车硬件访问 | [hardware/](../Loongson_2K300_301_LIB/user_app/hardware/) | `gyro`、`mpu6050`、`motor_output`；区别于根目录硬件设计资料 |
+| 硬件参数入口 | [board_config.hpp](../Loongson_2K300_301_LIB/user_app/hardware/board_config.hpp) | IO、PWM、方向、设备路径、采集规格和机械换算参数统一在此修改 |
 | 通信与调参 | [communication/](../Loongson_2K300_301_LIB/user_app/communication/) | `teleop`、`vision_debug_server`：遥控、参数和遥测 |
 | 系统状态 | [system/](../Loongson_2K300_301_LIB/user_app/system/) | `board_system_monitor`：整板 CPU 和内存采样 |
 | 视觉 | [vision.cpp](../Loongson_2K300_301_LIB/user_app/vision/vision.cpp) | 采集、预处理、扫线和调试图 |
@@ -27,6 +28,15 @@
 文件归属按主要职责划分。`vision.cpp` 仍包含采集和图传的运行组织，`teleop.cpp`
 仍保留手动遥控运行入口；本轮不拆分它们的函数。`vision_binary_capture` 随视觉归档，
 因为它同时承载正式二值化和采集数据序列化。
+
+硬件接线、设备节点、方向极性、频率、摄像头采集规格和机械尺寸统一维护在
+`hardware/board_config.hpp`，各模块直接引用，后续同类参数也加入这里。
+修改后需要重新编译并部署。摄像头分辨率仍受现有视觉坐标、标定和协议约束；
+动力启动仍要求明确确认陀螺仪方向。PID、目标速度和视觉阈值继续使用原有调参入口。
+
+VS Code 最近使用的 `Loongson_2K300_301_LIB` 工作区已配置 Bookmarks 书签
+“硬件参数入口”；在侧边栏 Bookmarks 中可直接打开。书签和开关保存在该工作区
+的 `.vscode/`，沿用本机编辑器配置的忽略规则。
 
 ## 当前正式视觉链路
 

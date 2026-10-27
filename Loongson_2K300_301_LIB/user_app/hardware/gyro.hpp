@@ -1,6 +1,7 @@
 #ifndef USER_APP_GYRO_HPP
 #define USER_APP_GYRO_HPP
 
+#include "board_config.hpp"
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -32,8 +33,8 @@ public:
     Lsm6dsr& operator=(const Lsm6dsr&) = delete;
 
     // 使用为 IMU 实际创建的设备节点，例如 /dev/spidevX.Y。
-    // SPI 固定使用模式 0，每个字为 8 位；默认时钟频率为 1 MHz。
-    bool open(const std::string& device_path, std::uint32_t speed_hz = 1000000);
+    // SPI 固定使用模式 0，每个字为 8 位；默认时钟频率见 board_config.hpp。
+    bool open(const std::string& device_path, std::uint32_t speed_hz = board::kImuSpiSpeedHz);
     void close();
 
     // 检查 WHO_AM_I，将加速度计量程设为 ±2 g、陀螺仪量程设为 ±2000 度/秒；

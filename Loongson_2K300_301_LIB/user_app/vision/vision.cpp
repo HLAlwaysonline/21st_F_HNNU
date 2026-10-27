@@ -29,11 +29,11 @@ bool capture_and_save()
         {
             lq_camera_ex camera
             (
-                320,
-                240,
-                120,
+                board::kPhotoWidth,
+                board::kPhotoHeight,
+                board::kPhotoFps,
                 LQ_CAMERA_0CPU_MJPG,
-                "/dev/video0"
+                board::kCameraDevice
             );
 
             if (!camera.is_cam_opened())
@@ -50,8 +50,8 @@ bool capture_and_save()
                 return false;
             }
 
-            if (gray.cols != 320
-                || gray.rows != 240
+            if (gray.cols != board::kPhotoWidth
+                || gray.rows != board::kPhotoHeight
                 || gray.type() != CV_8UC1)
             {
                 std::cerr << "[vision] unexpected frame format\n";
@@ -103,7 +103,7 @@ bool stream_gray_http(void (*on_frame)(),
     {
         try
         {
-            lq_camera_ex camera(kCameraWidth, kCameraHeight, kCameraFps, LQ_CAMERA_0CPU_MJPG, "/dev/video0");
+            lq_camera_ex camera(kCameraWidth, kCameraHeight, kCameraFps, LQ_CAMERA_0CPU_MJPG, board::kCameraDevice);
             if (!camera.is_cam_opened())
             {
                 std::cerr << "[vision] camera open failed\n";
@@ -299,7 +299,7 @@ bool export_binary(unsigned frame_count)
         // 只读加载已保存参数；绝不start()，不监听8091，也不保存板端文件。
         DebugServer settings(ls_system_running);
         const auto config = settings.config();
-        lq_camera_ex camera(kCameraWidth, kCameraHeight, kCameraFps, LQ_CAMERA_0CPU_MJPG, "/dev/video0");
+        lq_camera_ex camera(kCameraWidth, kCameraHeight, kCameraFps, LQ_CAMERA_0CPU_MJPG, board::kCameraDevice);
         if (!camera.is_cam_opened())
         {
             std::cerr << "[binary] camera open failed\n";
@@ -308,7 +308,8 @@ bool export_binary(unsigned frame_count)
         const double reported_fps = camera.get_camera_fps();
         const int actual_fps = std::isfinite(reported_fps) && reported_fps > 0 && reported_fps <= 1000 ?
             static_cast<int>(std::lround(reported_fps * 1000)) : 0;
-        const std::string header = "BINARY_CAPTURE 1 160 120 19200 " + std::to_string(frame_count) +
+        const std::string header = "BINARY_CAPTURE 1 " + std::to_string(kCameraWidth) + " " +
+            std::to_string(kCameraHeight) + " " + std::to_string(kCameraWidth * kCameraHeight) + " " + std::to_string(frame_count) +
             " " + std::to_string(kCameraFps) + " " + std::to_string(actual_fps) + "\nCONFIG " +
             std::to_string(config.threshold) + " " + std::to_string(int(config.auto_threshold)) + " " +
             std::to_string(config.bottom_skip) + " " + std::to_string(config.min_width) + " " +

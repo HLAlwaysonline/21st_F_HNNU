@@ -92,7 +92,7 @@ struct MotorState
     double target_angle_deg = 0.0, angle_deg = 0.0;
 };
 
-// SDK 读数按其线数计算转/秒；本车为 1024 线、编码器/车轮 2.26、轮径 64 mm。
+// SDK 读数按其线数计算转/秒；实际编码器线数、传动比和轮径见 board_config.hpp。
 // 不是累计计数，不能再除以控制周期；前进校正左 -1、右 +1。
 double wheel_speed_mps(double sdk_rate, int sdk_lines, int forward_sign);
 

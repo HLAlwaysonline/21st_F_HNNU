@@ -18,8 +18,9 @@ int main(int argc, char** argv)
 {
     if (argc > 3 || (argc > 1 && std::string(argv[1]) == "--help"))
     {
-        std::cout << "用法：mpu6050_check [I2C设备 默认/dev/i2c-5] [运行秒数 默认30]\n"
-                     "使用0x68地址；启动静止校准，之后以5ms周期读取，不操作电机。\n";
+        std::cout << "用法：mpu6050_check [I2C设备 默认" << board::kImuI2cDevice << "] [运行秒数 默认30]\n"
+                  << "使用0x" << std::hex << unsigned(board::kImuI2cAddress) << std::dec
+                  << "地址；启动静止校准，之后以5ms周期读取，不操作电机。\n";
         return argc > 3 ? 2 : 0;
     }
     char* end = nullptr;
@@ -33,7 +34,7 @@ int main(int argc, char** argv)
     gyro::Mpu6050 imu;
     std::cout << "[imu] 请保持车体完全静止，勿与其他IMU程序同时运行，正在校准……\n"
               << std::flush;
-    if (!imu.open(argc > 1 ? argv[1] : "/dev/i2c-5", 0x68) ||
+    if (!imu.open(argc > 1 ? argv[1] : board::kImuI2cDevice, board::kImuI2cAddress) ||
         !imu.initialize() || !imu.calibrate())
     {
         std::cerr << "[imu] " << imu.last_error() << '\n';

@@ -1,6 +1,7 @@
 #ifndef USER_APP_VISION_HPP
 #define USER_APP_VISION_HPP
 
+#include "board_config.hpp"
 #include <functional>
 
 #include <vector>
@@ -12,8 +13,8 @@ namespace cruise { struct MotorState; }
 
 namespace vision
 {
-    constexpr int kCameraWidth = 160, kCameraHeight = 120;
-    constexpr int kCameraFps = 90, kStreamFps = 30;
+    constexpr int kCameraWidth = board::kCameraWidth, kCameraHeight = board::kCameraHeight;
+    constexpr int kCameraFps = board::kCameraFps, kStreamFps = board::kStreamFps;
     // 320×240只作为既有参数/回归的参考坐标，不把小图放大后计算。
     inline int image_y(int reference_y, int height) { return reference_y * height / 240; }
     inline float image_scale(int width) { return width / 320.0f; }

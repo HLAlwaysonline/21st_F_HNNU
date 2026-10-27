@@ -1,4 +1,5 @@
 #include "cruise_control.hpp"
+#include "board_config.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -69,7 +70,8 @@ double wheel_speed_mps(double sdk_rate, int sdk_lines, int forward_sign)
         if (sdk_lines <= 0 || (forward_sign != -1 && forward_sign != 1))
             return std::numeric_limits<double>::quiet_NaN();
         constexpr double kPi = 3.14159265358979323846;
-        return sdk_rate * (sdk_lines / 1024.0) * (kPi * 0.064 / 2.26) * forward_sign;
+        return sdk_rate * (sdk_lines / board::kEncoderLinesPerRevolution) *
+            (kPi * board::kWheelDiameterM / board::kEncoderToWheelRatio) * forward_sign;
     }
 // 停车后不保留双轮PID、转向误差和历史周期。
 void Controller::reset()

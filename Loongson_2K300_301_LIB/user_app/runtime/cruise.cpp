@@ -79,18 +79,18 @@ bool run_with_vision(bool drive, int gyro_z_sign)
 
     // 所有 SDK 资源先串行创建，摄像头结束且控制线程退出后才析构，避免注册表竞争。
     car::MotorOutput motors;
-    ls_encoder_pwm left_encoder(ENC_PWM0_PIN64, PIN_72);
-    ls_encoder_pwm right_encoder(ENC_PWM1_PIN65, PIN_73);
+    ls_encoder_pwm left_encoder(BOARD_LEFT_ENCODER_PULSE_PIN, BOARD_LEFT_ENCODER_DIR_PIN);
+    ls_encoder_pwm right_encoder(BOARD_RIGHT_ENCODER_PULSE_PIN, BOARD_RIGHT_ENCODER_DIR_PIN);
     gyro::Mpu6050 imu;
     std::cout << "[巡航] 请保持车体静止，正在初始化并校准MPU6050，当前PWM=0。\n" << std::flush;
-    if (!imu.open("/dev/i2c-5", 0x68) || !imu.initialize() || !imu.calibrate())
+    if (!imu.open(board::kImuI2cDevice, board::kImuI2cAddress) || !imu.initialize() || !imu.calibrate())
     {
         std::cerr << "[巡航] IMU准备失败：" << imu.last_error() << '\n';
         return false;
     }
     const auto bias = imu.bias_dps();
     std::cout << "[巡航] 零偏(度/秒)：" << bias[0] << ',' << bias[1] << ',' << bias[2]
-              << "；编码器1024线；Z方向系数=" << gyro_z_sign << '\n';
+              << "；编码器" << static_cast<unsigned>(board::kEncoderLinesPerRevolution) << "线；Z方向系数=" << gyro_z_sign << '\n';
     if (drive)
         std::cout << "[巡航] 动力待命：上位机显式启用后板端自主闭环，目标车速(m/s)=" << config.target_mps
                   << "，转向速度修正上限(m/s)=±" << config.max_turn_mps << "，PWM上限=" << config.max_pwm
@@ -197,8 +197,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     current.max_encoder_us = std::max(current.max_encoder_us,
                         static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
                             Clock::now() - encoder_start).count()));
-                    current.left_mps = wheel_speed_mps(current.left_sdk, LQ_NUM_ENCODER_LINE, -1);
-                    current.right_mps = wheel_speed_mps(current.right_sdk, LQ_NUM_ENCODER_LINE, 1);
+                    current.left_mps = wheel_speed_mps(current.left_sdk, LQ_NUM_ENCODER_LINE, board::kLeftEncoderForwardSign);
+                    current.right_mps = wheel_speed_mps(current.right_sdk, LQ_NUM_ENCODER_LINE, board::kRightEncoderForwardSign);
                     Input input;
                     input.vision_valid = path.valid;
                     input.vision_predicted = path.source == vision::PathSource::TrendPrediction;

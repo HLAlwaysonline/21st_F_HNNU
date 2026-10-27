@@ -1,0 +1,60 @@
+#ifndef USER_APP_BOARD_CONFIG_HPP
+#define USER_APP_BOARD_CONFIG_HPP
+
+#include <cstdint>
+
+// 硬件参数统一入口：以后新增或修改同类配置，只在这里定义，使用处直接引用。
+// 引脚沿用龙邱 SDK 选择器，包含通道和复用信息，不可直接替换成裸 GPIO 数字。
+// 宏在使用处由 SDK 解析，本文件不加载寄存器驱动，便于视觉和控制在电脑上检查。
+
+// 电机接线：左 PWM GPIO82、方向 GPIO22；右 PWM GPIO81、方向 GPIO21。
+#define BOARD_LEFT_MOTOR_PWM_PIN     ATIM_PWM1_PIN82
+#define BOARD_RIGHT_MOTOR_PWM_PIN    ATIM_PWM0_PIN81
+#define BOARD_LEFT_MOTOR_DIR_PIN     PIN_22
+#define BOARD_RIGHT_MOTOR_DIR_PIN    PIN_21
+#define BOARD_MOTOR_PWM_POLARITY     ATIM_PWM_POL_INV
+
+// 编码器接线：左脉冲 GPIO64、方向 GPIO72；右脉冲 GPIO65、方向 GPIO73。
+#define BOARD_LEFT_ENCODER_PULSE_PIN  ENC_PWM0_PIN64
+#define BOARD_RIGHT_ENCODER_PULSE_PIN ENC_PWM1_PIN65
+#define BOARD_LEFT_ENCODER_DIR_PIN    PIN_72
+#define BOARD_RIGHT_ENCODER_DIR_PIN   PIN_73
+
+namespace board
+{
+// 电机：频率单位 Hz；前进方向电平 true=高、false=低。
+constexpr unsigned kMotorPwmFrequencyHz = 10000;
+constexpr bool kLeftMotorForwardHigh = false;
+constexpr bool kRightMotorForwardHigh = true;
+
+// 编码器及机械尺寸：轮径单位 m，传动比为编码器转数/车轮转数。
+constexpr int kLeftEncoderForwardSign = -1;
+constexpr int kRightEncoderForwardSign = 1;
+constexpr double kEncoderLinesPerRevolution = 1024.0;
+constexpr double kWheelDiameterM = 0.064;
+constexpr double kEncoderToWheelRatio = 2.26;
+// SDK 的 LQ_NUM_ENCODER_LINE 当前为512；换算仍用 SDK线数/上述实际线数，保留现有比例。
+
+// IMU：当前巡航使用 MPU6050；I2C 地址为 AD0 决定的7位地址。
+constexpr char kImuI2cDevice[] = "/dev/i2c-5";
+constexpr std::uint8_t kImuI2cAddress = 0x68;
+// 只联调入口的默认Z方向；动力模式仍要求启动参数明确给出 +1/-1。
+constexpr int kDefaultGyroZSign = -1;
+// 备用 LSM6DSR 接口的默认 SPI 时钟；不切换当前使用的 IMU。
+constexpr std::uint32_t kImuSpiSpeedHz = 1000000;
+
+// 正式摄像头：FPS为请求值；当前视觉坐标、标定和协议按160×120设计。
+// 分辨率不是任意可调项，改变它还需核对算法坐标、标定及电脑端协议。
+constexpr char kCameraDevice[] = "/dev/video0";
+constexpr int kCameraWidth = 160;
+constexpr int kCameraHeight = 120;
+constexpr int kCameraFps = 90;
+constexpr int kStreamFps = 30;
+
+// 独立拍图入口沿用原320×240/120 FPS，和正式摄像头配置分别维护。
+constexpr int kPhotoWidth = 320;
+constexpr int kPhotoHeight = 240;
+constexpr int kPhotoFps = 120;
+}
+
+#endif

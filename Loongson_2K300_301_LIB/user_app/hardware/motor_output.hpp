@@ -1,6 +1,7 @@
 #ifndef USER_APP_MOTOR_OUTPUT_HPP
 #define USER_APP_MOTOR_OUTPUT_HPP
 
+#include "board_config.hpp"
 #include "lq_reg_atim_pwm.hpp"
 #include "lq_reg_gpio.hpp"
 #include <chrono>
@@ -15,12 +16,12 @@ class MotorOutput
     public:
         MotorOutput()
             // 左右电机整组线已互换；编码器和各物理轮的前进极性保持不变。
-            : left_pwm_(ATIM_PWM1_PIN82, 10000, 0, ATIM_PWM_POL_INV),
-            right_pwm_(ATIM_PWM0_PIN81, 10000, 0, ATIM_PWM_POL_INV),
-            left_dir_(PIN_22, GPIO_MODE_OUT), right_dir_(PIN_21, GPIO_MODE_OUT)
+            : left_pwm_(BOARD_LEFT_MOTOR_PWM_PIN, board::kMotorPwmFrequencyHz, 0, BOARD_MOTOR_PWM_POLARITY),
+            right_pwm_(BOARD_RIGHT_MOTOR_PWM_PIN, board::kMotorPwmFrequencyHz, 0, BOARD_MOTOR_PWM_POLARITY),
+            left_dir_(BOARD_LEFT_MOTOR_DIR_PIN, GPIO_MODE_OUT), right_dir_(BOARD_RIGHT_MOTOR_DIR_PIN, GPIO_MODE_OUT)
         {
-            left_dir_.gpio_level_set(GPIO_LOW);
-            right_dir_.gpio_level_set(GPIO_HIGH);
+            left_dir_.gpio_level_set(board::kLeftMotorForwardHigh ? GPIO_HIGH : GPIO_LOW);
+            right_dir_.gpio_level_set(board::kRightMotorForwardHigh ? GPIO_HIGH : GPIO_LOW);
             set(0, 0);
         }
 
@@ -37,8 +38,8 @@ class MotorOutput
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
             // 停车只把占空比归零，不在仍有 PWM 时改变方向脚。
-            if (left != 0) left_dir_.gpio_level_set(left > 0 ? GPIO_LOW : GPIO_HIGH);
-            if (right != 0) right_dir_.gpio_level_set(right > 0 ? GPIO_HIGH : GPIO_LOW);
+            if (left != 0) left_dir_.gpio_level_set((left > 0) == board::kLeftMotorForwardHigh ? GPIO_HIGH : GPIO_LOW);
+            if (right != 0) right_dir_.gpio_level_set((right > 0) == board::kRightMotorForwardHigh ? GPIO_HIGH : GPIO_LOW);
             left_pwm_.atim_pwm_set_duty(static_cast<unsigned>(std::abs(left)));
             right_pwm_.atim_pwm_set_duty(static_cast<unsigned>(std::abs(right)));
             // 经过0也保留上次非零方向，避免下一拍反向时漏掉断PWM等待。
