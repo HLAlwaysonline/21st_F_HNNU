@@ -22,11 +22,12 @@ using Clock = std::chrono::steady_clock;
 bool send_frame(int fd, const Frame& frame)
 {
     std::size_t offset = 0;
-    const auto deadline = Clock::now() + std::chrono::milliseconds(20);
+    // 观察连接可以容忍短时接收卡顿；只等待本帧，不占用控制锁或积累历史拍。
+    const auto deadline = Clock::now() + std::chrono::milliseconds(500);
     while (offset < frame.size())
     {
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();
-        if (remaining <= 0) return false;
+        if (remaining <= 0) { errno = ETIMEDOUT; return false; }
         const auto n = send(fd, frame.data()+offset, frame.size()-offset, MSG_DONTWAIT | MSG_NOSIGNAL);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
@@ -34,10 +35,13 @@ bool send_frame(int fd, const Frame& frame)
             pollfd event{fd, POLLOUT, 0};
             const auto ready = poll(&event, 1, static_cast<int>(remaining));
             if (ready < 0 && errno == EINTR) continue;
-            if (ready <= 0 || !(event.revents & POLLOUT)) return false;
+            if (ready == 0) { errno = ETIMEDOUT; return false; }
+            if (ready < 0) return false;
+            if (!(event.revents & POLLOUT)) { errno = ECONNRESET; return false; }
             continue;
         }
-        if (n <= 0) return false;
+        if (n == 0) { errno = EPIPE; return false; }
+        if (n < 0) return false;
         offset += static_cast<std::size_t>(n);
     }
     return true;
@@ -106,21 +110,30 @@ void Server::serve()
             pollfd events[] = {{listener_, POLLIN, 0}, {client, POLLIN, 0}};
             const int ready = poll(events, 2, client < 0 ? 100 : wait);
             if (ready < 0) { if (errno == EINTR) continue; break; }
+            if (events[0].revents & (POLLERR | POLLHUP | POLLNVAL)) break;
             if (events[0].revents & POLLIN)
             {
                 const int incoming = accept4(listener_, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
                 if (incoming >= 0)
                 {
-                    if (client >= 0) close(client);
-                    client = incoming;
-                    int one = 1, buffer = 4096;
-                    setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-                    setsockopt(client, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
-                    next = Clock::now();
-                    continue; // poll结果仍属于旧连接，下一轮才读新连接。
+                    if (client >= 0)
+                    {
+                        close(incoming);
+                        std::cerr << "[VOFA] 拒绝额外观察连接，保留原客户端。\n";
+                    }
+                    else
+                    {
+                        client = incoming;
+                        int one = 1, buffer = 4096;
+                        setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+                        setsockopt(client, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
+                        next = Clock::now();
+                        continue; // poll结果仍属于旧连接，下一轮才读新连接。
+                    }
                 }
             }
             bool disconnected = events[1].revents & (POLLERR | POLLHUP | POLLNVAL);
+            const char* reason = disconnected ? "socket_closed" : "peer_closed";
             if (client >= 0 && (events[1].revents & POLLIN))
             {
                 char ignored[256];
@@ -130,11 +143,19 @@ void Server::serve()
             if (client >= 0 && !disconnected && Clock::now() >= next)
             {
                 Frame frame;
-                if (encode(read_(), frame)) disconnected = !send_frame(client, frame);
+                if (encode(read_(), frame) && !send_frame(client, frame))
+                {
+                    disconnected = true;
+                    reason = errno == ETIMEDOUT ? "send_timeout_500ms" : "send_failed";
+                }
                 // ponytail: 仅最新快照，不建历史发送队列；网络慢时不补发旧控制拍。
                 next = Clock::now() + std::chrono::milliseconds(kPeriodMs);
             }
-            if (disconnected && client >= 0) { close(client); client = -1; }
+            if (disconnected && client >= 0)
+            {
+                std::cerr << "[VOFA] 观察连接关闭：" << reason << '\n';
+                close(client); client = -1;
+            }
         }
     }
     catch (const std::exception& error) { std::cerr << "[VOFA] 观察连接退出：" << error.what() << '\n'; }

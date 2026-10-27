@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <cassert>
+#include <chrono>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -96,9 +97,12 @@ int main()
         bool updated=false;
         for(int i=0;i<20 && !updated;++i) updated=value(receive(fd),0)==.75f;
         assert(updated);
-        // 第二连接接替，旧连接结束；断开重连只观察，不启用控制。
-        int replacement=connect_to(server.port()); assert(value(receive(replacement),0)==.75f);
-        close(fd); close(replacement);
+        // 多余连接不能挤掉正在显示波形的VOFA；原连接继续输出。
+        int replacement=connect_to(server.port()); char rejected;
+        assert(recv(replacement,&rejected,1,0)==0);
+        assert(value(receive(fd),0)==.75f);
+        close(replacement); shutdown(fd,SHUT_RDWR); close(fd);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
         fd=connect_to(server.port()); assert(value(receive(fd),0)==.75f); close(fd);
     }
     vofa::Server invalid({}); assert(!invalid.start());
