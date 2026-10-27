@@ -6,14 +6,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from vision_core import VisionParams, analyze, otsu_threshold, white_runs, warp_birdseye
+from vision_core import VisionParams, analyze, otsu_threshold, warp_birdseye
 
 
 class VisionCoreTests(unittest.TestCase):
-    def test_white_runs_include_last_pixel(self):
-        row = np.asarray([255, 255, 0, 255, 255, 255], dtype=np.uint8)
-        self.assertEqual(white_runs(row, 2), [(0, 1), (3, 5)])
-
     def test_bimodal_otsu_and_threshold(self):
         gray = np.asarray([[20, 20, 200, 200]], dtype=np.uint8)
         threshold = otsu_threshold(gray)

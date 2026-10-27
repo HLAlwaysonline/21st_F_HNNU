@@ -51,10 +51,6 @@ constexpr int kCameraHeight = 120;
 constexpr int kCameraFps = 90;
 constexpr int kStreamFps = 30;
 
-// 独立拍图入口沿用原320×240/120 FPS，和正式摄像头配置分别维护。
-constexpr int kPhotoWidth = 320;
-constexpr int kPhotoHeight = 240;
-constexpr int kPhotoFps = 120;
 }
 
 #endif

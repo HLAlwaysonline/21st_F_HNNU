@@ -212,43 +212,22 @@ int main()
     assert(multiple_exits.cross.reason == CrossReason::Ambiguous && !multiple_exits.result().valid);
     no_upper.config.lookahead = 10;
     assert(no_upper.result().valid && no_upper.result().source == PathSource::ObservedPair);
-    auto obstacle = binary.clone(); obstacle(cv::Rect(150, 120, 20, 5)).setTo(0);
-    auto bridge = bridge_cross_corners(obstacle, centered.start, centered.left, centered.right,
-                                       centered.cross.corners, centered.config);
-    assert(bridge.reason == CrossReason::Blocked && bridge.trace.center.empty());
-    obstacle(cv::Rect(150, 120, 20, 5)).setTo(kRoadInvalid);
-    assert(bridge_cross_corners(obstacle, centered.start, centered.left, centered.right,
-        centered.cross.corners, centered.config).reason == CrossReason::Blocked);
-
-    auto c = centered.cross.corners;
-    std::swap(c.upper_left, c.upper_right);
-    const auto wrong_pair = bridge_cross_corners(binary, centered.start, centered.left, centered.right,
-                                                c, centered.config);
-    assert(wrong_pair.reason == CrossReason::BadGeometry);
-    assert(!select_cross_result(wrong_pair, ordinary.observed, ordinary.start,
-        ordinary.config, 320, 42, 123456).valid);
-    c = centered.cross.corners; c.upper_left.y = c.lower_left.y;
-    assert(bridge_cross_corners(binary, centered.start, centered.left, centered.right,
-                                c, centered.config).reason == CrossReason::BadGeometry);
-    c = centered.cross.corners; c.upper_right.x = std::numeric_limits<float>::quiet_NaN();
-    assert(bridge_cross_corners(binary, centered.start, centered.left, centered.right,
-                                c, centered.config).reason == CrossReason::BadGeometry);
-    c = centered.cross.corners; c.upper_left.x = -1;
-    assert(bridge_cross_corners(binary, centered.start, centered.left, centered.right,
-                                c, centered.config).reason == CrossReason::BadGeometry);
-    c = centered.cross.corners;
-    c.lower_left.y = c.lower_right.y = 230;
-    c.upper_left.y = c.upper_right.y = 200;
-    assert(bridge_cross_corners(binary, centered.start, {}, {}, c,
-                                centered.config).reason == CrossReason::BadGeometry);
-    auto malformed = centered.left; malformed.clear();
-    assert(bridge_cross_corners(binary, centered.start, malformed, centered.right,
-        centered.cross.corners, centered.config).reason == CrossReason::NoApproach);
-    assert(bridge_cross_corners(cv::Mat(), centered.start, centered.left, centered.right,
-        centered.cross.corners, centered.config).reason == CrossReason::BadInput);
+    // 旧独立补线入口已删除，遮挡和非法输入继续通过正式十字恢复入口验证。
+    for (int pixel : {0, static_cast<int>(kRoadInvalid)})
+    {
+        auto obstacle = binary.clone();
+        obstacle(cv::Rect(150, 120, 20, 5)).setTo(pixel);
+        Pipeline blocked(obstacle);
+        assert(blocked.cross.reason == CrossReason::Blocked && blocked.cross.trace.center.empty());
+        assert(!blocked.result().valid);
+    }
+    assert(recover_cross_straight(cv::Mat(), centered.start, centered.left, centered.right,
+        centered.lower_left, centered.lower_right, centered.config, RingPhase::Normal).reason
+        == CrossReason::BadInput);
     auto bad_config = centered.config; bad_config.lookahead = std::numeric_limits<int>::min();
-    assert(bridge_cross_corners(binary, centered.start, centered.left, centered.right,
-        centered.cross.corners, bad_config).reason == CrossReason::BadInput);
+    assert(recover_cross_straight(binary, centered.start, centered.left, centered.right,
+        centered.lower_left, centered.lower_right, bad_config, RingPhase::Normal).reason
+        == CrossReason::BadInput);
     assert(cross_entry_corner({{100, 130}}, {{99, -100}}, {CornerType::Lower}) == cv::Point2f(-1, -1));
     assert(cross_entry_corner({{100, 130}}, {{0, -100}}, {CornerType::Unknown}) == cv::Point2f(-1, -1));
     // 下角越过ROI后不能偷看底部；车头也不得作为内侧路边。

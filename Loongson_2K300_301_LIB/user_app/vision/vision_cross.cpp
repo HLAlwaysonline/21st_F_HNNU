@@ -189,57 +189,6 @@ const char* cross_phase_name(CrossPhase phase)
     return "NORMAL";
 }
 
-CrossStraightPath bridge_cross_corners(const cv::Mat& binary, const StartLine& start,
-    const std::vector<cv::Point2f>& left, const std::vector<cv::Point2f>& right,
-    const CrossCorners& c, const DebugConfig& config)
-{
-    CrossStraightPath result;
-    result.corners = c;
-    if (!valid_input(binary, start, config))
-    {
-        result.reason = CrossReason::BadInput;
-        return result;
-    }
-    result.candidate = true;
-    result.reason = CrossReason::BadGeometry;
-    if (!inside(c.lower_left, binary) || !inside(c.lower_right, binary) ||
-        !inside(c.upper_left, binary) || !inside(c.upper_right, binary) ||
-        c.lower_left.y - c.upper_left.y < 8 * image_scale(binary.cols) || c.lower_right.y - c.upper_right.y < 8 * image_scale(binary.cols) ||
-        c.lower_left.x >= c.lower_right.x || c.upper_left.x >= c.upper_right.x)
-        return result;
-    result.entry_y = static_cast<int>(std::ceil(std::max(c.lower_left.y, c.lower_right.y)));
-    // 只覆盖两条有限补线共同可见的行，不越过上角继续外推。
-    result.exit_y = static_cast<int>(std::ceil(std::max(c.upper_left.y, c.upper_right.y)));
-    if (result.exit_y > start.y ||
-        result.exit_y >= std::min(c.lower_left.y, c.lower_right.y)) return result;
-    result.reason = CrossReason::NoApproach;
-    if ((c.lower_left.y <= start.y &&
-         (left.empty() || left.front() != cv::Point2f(start.left_x, start.y))) ||
-        (c.lower_right.y <= start.y &&
-         (right.empty() || right.front() != cv::Point2f(start.right_x, start.y)))) return result;
-    std::size_t li = 0, ri = 0;
-    RoadTrace bridge;
-    for (int y = start.y; y >= result.exit_y; --y)
-    {
-        float lx, rx;
-        if (y >= c.lower_left.y)
-        {
-            if (!sample_border_row(left, li, y, lx)) return result;
-        }
-        else lx = line_x(c.lower_left, c.upper_left, y);
-        if (y >= c.lower_right.y)
-        {
-            if (!sample_border_row(right, ri, y, rx)) return result;
-        }
-        else rx = line_x(c.lower_right, c.upper_right, y);
-        const auto row_reason = append_row(binary, bridge, y, lx, rx, config);
-        if (row_reason != CrossReason::Ready) { result.reason = row_reason; return result; }
-    }
-    result.reason = CrossReason::Ready;
-    result.trace = std::move(bridge);
-    return result;
-}
-
 CrossStraightPath recover_cross_straight(const cv::Mat& binary,
     const StartLine& start, const std::vector<cv::Point2f>& left,
     const std::vector<cv::Point2f>& right, cv::Point2f lc, cv::Point2f rc,

@@ -45,9 +45,6 @@ public:
     // 返回 NoData 或 Error 时，out 保留原内容，调用方须结合状态和数据年龄使用。
     ReadStatus read_sample(Sample& out);
 
-    bool is_open() const;
-    bool is_initialized() const;
-    bool is_calibrated() const;
     std::array<float, 3> bias_dps() const;
     std::string last_error() const;
 

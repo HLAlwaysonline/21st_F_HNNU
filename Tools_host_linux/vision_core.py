@@ -67,21 +67,6 @@ def otsu_threshold(gray: np.ndarray) -> int:
     return best_threshold
 
 
-def white_runs(row: np.ndarray, min_width: int) -> list[tuple[int, int]]:
-    """Return inclusive [left, right] intervals of sufficiently wide white runs."""
-    runs: list[tuple[int, int]] = []
-    start: int | None = None
-    for x, pixel in enumerate(row):
-        if pixel and start is None:
-            start = x
-        if start is not None and (not pixel or x == len(row) - 1):
-            end = x if pixel else x - 1
-            if end - start + 1 >= min_width:
-                runs.append((start, end))
-            start = None
-    return runs
-
-
 def trace_white_road(
     binary: np.ndarray, bottom_skip: int, min_width: int, max_shift: int
 ) -> tuple[list[tuple[int, int]], list[tuple[int, int]], list[tuple[int, int]]]:

@@ -204,24 +204,6 @@ namespace vision
             std::vector<cv::Point> center;
         };
 
-    // 扫线质量诊断：统计整条已提取轨迹。
-    struct TraceQuality
-        {
-            bool input_ok = false;
-
-            int left_clipped_rows = 0;   // 原始左轮廓碰到画面左端的行数
-            int right_clipped_rows = 0;  // 原始右轮廓碰到画面右端的行数
-
-            int width_jump_rows = 0;     // 宽度变化超过警戒值的行数
-            int max_width_step = 0;      // 最大的相邻行宽度变化
-            int max_width_step_y = -1;   // 最大变化发生在哪一行
-        };
-    //========分析轨迹质量=========
-    TraceQuality analyze_trace_quality(
-        const RoadTrace& trace,
-        int image_width,// 图像宽度
-        int width_step_limit// 宽度变化警戒值
-        );
     // 板端每帧使用的参数；上位机的“板端调试”窗口只读写这一份。
     struct DebugConfig
         {
@@ -294,8 +276,6 @@ namespace vision
         const std::vector<cv::Point2f>& left,
         const std::vector<cv::Point2f>& right,
         const StartLine& start, int image_width, const DebugConfig& config, int top_y = 0);
-    //========捕获图像并保存为 vision_gray.png 和 vision_binary.png=========
-    bool capture_and_save();
     //========HTTP 原始灰度图 / 板端二值扫线图；只读速度快照用于诊断=========
     // 路径回调在每帧识别后调用，包括无效结果；接收方只复制数据，不能阻塞控制线程。
     bool stream_gray_http(void (*on_frame)() = nullptr,

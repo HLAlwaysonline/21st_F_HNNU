@@ -1,7 +1,5 @@
 #include "vision.hpp"
 
-#include <cstdlib>
-
 namespace vision
 {
 //========根据轨迹和起始线生成路径结果=========
@@ -50,76 +48,6 @@ VisionResult make_vision_result(
         result.deviation_x2 = result.center_x2 - image_width;
         result.valid = true;
         result.source = PathSource::ObservedPair;
-        return result;
-    }
-//========分析轨迹质量=========
-TraceQuality analyze_trace_quality(
-    const RoadTrace& trace,
-    int image_width,
-    int width_step_limit)
-    {
-        TraceQuality result;
-
-        if (image_width <= 0 ||
-            width_step_limit < 0 ||
-            trace.left.empty() ||
-            trace.left.size() != trace.right.size())
-        {
-            return result;
-        }
-
-        int previous_width = 0;
-
-        for (std::size_t i = 0; i < trace.left.size(); ++i)
-        {
-            const cv::Point& left = trace.left[i];
-            const cv::Point& right = trace.right[i];
-
-            // 左右点必须属于同一行，并且坐标合法。
-            if (left.y < 0 ||
-                left.y != right.y ||
-                left.x < 0 ||
-                right.x >= image_width ||
-                left.x > right.x)
-            {
-                return TraceQuality{};
-            }
-
-            // 碰到画面边缘时，无法确认真实赛道边界在哪里。
-            if (left.x == 0)
-            {
-                ++result.left_clipped_rows;
-            }
-
-            if (right.x == image_width - 1)
-            {
-                ++result.right_clipped_rows;
-            }
-
-            const int width = right.x - left.x + 1;
-
-            // 第一行没有上一行，从第二个点开始比较。
-            if (i > 0)
-            {
-                const int width_step =
-                    std::abs(width - previous_width);
-
-                if (width_step > width_step_limit)
-                {
-                    ++result.width_jump_rows;
-                }
-
-                if (width_step > result.max_width_step)
-                {
-                    result.max_width_step = width_step;
-                    result.max_width_step_y = left.y;
-                }
-            }
-
-            previous_width = width;
-        }
-
-        result.input_ok = true;
         return result;
     }
 } // namespace vision

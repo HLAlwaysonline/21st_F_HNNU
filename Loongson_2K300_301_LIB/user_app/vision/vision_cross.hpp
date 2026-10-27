@@ -32,13 +32,6 @@ cv::Point2f cross_entry_corner(
     const std::vector<BorderTurn>& corners,
     const std::vector<CornerType>& types);
 
-// 同侧下角连接上角；近处仍采样原边界，不用入口方向外推代替上角。
-// 真实下角可在起始行以下；此时只在同侧有限补线内插，不采样该侧近处轮廓。
-CrossStraightPath bridge_cross_corners(
-    const cv::Mat& binary, const StartLine& start,
-    const std::vector<cv::Point2f>& left, const std::vector<cv::Point2f>& right,
-    const CrossCorners& corners, const DebugConfig& config);
-
 // 从远端闭合白段反向跟踪上角；原图和近处轮廓不改、不缓存旧帧。
 // 入环/环内不抢路；出环阶段允许共用此模块，仍须找到本帧四角。
 // 所有角点搜索都限制在top_y到起扫行，不搜索跳过的底部区域。

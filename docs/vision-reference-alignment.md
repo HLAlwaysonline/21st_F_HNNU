@@ -2330,3 +2330,35 @@ resample_track_line→寻角/patch_line→选线→find_mid_line_from_left/right
 
 迁移表、内容哈希、前后检查日志、冗余报告和视觉规则总结位于：
 `/home/hl/05_AI/01_codex/03_Data/2K301-目录整理-20261027/`。
+
+## 已确认无用接口清理：2026-10-27
+
+用户明确保留Lsm6dsr整组驱动、RingPatchMachine/locate_ring_landmarks等新圆环接口、
+sample_ring_arc_target，其余删除范围限定为上一轮候选清单1～8项。
+
+删除12个业务函数：capture_and_save、show_board_debug、MPU6050的三个状态查询、
+两个旧圆环文字转换、white_runs、analyze_trace_quality、bridge_cross_corners、
+RingTracker::update和ring_reference_code。同步删除专用声明、TraceQuality及旧圆环
+专用类型、三个kPhoto配置、旧圆环实现/测试；旧圆环三个内部辅助函数随实现删除。
+保留RingPhase/RingSide的名称与数值，供现用十字和新圆环继续使用。
+十字遮挡与非法输入测试改走recover_cross_straight现用入口，其余现用算法和保护不改。
+源码与测试共16个文件，净减少810行；无新依赖、线程、缓存或配置项。
+
+清理前后重新阅读理工参考project/src/start.cpp实际调用：find_edge_line→
+filter_lines→resample_track_line→寻角/patch_line→选线→find_mid_line_from_left/right。
+本次仅移除未接入现用链路的接口，不将理工patch_line替换为本工程已删的独立旧接口；
+现用CrossTracker/recover_cross_straight以及输入、失效、白区、超时保护保持原样。
+保留三组实现的6个hpp/cpp文件逐字节不变；原有未提交修改保留，不随清理提交。
+
+验证：ASan/UBSan本机基线42项41项通过，删去旧圆环专用检查后剩41项，
+40项通过；cruise_remote_test清理前后均因旧pwm/turn字段编译失败。
+speed_loop_test在并行构建期间首次TCP握手检查失败，单独复查通过；不把首次失败隐去。
+上位机基线133项中122通过、11跳过；清理后132项中121通过、11跳过。
+首次与构建并行执行时6项交互检查失败，停止并行构建后整套复查通过；
+上位机程序语法树对比确认只移除了两个已授权的无调用函数，其他可执行逻辑一致。
+完整LoongArch main及mpu6050_check交叉编译通过。未部署、未访问实车硬件、
+未做板端时序或实车验证。
+
+按ponytail full/review复核，无进一步扩大清理范围；本次不是新增算法模块，
+集中检查计数仍为0/3。备份、差异、前后测试日志和验证汇总位于：
+`/home/hl/05_AI/01_codex/03_Data/2K301-unused-cleanup-20261027-f7ufqjxw`。

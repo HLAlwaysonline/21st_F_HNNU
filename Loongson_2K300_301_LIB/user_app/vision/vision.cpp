@@ -9,7 +9,6 @@
 #include "lq_signal_handle.hpp"
 
 #include <opencv2/imgproc.hpp>
-#include <opencv2/imgcodecs.hpp>
 #include <iostream>
 #include <algorithm>
 #include <cmath>
@@ -18,83 +17,6 @@
 
 namespace vision
 {
-
-
-
-
-//========捕获图像并保存为 vision_gray.png 和 vision_binary.png=========
-bool capture_and_save()
-     {
-        try
-        {
-            lq_camera_ex camera
-            (
-                board::kPhotoWidth,
-                board::kPhotoHeight,
-                board::kPhotoFps,
-                LQ_CAMERA_0CPU_MJPG,
-                board::kCameraDevice
-            );
-
-            if (!camera.is_cam_opened())
-            {
-                std::cerr << "[vision] camera open failed\n";
-                return false;
-            }
-
-            cv::Mat gray = camera.get_frame_gray();
-
-            if (gray.empty())
-            {
-                std::cerr << "[vision] empty camera frame\n";
-                return false;
-            }
-
-            if (gray.cols != board::kPhotoWidth
-                || gray.rows != board::kPhotoHeight
-                || gray.type() != CV_8UC1)
-            {
-                std::cerr << "[vision] unexpected frame format\n";
-                return false;
-            }
-
-            // 按当前摄像头安装方向，将采集画面旋转 180 度
-            cv::Mat rotated;
-            cv::rotate(gray, rotated, cv::ROTATE_180);
-            gray = rotated;
-
-            cv::Mat binary;
-            const double otsu_threshold = cv::threshold(
-                    gray,
-                    binary,
-                    0.0,
-                    255,
-                    cv::THRESH_BINARY | cv::THRESH_OTSU
-                );
-
-            const bool gray_saved =
-                cv::imwrite("vision_gray.png", gray);
-            const bool binary_saved =
-                cv::imwrite("vision_binary.png", binary);
-
-            if (!gray_saved || !binary_saved)
-            {
-                std::cerr << "[vision] image save failed\n";
-                return false;
-            }
-
-            return true;
-        }
-        
-        catch (const cv::Exception& error)
-        {
-            std::cerr
-                << "[vision] OpenCV error: "
-                << error.what()
-                << '\n';
-            return false;
-        }
-     }
 
 //========通过 HTTP 流式传输旋转后的灰度图像=========
 bool stream_gray_http(void (*on_frame)(),

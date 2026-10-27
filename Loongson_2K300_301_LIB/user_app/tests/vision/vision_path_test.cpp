@@ -90,7 +90,6 @@ int main()
     assert(view.left[1].x == 0);
     const auto clipped_result = make_vision_result(view, clipped_start, 1, 12, 1, 0);
     assert(clipped_result.target_found && !clipped_result.valid && !clipped_result.left_visible);
-    assert(analyze_trace_quality(view, 12, 20).left_clipped_rows == 1);
 
     const auto jumping = border({{3,6},{8,5},{8,4}});
     config.max_shift = 1;

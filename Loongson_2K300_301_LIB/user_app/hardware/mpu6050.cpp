@@ -266,24 +266,6 @@ bool Mpu6050::calibrate(std::size_t sample_count)
     return true;
 }
 
-bool Mpu6050::is_open() const
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    return fd_ >= 0;
-}
-
-bool Mpu6050::is_initialized() const
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    return initialized_;
-}
-
-bool Mpu6050::is_calibrated() const
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    return calibrated_;
-}
-
 std::array<float, 3> Mpu6050::bias_dps() const
 {
     std::lock_guard<std::mutex> lock(mutex_);

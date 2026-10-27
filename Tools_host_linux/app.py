@@ -562,9 +562,6 @@ class VisionHost(QMainWindow):
     def show_teleop(self) -> None:
         self.teleop_dock.show_controls(self.url_edit.text().strip())
 
-    def show_board_debug(self) -> None:
-        self.workspace_tabs.setCurrentIndex(0)
-
     def _workspace_changed(self, index: int) -> None:
         if self.recording is not None:
             self._stop_recording()
