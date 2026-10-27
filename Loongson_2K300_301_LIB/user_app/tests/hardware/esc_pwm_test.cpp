@@ -34,13 +34,16 @@ int main()
     std::fill(registers, registers + 16, kSentinel);
     {
         car::EscPwm esc;
-        assert(esc.duty() == 500);
-        assert(esc.set_duty(750) && registers[9] == PWM_CLK_FRE / 50 * 750 / 10000);
-        assert(esc.set_duty(1000) && registers[9] == PWM_CLK_FRE / 500);
+        assert(esc.duty() == 500 && !esc.enabled());
+        assert(esc.set_output(true) && esc.enabled() && esc.duty() == 600);
+        assert(registers[9] == PWM_CLK_FRE / 50 * 600 / 10000); // 开启默认1.2ms。
+        assert(esc.set_output(false) && !esc.enabled() && esc.duty() == 500);
+        assert(esc.set_output(true, 750) && registers[9] == PWM_CLK_FRE / 50 * 750 / 10000);
+        assert(esc.set_output(true, 1000) && registers[9] == PWM_CLK_FRE / 500);
         for (unsigned invalid : {0U, 499U, 1001U, 10000U, ~0U})
-            assert(!esc.set_duty(invalid) && esc.duty() == 1000 && registers[9] == PWM_CLK_FRE / 500);
+            assert(!esc.set_output(true, invalid) && esc.enabled() && esc.duty() == 1000 && registers[9] == PWM_CLK_FRE / 500);
         esc.reset();
-        assert(esc.duty() == 500 && registers[9] == PWM_CLK_FRE / 1000);
+        assert(!esc.enabled() && esc.duty() == 500 && registers[9] == PWM_CLK_FRE / 1000);
     }
     assert(registers[9] == 0 && !(registers[11] & LS_PWM_CTRL_EN));
     for (int index = 0; index < 16; ++index)

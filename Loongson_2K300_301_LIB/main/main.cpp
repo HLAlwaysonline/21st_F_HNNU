@@ -26,7 +26,7 @@ int main(int argc, char* argv[])
             ok = vision::export_binary(static_cast<unsigned>(count));
         }
     else if (argc == 1)
-            ok = vision::stream_gray_http();
+            ok = teleop::run_with_vision(false);
         else if (argc == 2 && std::strcmp(argv[1], "--teleop") == 0)
             ok = teleop::run_with_vision();
         else if (argc == 2 && std::strcmp(argv[1], "--cruise-check") == 0)
@@ -40,7 +40,8 @@ int main(int argc, char* argv[])
             {
                 std::fprintf(stderr,
                     "用法：%s [--teleop | --cruise-check [1|-1] | --cruise 1|-1 | --binary-export 帧数]\n"
-                    "无参数只运行视觉；--cruise-check两轮电机PWM为0，电调仍输出默认脉宽；--cruise允许上位机启动动力。\n"
+                    "无参数运行视觉与负压控制，两轮电机不初始化；负压默认关闭，开启默认6%。\n"
+                    "--cruise-check两轮电机PWM为0；--cruise允许上位机启动动力；均支持负压开关。\n"
                     "方向系数：Z乘系数后右转为正，未实测前不能启用动力。\n", argv[0]);
                 return 2;
             }

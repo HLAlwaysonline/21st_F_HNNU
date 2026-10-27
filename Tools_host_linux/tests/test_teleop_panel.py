@@ -39,16 +39,19 @@ class FakeBoard:
         self.banner = b"VH2 READY 1600 300\n"
         self.esc_duty = 500
         self.esc_limits = (500, 1000)
+        self.esc_start = 600
+        self.esc_enabled = False
 
     def accept(self):
         self.client = self.server.nextPendingConnection()
         self.client.readyRead.connect(self.read)
         self.client.write(self.banner)
-        if self.banner.rstrip().endswith(b" ESC"):
+        if b" ESC" in self.banner:
             self.send_esc()
 
     def send_esc(self):
-        self.send(f"ESC_PWM 50 {self.esc_limits[0]} {self.esc_limits[1]} {self.esc_duty}\n")
+        self.send(f"ESC_PWM 50 {self.esc_limits[0]} {self.esc_limits[1]} {self.esc_start} "
+                  f"{int(self.esc_enabled)} {self.esc_duty}\n")
 
     def send(self, text):
         for response in text.splitlines():
@@ -72,7 +75,9 @@ class FakeBoard:
             if line == "GET_ESC":
                 self.send_esc()
             elif line.startswith("SET_ESC "):
-                self.esc_duty = int(line.split()[1])
+                _, enabled, duty = line.split()
+                self.esc_enabled = enabled == "1"
+                self.esc_duty = int(duty) if self.esc_enabled else 500
                 self.send_esc()
             elif line == "GET_TUNING":
                 self.send("TUNING 1 " + " ".join(map(str,self.tuning)) + "\n")
@@ -100,8 +105,9 @@ class FakeBoard:
                 self.send("ERROR syntax\n")
             elif line == "DISARM" and self.send_disarm:
                 self.motor_mode = self.motor_left = self.motor_right = 0
-                if self.banner.rstrip().endswith(b" ESC"):
+                if b" ESC" in self.banner:
                     self.esc_duty = 500
+                    self.esc_enabled = False
                     self.send_esc()
                 self.send("DISARMED\n")
             elif line.startswith("DRIVE ") and self.send_acks:
@@ -113,7 +119,7 @@ class FakeBoard:
                 self.send("ACK " + line.split()[1] + "\n")
             elif line.startswith("GET_MOTOR ") and self.send_motor:
                 seq = line.split()[1]
-                powered = not self.banner.rstrip().endswith(b"CHECK")
+                powered = b"CHECK" not in self.banner
                 cap = int(self.banner.split()[2])
                 left, right = (self.motor_left, self.motor_right) if powered else (0, 0)
                 self.send(f"MOTOR {seq} {left} {right} {min(self.left_limit, cap)} {min(self.right_limit, cap)} "
@@ -857,15 +863,29 @@ class TeleopPanelTests(unittest.TestCase):
         self.connect()
         self.wait_for(lambda: self.panel._esc_known)
         self.assertEqual((self.panel.esc_duty_spin.minimum(), self.panel.esc_duty_spin.maximum()), (5, 10))
-        self.assertEqual(self.panel.esc_duty_spin.value(), 5)
+        self.assertEqual(self.panel.esc_duty_spin.value(), 6)
+        self.assertFalse(self.panel.esc_enable_check.isChecked())
+        self.assertFalse(self.panel.esc_apply_button.isEnabled())
+        self.panel.esc_enable_check.click()
+        self.wait_for(lambda: "SET_ESC 1 600" in self.board.lines and not self.panel._esc_deadline)
+        self.assertIn("6.00%", self.panel.esc_status_label.text())
+        self.assertIn("1200 μs", self.panel.esc_status_label.text())
         self.panel.esc_duty_spin.setValue(7.5)
         self.panel.esc_apply_button.click()
-        self.wait_for(lambda: "SET_ESC 750" in self.board.lines and not self.panel._esc_deadline)
+        self.wait_for(lambda: "SET_ESC 1 750" in self.board.lines and not self.panel._esc_deadline)
         self.assertIn("7.50%", self.panel.esc_status_label.text())
         self.assertIn("1500 μs", self.panel.esc_status_label.text())
         self.assertNotIn("ARM", self.board.lines)
+        self.panel.esc_enable_check.click()
+        self.wait_for(lambda: "SET_ESC 0 750" in self.board.lines and not self.panel._esc_deadline)
+        self.assertFalse(self.board.esc_enabled)
+        self.assertEqual(self.board.esc_duty, 500)
+        self.assertFalse(self.panel.esc_apply_button.isEnabled())
+        self.panel.esc_enable_check.click()
+        self.wait_for(lambda: self.board.esc_enabled and not self.panel._esc_deadline)
         self.panel.stop_button.click()
-        self.wait_for(lambda: "DISARM" in self.board.lines and self.panel.esc_duty_spin.value() == 5)
+        self.wait_for(lambda: "DISARM" in self.board.lines and not self.panel.esc_enable_check.isChecked())
+        self.assertEqual(self.board.esc_duty, 500)
         self.panel._drop_connection("test")
         self.assertFalse(self.panel.esc_apply_button.isEnabled())
         self.assertFalse(self.panel._esc_known)
@@ -877,7 +897,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.connect()
         self.wait_for(lambda: self.panel._esc_known)
         self.assertEqual((self.panel.esc_duty_spin.minimum(), self.panel.esc_duty_spin.maximum()), (6, 9))
-        self.panel._receive_esc("ESC_PWM 50 600 900 1000")
+        self.panel._receive_esc("ESC_PWM 50 600 900 600 1 1000")
         self.assertFalse(self.panel._ready)
         self.assertFalse(self.panel.esc_apply_button.isEnabled())
 
@@ -889,6 +909,26 @@ class TeleopPanelTests(unittest.TestCase):
         self.panel._tick()
         self.assertFalse(self.panel._ready)
         self.assertFalse(self.panel.esc_apply_button.isEnabled())
+
+    def test_default_main_allows_pressure_but_cannot_arm_wheels(self):
+        self.board.banner = b"VH2 READY 1600 300 ESC_ONLY\n"
+        self.panel.mode_combo.setCurrentIndex(1)
+        self.connect()
+        self.wait_for(lambda: self.panel._esc_known)
+        self.assertFalse(self.panel.arm_button.isEnabled())
+        self.assertFalse(self.panel.mode_combo.isEnabled())
+        self.assertFalse(self.panel.cruise_controls.isVisible())
+        self.assertFalse(self.panel.speed_test_button.isEnabled())
+        self.assertFalse(self.panel.yaw_test_button.isEnabled())
+        self.assertNotIn("请更新程序", self.panel.yaw_label.text())
+        self.panel._toggle_arm()
+        self.assertNotIn("ARM", self.board.lines)
+        self.assertTrue(self.panel.esc_enable_check.isEnabled())
+        self.panel.esc_enable_check.click()
+        self.wait_for(lambda: self.board.esc_enabled and not self.panel._esc_deadline)
+        self.assertEqual(self.board.esc_duty, 600)
+        self.assertTrue(self.panel._esc_only)
+        self.assertFalse(self.panel._armed)
 
 
 if __name__ == "__main__":

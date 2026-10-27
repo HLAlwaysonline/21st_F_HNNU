@@ -130,7 +130,7 @@ class ControlServer
 
         void run()
         {
-            output_(0, 0);
+            if (output_) output_(0, 0);
             while (running_.load())
             {
                 check_watchdogs();
@@ -162,16 +162,18 @@ class ControlServer
     private:
         std::string esc_status() const
         {
+            const auto state = esc_.read();
             return "ESC_PWM " + std::to_string(board::kEscPwmFrequencyHz) + " " +
                 std::to_string(board::kEscPwmDutyMin) + " " + std::to_string(board::kEscPwmDutyMax) +
-                " " + std::to_string(esc_.read()) + "\n";
+                " " + std::to_string(board::kEscPwmDutyStart) + " " + std::to_string(state.enabled) +
+                " " + std::to_string(state.duty) + "\n";
         }
 
         void reset_esc()
         {
             if (esc_.read && esc_.write)
             {
-                esc_.write(board::kEscPwmDutyDefault);
+                esc_.write(false, board::kEscPwmDutyStart);
                 if (client_ >= 0) outgoing_ += esc_status();
             }
         }
@@ -186,7 +188,7 @@ class ControlServer
         {
             reset_esc();
             if (cruise_) cruise_(ControlRequest(CruiseAction::Stop));
-            output_(0, 0);
+            if (output_) output_(0, 0);
             armed_ = false;
             cruise_active_ = false;
             test_active_ = false;
@@ -252,7 +254,8 @@ class ControlServer
                 (cruise_ ? (read_settings_ && write_settings_ ?
                     (drive_ ? " CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE\n" : " CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK\n") :
                     (drive_ ? " CONTROL_AUTO_SPEED\n" : " CONTROL_AUTO_SPEED_CHECK\n")) : "\n");
-            if (esc_.read && esc_.write) outgoing_.insert(outgoing_.size() - 1, " ESC");
+            if (esc_.read && esc_.write)
+                outgoing_.insert(outgoing_.size() - 1, !output_ && !cruise_ ? " ESC_ONLY" : " ESC");
             last_sequence_ = 0;
             if (!cruise_active_) neutral();
             else if (esc_.read && esc_.write) outgoing_ += esc_status();
@@ -291,13 +294,19 @@ class ControlServer
                 if (!esc_.read || !esc_.write) { outgoing_ += "ESC_ERROR unsupported\n"; return; }
                 if (line == "GET_ESC") { outgoing_ += esc_status(); return; }
                 std::istringstream input(line);
-                std::string verb, token, extra;
+                std::string verb, enable, token, extra;
                 std::uint64_t duty = 0;
-                if (!(input >> verb >> token) || verb != "SET_ESC" || (input >> extra) ||
+                if (!(input >> verb >> enable >> token) || verb != "SET_ESC" || (input >> extra) ||
+                    (enable != "0" && enable != "1") ||
                     !parse_sequence(token, duty) || duty < board::kEscPwmDutyMin || duty > board::kEscPwmDutyMax ||
-                    !esc_.write(static_cast<unsigned>(duty)))
+                    !esc_.write(enable == "1", static_cast<unsigned>(duty)))
                     outgoing_ += "ESC_ERROR range\n";
                 else outgoing_ += esc_status();
+                return;
+            }
+            if (!output_ && !cruise_ && line.compare(0, 3, "ARM") == 0)
+            {
+                fail("motion_disabled"); // 默认入口不允许通过协议绕过两轮电机禁用。
                 return;
             }
             if (cruise_ && read_settings_ && write_settings_ && line.compare(0, 10, "ANGLE_TEST") == 0)
@@ -607,8 +616,8 @@ bool run_cruise_server(int listener, std::atomic<bool>& running,
     return ok;
 }
 #ifndef TELEOP_TEST_BUILD
-// 同时运行摄像头预览和 TCP 遥控；仅显式 --teleop 启动。
-bool run_with_vision()
+// 复用同一视觉/控制服务；默认入口不构造两轮电机，也不接受其ARM指令。
+bool run_with_vision(bool motor_control)
     {
         // 驱动构造函数无法可靠报告初始化失败，先确认寄存器设备可读写。
         const int memory_fd = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
@@ -645,18 +654,22 @@ bool run_with_vision()
                 bool ready_sent = false;
                 try
                 {
-                    motors.reset(new MotorOutput);
+                    if (motor_control) motors.reset(new MotorOutput);
                     esc.reset(new car::EscPwm);
                     // 龙邱资源注册表未加锁：先完成电机注册，再允许创建图像服务。
                     initialized.set_value(true);
                     ready_sent = true;
+                    std::function<void(int, int)> output;
+                    if (motors) output = [&](int left, int right) { motors->set(left, right); };
                     ControlServer server(listener, ls_system_running, camera_frame_ms,
-                        [&](int left, int right) { motors->set(left, right); }, {}, false, {}, {}, {},
-                        {[&] { return esc->duty(); }, [&](unsigned duty) { return esc->set_duty(duty); }});
-                    std::cout << "[teleop] TCP 8090, initial wheel PWM=0, max=" << kMaxPwm
+                        std::move(output), {}, false, {}, {}, {},
+                        {[&] { return EscPwmState{esc->enabled(), esc->duty()}; },
+                         [&](bool enabled, unsigned duty) { return esc->set_output(enabled, duty); }});
+                    std::cout << "[teleop] TCP 8090, wheel control=" << (motor_control ? "manual, initial PWM=0" : "disabled")
                               << ", watchdog=300 ms\n";
                     std::cout << "[ESC] IO" << (BOARD_ESC_PWM_PIN & 0xff) << ", " << board::kEscPwmFrequencyHz
-                              << "Hz, default duty=" << board::kEscPwmDutyDefault / 100.0 << "%\n";
+                              << "Hz, pressure off, idle=" << board::kEscPwmDutyIdle / 100.0
+                              << "%, default on=" << board::kEscPwmDutyStart / 100.0 << "%\n";
                     std::cout << "[teleop] VH2: connect by IP; explicit ARM required, no pairing code\n" << std::flush;
                     server.run();
                 }

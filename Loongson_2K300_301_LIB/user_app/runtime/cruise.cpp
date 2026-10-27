@@ -101,7 +101,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
     else
         std::cout << "[巡航] 只联调：两轮电机PWM始终为0，可手动左右转动车体和向前转动车轮。\n" << std::flush;
     std::cout << "[电调] IO" << (BOARD_ESC_PWM_PIN & 0xff) << "，" << board::kEscPwmFrequencyHz
-              << "Hz，默认" << board::kEscPwmDutyDefault / 100.0 << "%高电平占空比；只联调模式也输出电调信号。\n" << std::flush;
+              << "Hz，负压默认关闭，待机" << board::kEscPwmDutyIdle / 100.0
+              << "%，开启默认" << board::kEscPwmDutyStart / 100.0 << "%；只联调模式也输出电调信号。\n" << std::flush;
 
     std::mutex mutex;
     RemoteSession session(config, drive, [&](int left, int right) { motors.set(left, right); });
@@ -288,7 +289,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                         if (!session.configure(updated)) return "busy";
                         saved_config = updated;
                         return nullptr;
-                    }, {[&] { return esc.duty(); }, [&](unsigned duty) { return esc.set_duty(duty); }}))
+                    }, {[&] { return teleop::EscPwmState{esc.enabled(), esc.duty()}; },
+                        [&](bool enabled, unsigned duty) { return esc.set_output(enabled, duty); }}))
                     network_ok.store(false);
             }
             catch (const std::exception& error)

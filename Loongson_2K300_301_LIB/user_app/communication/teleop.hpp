@@ -8,9 +8,9 @@
 
 namespace teleop
 {
-// 同时运行摄像头预览和 TCP 遥控；仅显式 --teleop 启动。
+// 默认入口仅视觉+负压；显式 --teleop 才初始化并开放两轮手动控制。
 // VH2 通过 IP 连接，无配对码；初始电机 PWM 为 0，须 ARM 并持续发送 DRIVE 心跳。
-bool run_with_vision();
+bool run_with_vision(bool motor_control = true);
 
 enum class CruiseAction { Stop, Arm, Heartbeat, Check, ArmManual, ManualDrive, SpeedTest, YawTest, AngleTest };
 // 回调返回稳定的ASCII拒绝原因；空指针表示接受。不会在网络线程运行PID。
@@ -30,10 +30,15 @@ using CruiseCommand = std::function<const char*(const ControlRequest&)>;
 using MotorRead = std::function<cruise::MotorState()>;
 using SettingsRead = std::function<cruise::Config()>;
 using SettingsWrite = std::function<const char*(const cruise::Config&)>;
+struct EscPwmState
+{
+    bool enabled;
+    unsigned duty;
+};
 struct EscPwmControl
 {
-    std::function<unsigned()> read;
-    std::function<bool(unsigned)> write;
+    std::function<EscPwmState()> read;
+    std::function<bool(bool, unsigned)> write;
 };
 int open_control_listener(); // 成功返回监听fd，由调用者关闭；先占端口，再初始化电机。
 bool run_cruise_server(int listener, std::atomic<bool>& running,
