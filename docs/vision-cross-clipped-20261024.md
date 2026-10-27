@@ -34,7 +34,7 @@ GEOMETRY、NO_UPPER、BAD_INPUT等待和有效CROSS_EXIT之间切换。它证明
 ## 验证
 
 原生整链测试：起点→八邻域→滤波/拐点→CrossTracker→最终GuidancePath，
-`user_app/tests/vision_cross_clipped_test.cpp`。先在旧代码观察失败，再实施修复。
+`user_app/tests/vision/vision_cross_clipped_test.cpp`。先在旧代码观察失败，再实施修复。
 
 - 近处[0,159]、远处弯曲闭合：旧NO_PAIR/0点；新EDGE_MEETING/48点，y=55有效。
   将目标设到越过黑区的y=40仍无效；不改变输入图像。

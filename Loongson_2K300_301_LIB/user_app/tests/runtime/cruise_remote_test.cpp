@@ -1,6 +1,6 @@
 // 原生TCP → 真实巡航控制/门控 → 模拟PWM；不链接任何硬件驱动。
 #define TELEOP_TEST_BUILD
-#include "../src/teleop.cpp"
+#include "../../communication/teleop.cpp"
 #include "cruise_control.hpp"
 #include <cassert>
 #include <csignal>

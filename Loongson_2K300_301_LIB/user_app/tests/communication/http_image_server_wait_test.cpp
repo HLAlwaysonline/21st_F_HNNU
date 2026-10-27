@@ -4,9 +4,9 @@
 // g++ -std=c++11 -pthread -D__loongarch__ -ffunction-sections -fdata-sections -Wl,--gc-sections \
 //   -ILoongson_2K300_301_LIB/libraries/drv/inc -ILoongson_2K300_301_LIB/libraries/common/inc \
 //   -ILoongson_2K300_301_LIB/tools/LQ_Dep_libs/opencv_install/include/opencv4 \
-//   Loongson_2K300_301_LIB/user_app/tests/http_image_server_wait_test.cpp \
+//   Loongson_2K300_301_LIB/user_app/tests/communication/http_image_server_wait_test.cpp \
 //   Loongson_2K300_301_LIB/libraries/common/src/lq_base_class.cpp -o /tmp/http_image_server_wait_test
-#include "../../libraries/drv/src/lq_net_image_trans.cpp"
+#include "../../../libraries/drv/src/lq_net_image_trans.cpp"
 
 #include <cassert>
 #include <chrono>

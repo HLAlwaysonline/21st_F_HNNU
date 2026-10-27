@@ -1,5 +1,5 @@
 // 实际HTTP服务 + 确定的纯二值输入；不打开摄像头、GPIO或电机。
-#include "../../libraries/drv/src/lq_net_image_trans.cpp"
+#include "../../../libraries/drv/src/lq_net_image_trans.cpp"
 #include <cassert>
 #include <iostream>
 std::atomic<bool> ls_system_running{true};

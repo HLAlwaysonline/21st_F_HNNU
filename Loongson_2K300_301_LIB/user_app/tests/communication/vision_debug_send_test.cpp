@@ -1,5 +1,5 @@
 // Native-only transport fault test; no camera or motor hardware.
-#include "../src/vision_debug_server.cpp"
+#include "../../communication/vision_debug_server.cpp"
 #include <cassert>
 
 int main()

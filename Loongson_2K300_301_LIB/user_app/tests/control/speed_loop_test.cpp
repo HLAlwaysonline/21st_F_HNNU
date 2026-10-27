@@ -1,6 +1,6 @@
 // 独立轮速闭环与真实TCP看门狗检查，不访问板端硬件。
 #define TELEOP_TEST_BUILD
-#include "../src/teleop.cpp"
+#include "../../communication/teleop.cpp"
 #include <cassert>
 #include <csignal>
 

@@ -15,7 +15,7 @@
 
 ## 改动位置与约束
 
-- `user_app/inc/vision_cross.hpp`、`src/vision_cross.cpp`：增加小型 `CrossTracker`，
+- `user_app/vision/vision_cross.hpp`、`src/vision_cross.cpp`：增加小型 `CrossTracker`，
   仅保存最近确认的两个上角位置及帧号/时间。主程序每帧调用，参数改变时随原环岛
   上下文一起清空。没有缓存图像、历史路线或历史DEV。
 - 先复用原四角恢复。它补回单侧近处下角后，即使另一侧缺失，也要把已恢复下角
@@ -30,7 +30,7 @@
   是有限搜索保护，不保证所有偏移都能识别；超过时保守返回原当前帧结果。
 - `src/vision_guidance.cpp`：选中续线时显示 `CROSS_EXIT / UPPER_EXTEND`；仍使用
   原 `CrossStraight` 最终结果和统一绘图。`src/vision.cpp` 接入连续上下文。
-- `tests/vision_cross_test.cpp`：经真实边界、角点、十字和最终选线入口验证整条输出。
+- `tests/vision/vision_cross_test.cpp`：经真实边界、角点、十字和最终选线入口验证整条输出。
 
 ## 根因与可重复验证
 

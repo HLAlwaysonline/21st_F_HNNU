@@ -5,7 +5,7 @@
 用户确认：解决弯道中仍有一侧可靠边界、但同行配对不足而无路径的问题；不恢复此前因
 CPU负担删掉的整套环岛状态机/地面诊断，不改十字规则，不启用电机。
 
-入口为 `user_app/src/vision.cpp`；选线在 `vision_guidance.cpp`（均在
+入口为 `user_app/vision/vision.cpp`；选线在 `vision_guidance.cpp`（均在
 `Loongson_2K300_301_LIB/` 下）。原扫线、滤波、拐点和十字算法不改。
 
 1. 先按现有规则选择十字补线或普通双边中线；已有有效输出直接返回。

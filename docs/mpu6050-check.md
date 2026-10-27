@@ -1,6 +1,6 @@
 # 独立陀螺仪测试
 
-源码：`Loongson_2K300_301_LIB/user_app/tests/mpu6050_check.cpp`。
+源码：`Loongson_2K300_301_LIB/user_app/tests/hardware/mpu6050_check.cpp`。
 复用现有 `mpu6050.hpp/.cpp`，只链接驱动和pthread，不启动摄像头、遥控或电机，
 不修改主程序运行模式。适用于当前MPU6050的I²C接口、0x68地址，不适用于SPI/其他芯片。
 

@@ -4,7 +4,7 @@
 
 用户确认接入巡航、暂不写圆环，并通过上位机启停。复用现有视觉、MPU6050、编码器
 换算和PID，新增网络许可门控；启动程序或连接TCP本身不会行驶。
-`main.cpp`只选模式，运行逻辑在 `user_app/src/cruise.cpp`，控制/同步门控在
+`main.cpp`只选模式，运行逻辑在 `user_app/runtime/cruise.cpp`，控制/同步门控在
 `cruise_control.cpp`，复用 `teleop.cpp` 的8090通信和看门狗，不再开第二个控制端口。
 上述源码均位于 `Loongson_2K300_301_LIB/` 下。
 
@@ -118,7 +118,7 @@ CONTROL_PD_CHECK无论请求何值始终回传0。查询不延续行驶心跳，
 不再经过左右速度目标和独立增量速度PID。这与理工参考的速度闭环有意不同，
 固定PWM不承诺恒速；保留本车°/s、编码器m/s和安装方向，不搬原始计数倍率。
 
-检查源码：`user_app/tests/cruise_control_test.cpp`、`teleop_test.cpp`、
+检查源码：`user_app/tests/control/cruise_control_test.cpp`、`teleop_test.cpp`、
 `cruise_remote_test.cpp`，以及 `Tools_host_linux/tests/test_cruise_real_server.py`。
 前者以原生OpenCV无关的实际控制代码运行，仅模拟PWM/输入设备；最后一项是Qt点击
 连接真实C++ TCP服务与控制器，不是只检查按钮文案。设置 `CRUISE_TEST_SERVER` 为已构建的

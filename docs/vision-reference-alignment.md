@@ -51,8 +51,8 @@
 
 ## 最近检查：2026-10-15
 
-本工程主要入口是 `user_app/src/vision.cpp`，路径结果和质量诊断在
-`user_app/src/vision_result.cpp`，声明在 `user_app/inc/vision.hpp`。
+本工程主要入口是 `user_app/vision/vision.cpp`，路径结果和质量诊断在
+`user_app/vision/vision_result.cpp`，声明在 `user_app/vision/vision.hpp`。
 它们均位于 `Loongson_2K300_301_LIB/` 下。
 
 | 环节 | 当前本工程 | 与参考的关系/后续动作 |
@@ -167,7 +167,7 @@
 修改 `vision.hpp` 的接口与停止原因、替换 `vision_border.cpp`，更新 `vision.cpp`
 实时调用及首帧自检。原 `trace_border` 单侧接口和调用已移除；图传/状态文字沿用现有
 叠加流程，不改变320×240图像坐标。上边界 `kBorderTopY=60` 仍是当前安装的调试值。
-增加 `user_app/tests/vision_border_test.cpp`，覆盖直道、区域上界、两侧相遇、碰边、
+增加 `user_app/tests/vision/vision_border_test.cpp`，覆盖直道、区域上界、两侧相遇、碰边、
 步数限制、空图/非法起点及不允许两侧输出共用一个对象的输入保护。
 
 保存用户已完成的视觉阶段为本地基线提交后实施本次修改；资源监测文件中的其他用户
@@ -2301,3 +2301,32 @@ vision.hpp及系统监视器修改。旧cruise_remote_test还使用已废弃的p
 协议分支；新增前缀长度只记录本帧连接段的来源边界，无确认可安全删除项。
 视觉模块集中检查计数1/3→2/3。产物与隔离构建位于：
 `/home/hl/05_AI/01_codex/03_Data/bend-direction-20261026/`。
+
+## 目录归类、集中冗余检查与规则核对：2026-10-27
+
+用户确认只整理目录和文件归属，要求源代码功能不变，同时检查冗余并总结视觉无效与
+中线规则。本轮按runtime、vision、control、hardware、communication、system归档
+user_app，同一模块hpp/cpp同目录；tests按相同职责分类。移动80个文件，生产源码与
+头文件37个、测试43个；只更新构建收集、头文件目录、8个测试引用/说明及文档路径。
+
+本轮重新读取理工参考start.cpp实际调用：find_edge_line→filter_lines→
+resample_track_line→寻角/patch_line→选线→find_mid_line_from_left/right→
+中线重采样。2K301的正式链路仍是原图可靠轮廓→同行双边中点→45～55行动态
+前瞻→十字/唯一可信侧地面法线/贴框相遇→本帧趋势预测。普通中点、十字边界拟合、
+单边法线和方向预测分开说明，不将其宣称为理工全流程复现。当前实时入口没有调用
+圆环状态机，本轮保留已有圆环实现和回放用途，不做功能接入。
+
+按ponytail full、audit、review做本车业务范围集中检查：上位机手写Otsu、两处参数
+可靠落盘流程、未用固定前瞻常量、重复行距表达式、同类型转换和未使用阈值返回值
+列为简化候选；实际删除0行、移除0依赖。保留学习/拍图、备用IMU、圆环开发路径、
+诊断接口及输入/失效/白区/断连保护；不借清理改变既有行为。集中检查计数重置0/3，
+本轮为目录整理，不计作新的视觉算法模块。
+
+37个生产文件与main.cpp均与搬迁前逐字节一致，35个测试字节相同、8个仅修改引用
+或说明。ASan/UBSan本机42项中41项前后通过，唯一cruise_remote_test旧pwm/turn
+字段编译失败在整理前已存在，未改功能绕过。85个交叉编译单元映射前后集合相同，
+完整LoongArch main及mpu6050_check构建前后通过。原有未提交改动保留；本轮没有
+部署、动力运行、板端帧率/控制周期或实车验证。
+
+迁移表、内容哈希、前后检查日志、冗余报告和视觉规则总结位于：
+`/home/hl/05_AI/01_codex/03_Data/2K301-目录整理-20261027/`。

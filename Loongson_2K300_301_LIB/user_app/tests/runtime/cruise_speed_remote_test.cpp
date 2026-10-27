@@ -1,6 +1,6 @@
 // 真实TCP协议和控制器，使用内存中的编码器/PWM，不访问板端硬件。
 #define TELEOP_TEST_BUILD
-#include "../src/teleop.cpp"
+#include "../../communication/teleop.cpp"
 #include <cassert>
 #include <csignal>
 

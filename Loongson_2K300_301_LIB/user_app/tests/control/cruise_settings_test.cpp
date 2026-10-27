@@ -1,6 +1,6 @@
 // 真实控制器、配置文件和TCP协议；编码器与PWM使用内存，不访问硬件。
 #define TELEOP_TEST_BUILD
-#include "../src/teleop.cpp"
+#include "../../communication/teleop.cpp"
 #include <cassert>
 #include <array>
 #include <csignal>

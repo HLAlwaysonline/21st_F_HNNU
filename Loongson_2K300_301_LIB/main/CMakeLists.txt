@@ -31,7 +31,10 @@ aux_source_directory(${PROJECT_SOURCE_DIR}/../libraries/app/display SRC)
 aux_source_directory(${PROJECT_SOURCE_DIR}/../libraries/common/src SRC)
 aux_source_directory(${PROJECT_SOURCE_DIR}/../libraries/drv/src SRC)
 aux_source_directory(${PROJECT_SOURCE_DIR}/../example/src SRC)
-aux_source_directory(${PROJECT_SOURCE_DIR}/../user_app/src SRC)
+# 本车程序按功能组织；每个模块的头文件与实现放在同一目录。
+foreach(USER_APP_MODULE runtime vision control hardware communication system)
+    aux_source_directory(${PROJECT_SOURCE_DIR}/../user_app/${USER_APP_MODULE} SRC)
+endforeach()
 
 # 指定所用的头文件路径
 include_directories(
@@ -42,7 +45,12 @@ include_directories(
     ${PROJECT_SOURCE_DIR}/../libraries/common/inc
     ${PROJECT_SOURCE_DIR}/../libraries/drv/inc
     ${PROJECT_SOURCE_DIR}/../example/inc
-    ${PROJECT_SOURCE_DIR}/../user_app/inc
+    ${PROJECT_SOURCE_DIR}/../user_app/runtime
+    ${PROJECT_SOURCE_DIR}/../user_app/vision
+    ${PROJECT_SOURCE_DIR}/../user_app/control
+    ${PROJECT_SOURCE_DIR}/../user_app/hardware
+    ${PROJECT_SOURCE_DIR}/../user_app/communication
+    ${PROJECT_SOURCE_DIR}/../user_app/system
 )
 
 # 查找 pkgconfig 工具（必须，用于解析 .pc 文件）
@@ -72,8 +80,8 @@ add_executable(${PROJECT_NAME} ${SRC})
 
 # 独立板端检查：只链接MPU6050驱动，不启动摄像头、遥控或电机。
 add_executable(mpu6050_check
-    ${PROJECT_SOURCE_DIR}/../user_app/tests/mpu6050_check.cpp
-    ${PROJECT_SOURCE_DIR}/../user_app/src/mpu6050.cpp)
+    ${PROJECT_SOURCE_DIR}/../user_app/tests/hardware/mpu6050_check.cpp
+    ${PROJECT_SOURCE_DIR}/../user_app/hardware/mpu6050.cpp)
 target_link_libraries(mpu6050_check PRIVATE pthread)
 
 target_include_directories(${PROJECT_NAME} PRIVATE

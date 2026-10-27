@@ -62,7 +62,7 @@ find_edge_line调用；不照搬参考硬件、标定或阈值实现。
 检查，真实main分支加无硬件桩19例，以及真实C++两帧发送→Python接收的字节核验。
 LoongArch main交叉构建通过。命令行分支桩不等于实际SDK/相机/SSH验收。
 
-最小复测入口：`user_app/tests/vision_binary_capture_test.cpp`（需OpenCV、pthread）；
+最小复测入口：`user_app/tests/vision/vision_binary_capture_test.cpp`（需OpenCV、pthread）；
 电脑协议检查：
 
 ```bash

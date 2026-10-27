@@ -1,8 +1,8 @@
 // Native-only protocol / watchdog test. No GPIO, PWM or camera libraries linked.
-// g++ -std=c++11 -pthread -Iuser_app/inc user_app/tests/teleop_test.cpp -o /tmp/teleop_test
+// g++ -std=c++14 -pthread -Iuser_app/communication -Iuser_app/control user_app/tests/communication/teleop_test.cpp user_app/control/cruise_control.cpp user_app/control/cruise_settings.cpp -o /home/hl/05_AI/01_codex/03_Data/teleop_test
 // /tmp/teleop_test --serve 0 : loopback fake server, prints LISTEN <port>, no motor hardware.
 #define TELEOP_TEST_BUILD
-#include "../src/teleop.cpp"
+#include "../../communication/teleop.cpp"
 #include <cassert>
 #include <csignal>
 #include <utility>

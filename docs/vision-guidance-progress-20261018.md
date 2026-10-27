@@ -3,7 +3,7 @@
 ## 本轮范围
 
 针对最新`vision_20261018_124924.zip`中“有法线候选但DEV无效、环岛阶段未参与
-选线”的集成缺口，新增`user_app/inc/vision_guidance.hpp`及对应`.cpp`和测试。
+选线”的集成缺口，新增`user_app/vision/vision_guidance.hpp`及对应`.cpp`和测试。
 不换扫线、不改原角点分类/环岛转移条件、不接自动动力。普通双边结果保持优先，
 不是把所有蓝线直接变成控制路线。检索GitHub候选后继续复用本地理工及现有
 OpenCV几何实现，没有引入其他平台的FSM库或新的依赖。
