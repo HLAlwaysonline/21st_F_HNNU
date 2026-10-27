@@ -80,6 +80,8 @@ enum class MotorMode { Stopped, Manual, Cruise, SpeedTest, YawTest };
 struct MotorState
 {
     int left_pwm = 0, right_pwm = 0; // 最后实际提交驱动的门控后指令，不是波形测量。
+    int left_calculated_pwm = 0, right_calculated_pwm = 0; // 控制器限幅后、动力使能前。
+    std::uint64_t control_age_ms = 999999; // 控制样本年龄；不使用手动指令心跳年龄。
     int left_limit = 5000, right_limit = 5000;
     MotorMode mode = MotorMode::Stopped;
     bool powered = false;

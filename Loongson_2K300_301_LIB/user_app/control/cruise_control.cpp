@@ -444,6 +444,8 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
     state.left_mps = input_.left_mps; state.right_mps = input_.right_mps;
     if (armed_ && permitted_)
     {
+        state.left_calculated_pwm = latest_.left_pwm;
+        state.right_calculated_pwm = latest_.right_pwm;
         state.left_target_mps = latest_.left_target_mps;
         state.right_target_mps = latest_.right_target_mps;
         state.target_yaw_dps = latest_.target_yaw_dps;
@@ -454,6 +456,7 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
     if (state.angle_valid)
     { state.target_angle_deg = latest_.target_angle_deg; state.angle_deg = latest_.angle_deg; }
     const auto sample = manual_ ? manual_ns_ : updated_ns_;
+    state.control_age_ms = updated_ns_ && updated_ns_ <= now ? (now-updated_ns_)/1000000 : 999999;
     // 停车后也报告控制样本年龄，避免采集线程停止后把旧轮速标成实时值。
     state.age_ms = sample && sample <= now ? (now - sample) / 1000000 : 999999;
     return state;

@@ -2,6 +2,7 @@
 #include "cruise_control.hpp"
 #include "cruise_settings.hpp"
 #include "teleop.hpp"
+#include "vofa.hpp"
 #include "motor_output.hpp"
 #include "mpu6050.hpp"
 #include "vision.hpp"
@@ -100,6 +101,11 @@ bool run_with_vision(bool drive, int gyro_z_sign)
 
     std::mutex mutex;
     RemoteSession session(config, drive, [&](int left, int right) { motors.set(left, right); });
+    vofa::Server vofa_server([&] { return session.motor_state(now_ns()); });
+    if (vofa_server.start())
+        std::cout << "[VOFA] TCP " << vofa::kPort << "，JustFloat 8通道，只读观察，周期请求5ms。\n";
+    else
+        std::cerr << "[VOFA] 8092监听失败，请检查端口；现有控制入口继续运行。\n";
     Config saved_config = config; // 仅网络线程访问；控制线程经session获得参数。
     std::cout << "[巡航] 本地参数文件：" << config_path << "；启动仅恢复参数，不恢复行驶。\n";
     std::atomic<std::int64_t> camera_frame_ms{0};
