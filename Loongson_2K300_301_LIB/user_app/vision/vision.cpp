@@ -105,9 +105,10 @@ bool stream_gray_http(void (*on_frame)(),
                 previous_config = config;
 
                 cv::Mat binary;
+                const auto roi = processing_roi(upright.size(), config);
                 const double threshold = threshold_frame(upright, config, binary);
                 const auto start = find_start_line(binary, config.bottom_skip, config.min_width);
-                const int border_top_y = image_y(kScanTopY,binary.rows);
+                const int border_top_y = roi.y;
                 BorderTrace left_border, right_border;
                 trace_borders(binary, start, left_border, right_border, border_top_y);
                 const auto left_path = process_border(left_border,binary.size());
@@ -166,19 +167,20 @@ bool stream_gray_http(void (*on_frame)(),
                         draw_guidance_path(overlay, left_border, right_border, trace, cross, guidance);
                         draw_detected_corners(overlay, left_path, left_corners, left_types, true);
                         draw_detected_corners(overlay, right_path, right_corners, right_types, false);
-                        cv::putText(overlay, std::string("GUIDE ") + guidance.reason,
+                        auto cropped_overlay = overlay(roi);
+                        cv::putText(cropped_overlay, std::string("GUIDE ") + guidance.reason,
                             {3, 8}, cv::FONT_HERSHEY_SIMPLEX, 0.25,
                             path.valid && path.source != PathSource::TrendPrediction ?
                                 cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 1);
-                        cv::putText(overlay, std::string("CROSS ") + cross_phase_name(cross.phase) +
+                        cv::putText(cropped_overlay, std::string("CROSS ") + cross_phase_name(cross.phase) +
                             "/" + cross_reason_name(cross.reason),
                             {3, 17}, cv::FONT_HERSHEY_SIMPLEX, 0.25, cv::Scalar(255, 255, 255), 1);
                         const std::string deviation = path.valid
                             ? cv::format(path.target_found ? "DEV %+.1f" : "TURN %+.1f",
                                 path.deviation_x2 / 2.0) : "DEV INVALID";
-                        cv::putText(overlay, deviation + " F" + std::to_string(diagnostic.frame),
-                            {3, kCameraHeight-3}, cv::FONT_HERSHEY_SIMPLEX, 0.3, cv::Scalar(255, 255, 255), 1);
-                        if (!debug_stream.push_frame(overlay, 75))
+                        cv::putText(cropped_overlay, deviation + " F" + std::to_string(diagnostic.frame),
+                            {3, cropped_overlay.rows-3}, cv::FONT_HERSHEY_SIMPLEX, 0.3, cv::Scalar(255, 255, 255), 1);
+                        if (!debug_stream.push_frame(cropped_overlay, 75))
                         {
                             std::cerr << "[vision] debug image push failed\n";
                             return false;

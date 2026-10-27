@@ -136,6 +136,20 @@ class MainBoardWorkspaceTests(unittest.TestCase):
         self.assertFalse(self.raw_stream.active)
         self.assertFalse(self.overlay_stream.active)
 
+    def test_cropped_board_preview_and_recording_keep_160_by_68_aspect(self):
+        overlay = np.full((68, 160, 3), 100, np.uint8)
+        cv2.line(overlay, (0, 30), (159, 30), (0, 0, 255), 1)
+        cv2.line(overlay, (80, 0), (80, 67), (0, 255, 0), 1)
+        self.overlay_stream.data = cv2.imencode(".png", overlay)[1].tobytes()
+        self.host.connect_stream()
+        self.wait_for(self.host._teleop_video_ready)
+        image = self.host.board_debug_dialog.canvas._image
+        self.assertEqual((image.width(), image.height()), (160, 68))
+        sample = self.host._recording_frame()
+        expected = cv2.resize(overlay, (1280, 544), interpolation=cv2.INTER_NEAREST)
+        np.testing.assert_array_equal(sample[:544], expected)
+        self.assertFalse(self.raw_stream.active)
+
     def test_board_recording_preserves_scan_lines_without_receiving_raw_stream(self):
         overlay = np.full((240, 320, 3), 100, np.uint8)
         cv2.line(overlay, (10, 100), (310, 100), (0, 0, 255), 3)

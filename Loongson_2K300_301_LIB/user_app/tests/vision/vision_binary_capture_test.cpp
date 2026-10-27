@@ -12,21 +12,38 @@
 int main(int argc, char**)
 {
     using namespace vision;
-    DebugConfig config;
+    auto config=camera_debug_config();
     config.auto_threshold = false;
     config.threshold = 70;
     cv::Mat gray(120, 160, CV_8UC1);
     for (int y = 0; y < gray.rows; ++y)
         for (int x = 0; x < gray.cols; ++x)
             gray.at<unsigned char>(y,x) = (x + 2*y) % 256;
-    cv::Mat binary, expected;
+    const auto roi=processing_roi(gray.size(),config);
+    assert(roi==cv::Rect(0,25,160,68)); // 保留起扫92行；两端均含，未改变原图坐标。
+    cv::Mat binary, expected(gray.size(),CV_8UC1,cv::Scalar(kRoadBlack));
+    auto expected_crop=expected(roi);
     assert(threshold_frame(gray, config, binary) == 70);
-    cv::threshold(gray, expected, 70, 255, cv::THRESH_BINARY);
+    cv::threshold(gray(roi), expected_crop, 70, 255, cv::THRESH_BINARY);
     assert(cv::countNonZero(binary != expected) == 0);
     config.auto_threshold = true;
     const auto used = threshold_frame(gray, config, binary);
-    assert(used == cv::threshold(gray, expected, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU));
+    assert(used == cv::threshold(gray(roi), expected_crop, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU));
     assert(cv::countNonZero(binary != expected) == 0);
+    auto changed=gray.clone();
+    changed.rowRange(0,25).setTo(0); changed.rowRange(93,120).setTo(255);
+    cv::Mat other;
+    assert(threshold_frame(changed,config,other)==used && cv::countNonZero(other!=binary)==0);
+    assert(binary.at<unsigned char>(24,80)==kRoadBlack && binary.at<unsigned char>(93,80)==kRoadBlack);
+    for(int skip:{0,27,40,63})
+    {
+        auto c=config; c.bottom_skip=skip; c.lookahead=119-skip-55;
+        const auto r=processing_roi(gray.size(),c);
+        assert(r.y==25 && r.br().y==120-skip && r.height==95-skip);
+    }
+    auto bad=config; bad.bottom_skip=120;
+    assert(processing_roi(gray.size(),bad).empty());
+    assert(processing_roi(cv::Size(160,68),config).empty()); // 不能把裁切高度当缩放后的标定尺寸。
 
     // --emit用于把真实C++协议交给电脑端接收器验证；不需要相机/电机/文件。
     if (argc > 1)

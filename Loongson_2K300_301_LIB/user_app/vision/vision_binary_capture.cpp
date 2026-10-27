@@ -34,10 +34,26 @@ bool write_until(int fd, const void* bytes, std::size_t size, Clock::time_point 
 }
 }
 
+cv::Rect processing_roi(cv::Size size, const DebugConfig& config)
+{
+    if (!supported_image_size(size) || !valid_debug_config(config,size.height)) return {};
+    const int top=image_y(kScanTopY,size.height); // 沿用原扫线顶部，160×120时为第25行。
+    const int end=size.height-config.bottom_skip;
+    return end>top ? cv::Rect(0,top,size.width,end-top) : cv::Rect{};
+}
+
 double threshold_frame(const cv::Mat& upright, const DebugConfig& config, cv::Mat& binary)
 {
-    return cv::threshold(upright, binary, config.auto_threshold ? 0.0 : config.threshold,
+    const auto roi=processing_roi(upright.size(),config);
+    CV_Assert(upright.type()==CV_8UC1 && !roi.empty());
+    binary.create(upright.size(),CV_8UC1);
+    auto cropped=binary(roi);
+    const double used=cv::threshold(upright(roi), cropped, config.auto_threshold ? 0.0 : config.threshold,
         255, cv::THRESH_BINARY | (config.auto_threshold ? cv::THRESH_OTSU : 0));
+    // ponytail: 仅保留小幅坐标画布以复用标定/控制；区外不读取灰度、不参与Otsu或扫线。
+    binary.rowRange(0,roi.y).setTo(kRoadBlack);
+    if (roi.br().y<binary.rows) binary.rowRange(roi.br().y,binary.rows).setTo(kRoadBlack);
+    return used;
 }
 
 bool write_capture_bytes(int fd, const void* data, std::size_t size)

@@ -175,7 +175,7 @@ class BoardVisionDialog(QDialog):
         self.lookahead.setReadOnly(True)
         self.lookahead.setButtonSymbols(QSpinBox.NoButtons)
         self.threshold.setToolTip("固定二值化阈值；开启大津法时使用板端自动计算值")
-        self.bottom.setToolTip("160×120原生图；默认跳过底部27行，从92行最宽白段起扫到25行")
+        self.bottom.setToolTip("仍采集160×120；仅将原图第25行至起扫行送入二值化/扫线。默认起扫92行，保留160×68；行号仍按原图。")
         self.width.setToolTip("允许跟踪的连续白色区域最小宽度，单位为原始图像像素")
         self.shift.setToolTip("相邻扫描行的白色区域中心最大位移，单位为像素")
         self.lookahead.setToolTip("板端动态前瞻：原图绝对y=45～55，越大越近。急弯或远端不足时靠近55行，直线逐步恢复45行；此处只显示实际选中行，不参与计算。完整中线不受前瞻行截断。")
@@ -230,6 +230,7 @@ class BoardVisionDialog(QDialog):
         parameter_layout.addWidget(self.save_status_label)
         parameter_layout.addWidget(self.load_config_button)
         note = QLabel("画面和结果来自板端 C++。应用只影响本次运行；保存同时写入电脑和板端，重启后恢复。\n"
+                      "扫线预览已裁去原图25行以上和起扫行以下；参数行号仍按160×120原图。\n"
                       "扫线为1像素细线，按本帧可靠范围显示；红横线为前瞻行，紫点为有效中线交点。\n"
                       "方向兜底时只提供转向参考，不显示紫色交点，仍保留原失效停车期限。\n"
                       "拐点：紫色 L 为左边，青色 R 为右边；D 下拐点、U 上拐点、? 分类未定。"
