@@ -8,12 +8,12 @@ namespace vision
 RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& start,
     const BorderTrace& left, const BorderTrace& right, const cv::Mat& H, const cv::Mat& inverse,
     const DebugConfig& config, std::uint64_t number, std::uint64_t timestamp,
-    int top_y, bool allow_entry)
+    int top_y, bool allow_entry, const RingPatchTuning& tuning)
 {
     RingGuidanceFrame output;
     if (!allow_entry && machine_.status().stage==RingPatchStage::Normal)
     { machine_.reset(); return output; }
-    output.ring=machine_.update(binary,start,left,right,timestamp,top_y);
+    output.ring=machine_.update(binary,start,left,right,timestamp,top_y,tuning);
     if (output.ring.status.side==RingSide::Right)
     { machine_.reset(); output.ring={}; output.ring.reason=RingFrameReason::Ordinary; return output; }
     if (!output.active()) return output;
@@ -72,8 +72,9 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     }
     if (finite_turn || stage==RingPatchStage::EntryTurn)
     {
-        // 沿用已授权的100mm预览值；只到本帧白区核验通过的位置，长度不足不缩短或外推。
-        const auto target=sample_ring_arc_target(binary,guidance.center,H,100.0f);
+        // 默认100mm；独立调试窗口可调，只接受本帧可靠中线足够长的目标。
+        const int arc_mm=finite_turn?tuning.exit_arc_mm:tuning.turn_arc_mm;
+        const auto target=sample_ring_arc_target(binary,guidance.center,H,static_cast<float>(arc_mm));
         auto& result=guidance.result;
         result=VisionResult{};
         result.frame=number;result.timestamp_ms=timestamp;
@@ -87,7 +88,7 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
             result.center_x2=cvRound(target.point.x*2);
             result.deviation_x2=result.center_x2-binary.cols;
             result.source=guidance.path_source;
-            guidance.reason="RING_ARC100";
+            guidance.reason=arc_mm==100?"RING_ARC100":"RING_ARC";
         }
     }
     return output;

@@ -23,7 +23,7 @@ public:
         const BorderTrace& left, const BorderTrace& right,
         const cv::Mat& image_to_ground, const cv::Mat& ground_to_image,
         const DebugConfig& config, std::uint64_t frame, std::uint64_t timestamp_ms,
-        int top_y, bool allow_entry=true);
+        int top_y, bool allow_entry=true, const RingPatchTuning& tuning = {});
     void reset() { machine_.reset(); }
 private:
     RingPatchMachine machine_;

@@ -2,6 +2,7 @@
 #define USER_APP_VISION_RING_PATCH_HPP
 
 #include "vision_ring.hpp"
+#include <array>
 
 namespace vision
 {
@@ -18,6 +19,17 @@ struct RingPatchStatus
 };
 
 struct RingPatchFrame;
+// 独立调试入口使用；默认值保持原算法。像素阈值以160宽图为基准。
+struct RingPatchTuning
+{
+    std::array<int,8> confirm_ms{{80,80,80,80,80,80,80,80}};
+    int a_drop=6, p_prominence=2, island_width=6, outer_tolerance=4;
+    int entry_move=6, first_exit_move=2;
+    int turn_move=6, turn_near=26, turn_recover=16, turn_inner=20, turn_frame=8;
+    int inside_move=4, exit_near=12, exit_recover=12, outlet_support=6;
+    int leave_clear_ms=500, leave_reach=27;
+    int turn_arc_mm=100, exit_arc_mm=100;
+};
 // start/advance保留手动事件检查；update用于原始二值帧的离线自动阶段试判。
 // 不接控制输出；新录像必须reset，不允许把上一段录像的阶段带入下一段。
 class RingPatchMachine
@@ -28,7 +40,8 @@ public:
     RingPatchStatus status() const { return status_; }
     // timestamp_ms是单调递增的采集时间；阈值仅为离线初版，阶段输出不表示控制可用。
     RingPatchFrame update(const cv::Mat& binary, const StartLine& start,
-        const BorderTrace& left, const BorderTrace& right, std::uint64_t timestamp_ms, int top_y);
+        const BorderTrace& left, const BorderTrace& right, std::uint64_t timestamp_ms, int top_y,
+        const RingPatchTuning& tuning = {});
     void reset();
 private:
     RingPatchStatus status_;
@@ -91,11 +104,13 @@ struct RingAPResult
 };
 // 状态1的单帧定位；复用本帧八邻域轮廓，不改变状态机、不缓存旧特征、不输出控制valid。
 RingAPResult locate_ring_ap(const cv::Mat& binary, const StartLine& start,
-    const BorderTrace& left, const BorderTrace& right, RingSide side, int top_y);
+    const BorderTrace& left, const BorderTrace& right, RingSide side, int top_y,
+    const RingPatchTuning& tuning = {});
 // 状态2：仅接受已确认的InitialEntry及锁定侧；不要求A/P，用本帧外侧起扫点连接内侧V并补外侧。
 // 仍检查外侧实测连续性与逐像素白区，不自动切状态、不授权控制输出。
 RingAPResult locate_ring_entry(const cv::Mat& binary, const StartLine& start,
-    const BorderTrace& left, const BorderTrace& right, const RingPatchStatus& status, int top_y);
+    const BorderTrace& left, const BorderTrace& right, const RingPatchStatus& status, int top_y,
+    const RingPatchTuning& tuning = {});
 const char* ring_ap_reason_name(RingAPReason reason);
 }
 #endif

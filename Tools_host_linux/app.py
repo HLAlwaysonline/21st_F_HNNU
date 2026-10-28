@@ -429,6 +429,7 @@ class VisionHost(QMainWindow):
             ("保存板端画面", self.save_screenshot),
             ("保存原始帧", self.save_raw_frame),
             ("使用手册", self.show_manual),
+            ("环岛分阶段调试", self.show_ring_debug),
         )):
             button = QPushButton(title)
             button.clicked.connect(callback)
@@ -1293,8 +1294,25 @@ class VisionHost(QMainWindow):
         layout.addWidget(close_button, alignment=Qt.AlignRight)
         dialog.exec()
 
+    def show_ring_debug(self) -> None:
+        from ring_debug_dialog import RingDebugDialog
+        if not hasattr(self, "ring_debug_dialog"):
+            self.ring_debug_dialog = RingDebugDialog(FrameCanvas, self)
+            config = self.board_debug_dialog.applied_config
+            if config is not None:
+                for spin, value in zip(self.ring_debug_dialog.scan_spins, config[2:5]):
+                    spin.setValue(value)
+        dialog = self.ring_debug_dialog
+        if not dialog.isVisible():
+            dialog.host_edit.setText(self.board_debug_dialog.host_edit.text() or self.url_edit.text())
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
     def closeEvent(self, event) -> None:
         self._pending_raw_action = None
+        if hasattr(self, "ring_debug_dialog"):
+            self.ring_debug_dialog.close()
         self.stream_timer.stop()
         self.board_debug_dialog.close()
         self.teleop_dock.hide_controls()
