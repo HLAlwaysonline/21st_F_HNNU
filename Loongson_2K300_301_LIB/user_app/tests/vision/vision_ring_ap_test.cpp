@@ -50,13 +50,15 @@ int main()
             const auto f=machine.update(input,s,bl,br,80,25);
             assert(f.status.stage==RingPatchStage::FirstSeen);
             assert(f.status.side==(mirror?RingSide::Right:RingSide::Left));
-            assert(f.reason==RingFrameReason::Blocked && f.patch.points.empty());
+            assert(f.reason==RingFrameReason::Ready && !f.patch.points.empty()); // 已确认阶段1可生成虚拟边界。
             assert(f.features.a.x>=0 && f.features.p.x>=0);
             assert(cv::norm(input,before,cv::NORM_INF)==0);
         }
     }
     auto no_island=image.clone();cv::fillConvexPoly(no_island,island,3,cv::Scalar(255));
     assert(detect(no_island,RingSide::Left).reason!=RingAPReason::Ready);
+    auto connected=image.clone();cv::line(connected,{0,40},{55,40},cv::Scalar(0),1);
+    assert(detect(connected,RingSide::Left).features.p.x<0); // 细支路连到画框也不是封闭岛。
     auto straight=image.clone();
     for(int y=25;y<60;++y)straight.row(y).colRange(0,70).setTo(0);
     assert(detect(straight,RingSide::Left).reason!=RingAPReason::Ready);

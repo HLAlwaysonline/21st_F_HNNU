@@ -64,7 +64,9 @@ int main()
         assert(make_ring_patch(l.status(),bad,start,{160,120},25).reason==RingPatchReason::MissingFeature);
     }
     auto horizontal=f; horizontal.p.y=horizontal.a.y;
-    assert(make_ring_patch(l.status(),horizontal,start,{160,120},25).reason==RingPatchReason::BadInput);
+    assert(make_ring_patch(l.status(),horizontal,start,{160,120},25).reason==RingPatchReason::Ready);
+    assert(make_ring_patch({RingPatchStage::InitialEntry,RingSide::Left},
+        horizontal,StartLine{true,45,30,130},{160,120},25).reason!=RingPatchReason::Ready);
     assert(make_ring_patch({RingPatchStage::FirstSeen,RingSide::None},f,start,{160,120},25).points.empty());
     assert(make_ring_patch({static_cast<RingPatchStage>(99),RingSide::Left},f,start,{160,120},25).points.empty());
     assert(make_ring_patch(l.status(),f,{}, {160,120},25).points.empty());

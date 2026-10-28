@@ -37,7 +37,7 @@ bool RingPatchMachine::start(RingSide side)
         (side != RingSide::Left && side != RingSide::Right)) return false;
     status_.stage = RingPatchStage::FirstSeen;
     status_.side = side;
-    first_a_=first_p_={-1,-1};
+    first_a_=first_p_={-1,-1};first_a_held_=false;
     return true;
 }
 
@@ -48,7 +48,7 @@ bool RingPatchMachine::advance(RingPatchStage next)
         static_cast<RingPatchStage>(static_cast<unsigned>(status_.stage) + 1);
     if (next != expected) return false;
     status_.stage = next;
-    if(next!=RingPatchStage::FirstSeen) first_a_=first_p_={-1,-1};
+    if(next!=RingPatchStage::FirstSeen) {first_a_=first_p_={-1,-1};first_a_held_=false;}
     if (next == RingPatchStage::Normal) status_.side = RingSide::None;
     return true;
 }
@@ -108,7 +108,13 @@ RingPatch make_ring_patch(const RingPatchStatus& status, const RingPatchFeatures
         patch.boundary = RingSide::None;
         return patch;
     }
-    if (from.y == to.y) { patch.boundary = RingSide::None; return patch; }
+    if (from.y == to.y)
+    {
+        if(status.stage!=RingPatchStage::FirstSeen) {patch.boundary=RingSide::None;return patch;}
+        const int step=to.x>=from.x?1:-1;
+        for(int x=from.x;;x+=step) {patch.points.emplace_back(x,from.y);if(x==to.x)break;}
+        patch.reason=RingPatchReason::Ready;return patch;
+    }
     if (from.y < to.y) std::swap(from, to);
     patch.points.reserve(static_cast<std::size_t>(from.y - to.y + 1));
     for (int y = from.y; y >= to.y; --y)
@@ -139,7 +145,7 @@ const char* ring_ap_reason_name(RingAPReason reason)
 static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& start,
     const BorderTrace& left, const BorderTrace& right, const RingPatchStatus& status, int top_y,
     bool points_only=false, const RingPatchTuning& tuning = {},
-    cv::Point previous_a={-1,-1}, cv::Point previous_p={-1,-1})
+    cv::Point previous_a={-1,-1}, cv::Point previous_p={-1,-1}, bool inferred_boundary=false, bool hold_a=false)
 {
     // ponytail: 单帧候选；自动入环前另验时序，Ready不能直接触发状态切换。
     RingAPResult result;
@@ -150,7 +156,13 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
         (side != RingSide::Left && side != RingSide::Right)) return result;
     const bool mirrored = side == RingSide::Right;
     const auto cx = [&](int x) { return mirrored ? binary.cols - 1 - x : x; };
-    const auto white = [&](int x, int y) { return road_pixel_at(binary,cx(x),y) == kRoadWhite; };
+    // 输入类型/尺寸已在上方核验；内循环仅检查坐标和像素值，避免每点重复校验Mat。
+    const auto pixel = [&](int x,int y) {
+        if(x<0 || x>=binary.cols || y<0 || y>=binary.rows)return kRoadInvalid;
+        const int value=binary.ptr<unsigned char>(y)[cx(x)];
+        return value==kRoadBlack || value==kRoadWhite?value:kRoadInvalid;
+    };
+    const auto white = [&](int x, int y) { return pixel(x,y) == kRoadWhite; };
     const auto& inner = mirrored ? right : left;
     const auto& outer = mirrored ? left : right;
     if (left.points.empty() || right.points.empty() || left.points.size() > 2401 || right.points.size() > 2401 ||
@@ -178,7 +190,11 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
     const bool entry=status.stage==RingPatchStage::InitialEntry;
     const bool following=first && previous_a.x>=0 && previous_p.x>=0;
     cv::Point from(side==RingSide::Left?start.right_x:start.left_x,start.y);
-    if (first)
+    if(first && hold_a)
+    {
+        from=previous_a;result.features.a=previous_a;result.features.a_held=true;
+    }
+    else if (first)
     {
         int a_index=-1;
         result.reason=RingAPReason::NoA;
@@ -193,6 +209,11 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
                     after.y>=p.y-2*scale && p.y<=start.y-8*scale &&
                     (a_index<0 || cx(p.x)>cx(inner.points[a_index].x))) a_index=i;
             }
+        }
+        if(a_index>=0 && following) {
+            const auto a=inner.points[a_index];
+            if(std::abs(a.x-previous_a.x)>search || a.y<previous_a.y-support || a.y>previous_a.y+search)
+                a_index=-1;
         }
         if (a_index<0 && !points_only && !following) return result;
         int min_y=start.y;
@@ -223,52 +244,90 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
         if (r<=0 || r>=binary.cols-1 || !white(r,y)) { outside[y]=-1; continue; }
         const int limit=std::min(binary.cols-2,r+2*scale);
         while (r<limit && white(r+1,y)) ++r;
-        if (road_pixel_at(binary,cx(r+1),y)!=kRoadBlack) { outside[y]=-1; continue; }
+        if (pixel(r+1,y)!=kRoadBlack) { outside[y]=-1; continue; }
         outside[y]=r;
         if (!following && y>from.y-5*scale) continue;
         int x=r;
         while (x>=0 && white(x,y)) --x;
-        if (x<5*scale || r-x<6*scale || road_pixel_at(binary,cx(x),y)!=kRoadBlack) continue;
+        if (x<5*scale || r-x<6*scale || pixel(x,y)!=kRoadBlack) continue;
         int end=x;
-        while (end>=0 && road_pixel_at(binary,cx(end),y)==kRoadBlack) --end;
+        while (end>=0 && pixel(end,y)==kRoadBlack) --end;
         px[y]=x+1; black_width[y]=x-end;
     }
-    // 用逐行黑段的8连通关系确认黑岛闭合，不将外部黑支路的凸点冒充P。
-    // ponytail: 只接受每行一段、无分叉的岛；分裂/触及ROI/未知像素即拒绝，不做整图标记。
-    const auto enclosed = [&](int x,int y) {
-        for (int direction:{-1,1})
+    // 沿黑岛外轮廓核验闭合；倾斜后同一行可有多个黑段，不能误当成外部支路。
+    // 仅使用固定几个点/方向，不建立整图标签、队列或图像副本。
+    const auto enclosed = [&](int x,int y,bool clipped_inner=false) {
+        const cv::Point step[]={{0,-1},{1,-1},{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1}};
+        cv::Point p(x,y),first_next;int back=2,first_back=-1;
+        int min_x=x,max_x=x,min_y=y,max_y=y;
+        const auto known=[&]() {
+            for(int row=min_y;row<=max_y;++row)for(int col=min_x;col<=max_x;++col)
+                if(pixel(col,row)==kRoadInvalid)return false;
+            return true;
+        };
+        for(int count=0;count<8*(binary.cols+binary.rows);++count)
         {
-            int lo=x, hi=x;
-            for (int row=y; ;row+=direction)
+            if(p.x<0 || (p.x==0 && !clipped_inner) || p.x>=binary.cols-1 || p.y<=top_y || p.y>=start.y)return false;
+            min_x=std::min(min_x,p.x);max_x=std::max(max_x,p.x);
+            min_y=std::min(min_y,p.y);max_y=std::max(max_y,p.y);
+            for(const auto delta:step)
+                if(!(clipped_inner && p.x+delta.x<0) &&
+                    pixel(p.x+delta.x,p.y+delta.y)==kRoadInvalid)return false;
+            int previous=back;bool found=false;
+            for(int i=1;i<=8;++i)
             {
-                if (row<=top_y || row>=start.y) return false;
-                int seed=lo;
-                while (seed<=hi && road_pixel_at(binary,cx(seed),row)==kRoadWhite) ++seed;
-                if (seed>hi) break;
-                if (road_pixel_at(binary,cx(seed),row)!=kRoadBlack) return false;
-                int a=seed,b=seed;
-                while (a>0 && road_pixel_at(binary,cx(a-1),row)==kRoadBlack) --a;
-                while (b<binary.cols-1 && road_pixel_at(binary,cx(b+1),row)==kRoadBlack) ++b;
-                if (a==0 || b==binary.cols-1 || !white(a-1,row) || !white(b+1,row)) return false;
-                for (int k=b+1;k<=hi;++k) if (!white(k,row)) return false;
-                lo=a-1;hi=b+1;
+                const int direction=(back+i)%8;const auto next=p+step[direction];
+                if((clipped_inner && next.x<0) || white(next.x,next.y)) {previous=direction;continue;}
+                const auto delta=p+step[previous]-next;
+                int next_back=0;while(next_back<8 && step[next_back]!=delta)++next_back;
+                if(next_back==8)return false;
+                if(first_back<0) {first_next=next;first_back=next_back;}
+                else if(next==first_next && next_back==first_back)return known();
+                p=next;back=next_back;found=true;break;
             }
+            if(!found)return known();
         }
-        return true;
+        return false; // 有向轮廓未闭合或过于复杂，不无限追踪。
     };
+    const int gap=3*scale;
+    // 起扫处1像素尖刺可能使外边界立即折回。已确认阶段1时，仅在旧P附近
+    // 查本帧黑→白凸缘，并核验黑岛轮廓（仅内侧允许已离场）；不补造外边界。
+    const bool local_p=following && observed_border_size(outer)<8u*scale &&
+        outer.invalid_samples==0 && outer.points.back().y==start.y &&
+        (outer.stop_reason==BorderStopReason::BelowStart || outer.stop_reason==BorderStopReason::MetOther);
+    if(local_p)
+        for(int y=std::max(top_y,previous_p.y-std::min(tuning.p_track_step*scale,2*gap)-gap);
+            y<=std::min(start.y,previous_p.y+tuning.p_track_step*scale+gap);++y)
+            for(int x=std::max(5*scale,previous_p.x-tuning.p_track_step*scale);
+                x<=std::min(binary.cols-6*scale,previous_p.x+support);++x)
+            {
+                if(!white(x,y) || pixel(x-1,y)!=kRoadBlack)continue;
+                int r=x;while(r<x+6*scale && white(r,y))++r;
+                if(r<x+6*scale)continue;
+                int end=x-1;
+                while(end>=0 && pixel(end,y)==kRoadBlack)--end;
+                if(x-1-end<tuning.island_width*scale)continue;
+                px[y]=x;black_width[y]=x-1-end;
+            }
     int py=-1;
     // 状态2只找V，不再运行P候选/黑岛闭合检查。
-    const int gap=3*scale;
     const int p_bottom=following?start.y-gap:from.y-8*scale;
     // 初见须封闭且突出；确认后沿局部凸缘追踪同一P，容许岛边变平或离开裁剪区。
     // 追踪窗口限制每帧位移及反向跳变；当前P缺失时不返回旧P。
     for (int y=p_bottom; !entry && y>=top_y+gap; --y)
-        if (px[y]>=0 && px[y-gap]>=0 && px[y+gap]>=0 && black_width[y]>=tuning.island_width*scale &&
-            (following?(px[y]>=std::max(px[y-gap],px[y+gap]) && px[y]>std::min(px[y-gap],px[y+gap])):
-                px[y]-std::max(px[y-gap],px[y+gap])>=tuning.p_prominence*scale) && (py<0 || px[y]>px[py]) &&
-            (!following || (std::abs(cx(px[y])-previous_p.x)<=tuning.p_track_step*scale &&
-                y>=previous_p.y-2*scale && y<=previous_p.y+tuning.p_track_step*scale)) &&
-            (following || enclosed(px[y]-1,y))) py=y;
+    {
+        if(px[y]<0 || px[y-gap]<0 || px[y+gap]<0 || black_width[y]<tuning.island_width*scale)continue;
+        if(following) {
+            if(px[y]<std::max(px[y-gap],px[y+gap]) || px[y]<=std::min(px[y-gap],px[y+gap]) ||
+                px[y]<previous_p.x-tuning.p_track_step*scale ||
+                px[y]>previous_p.x+std::min(tuning.p_track_step*scale,support) ||
+                y<previous_p.y-std::min(tuning.p_track_step*scale,2*gap) ||
+                y>previous_p.y+tuning.p_track_step*scale)continue;
+            // 仍取本帧黑岛凸点；相对最后实际P限位，允许连续小幅纠偏。
+            if((py<0 || px[y]>px[py]) && (!local_p || enclosed(px[y]-1,y,true)))py=y;
+        } else if(px[y]-std::max(px[y-gap],px[y+gap])>=tuning.p_prominence*scale &&
+            (py<0 || px[y]>px[py]) && enclosed(px[y]-1,y)) py=y;
+    }
     result.reason=RingAPReason::NoP;
     if (py>=0) result.features.p={cx(px[py]),py};
     if (points_only || entry)
@@ -283,8 +342,8 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
             bool attached=false;
             for (int row=y;row>=y-support;--row)
             {
-                if (road_pixel_at(binary,cx(x),row)!=kRoadBlack) break;
-                while (x>0 && road_pixel_at(binary,cx(x-1),row)==kRoadBlack) --x;
+                if (pixel(x,row)!=kRoadBlack) break;
+                while (x>0 && pixel(x-1,row)==kRoadBlack) --x;
                 if (x==0) { attached=true;break; }
             }
             if (attached) { result.features.inner_v={cx(px[y]),y};break; }
@@ -302,6 +361,11 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
     const int target_y=entry?result.features.inner_v.y:py;
     result.reason=entry?RingAPReason::NoV:RingAPReason::NoP;
     if (target_y<0) return result;
+    if(local_p) {
+        result.patch=make_ring_patch(status,result.features,start,binary.size(),top_y);
+        result.reason=result.patch.reason==RingPatchReason::Ready?RingAPReason::Ready:RingAPReason::NoP;
+        return result;
+    }
     // 外侧必须有完整同行支持且近似直线；单帧A/P不是自动确认环岛的充分条件。
     double sy=0,sx=0,syy=0,sxy=0;
     for (int y=target_y; y<=start.y; ++y)
@@ -317,7 +381,7 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
     auto patch=make_ring_patch(status,result.features,start,binary.size(),top_y);
     result.reason=RingAPReason::PatchBlocked;
     if (patch.reason!=RingPatchReason::Ready || patch.points.empty()) return result;
-    if (blocked_patch_pixel(binary,patch,side)!=cv::Point(-1,-1)) return result;
+    if (!inferred_boundary && blocked_patch_pixel(binary,patch,side)!=cv::Point(-1,-1)) return result;
     result.patch=std::move(patch);
     result.reason=RingAPReason::Ready;
     return result;
@@ -367,7 +431,7 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
         // 断流不等于V消失：清掉时序证据、保留阶段；必须重新观测后才能继续。
         confirming_=saw_inner_=inner_progress_=saw_outer_near_=outer_progress_=exit_progress_=false;
         entry_inner_y_=entry_outer_y_=-1;
-        first_a_=first_p_={-1,-1};
+        first_a_=first_p_={-1,-1};first_a_held_=false;
     }
     timed_=true;last_ms_=now;
     const int scale=binary.cols/160;
@@ -406,7 +470,7 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
         frame.transitioned=true;
     }
     else if (status_.stage==RingPatchStage::FirstSeen)
-        ap=locate_ring_points(binary,start,left,right,status_,top_y,false,tuning,first_a_,first_p_);
+        ap=locate_ring_points(binary,start,left,right,status_,top_y,false,tuning,first_a_,first_p_,true,first_a_held_);
     if (status_.stage==RingPatchStage::FirstSeen && ap.reason==RingAPReason::BadInput)
     { confirming_=false;return frame; }
     RingPatchFeatures f;
@@ -414,7 +478,8 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
     {
         f=ap.features;
         if(f.a.x>=0 && !f.a_held) first_a_=f.a;
-        if(f.p.x>=0) first_p_=f.p;
+        if(f.a_held)first_a_held_=true;
+        if(f.p.x>=0) first_p_={status_.side==RingSide::Left?f.p.x:binary.cols-1-f.p.x,f.p.y};
     }
     else
     {
@@ -615,8 +680,11 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
     else if (patch.reason!=RingPatchReason::Ready) frame.reason=RingFrameReason::MissingFeature;
     else
     {
-        frame.blocked=blocked_patch_pixel(binary,patch,status_.side);
-        if (frame.blocked!=cv::Point(-1,-1)) frame.reason=RingFrameReason::Blocked;
+        frame.blocked=status_.stage==RingPatchStage::FirstSeen?cv::Point(-1,-1):
+            blocked_patch_pixel(binary,patch,status_.side);
+        // 第一阶段A→当前P是推断边界，冻结A可已落入黑区；中线另验白区/遮挡。
+        // 其余阶段仍按原补线逐像素保护，不能由此放宽。
+        if (status_.stage!=RingPatchStage::FirstSeen && frame.blocked!=cv::Point(-1,-1)) frame.reason=RingFrameReason::Blocked;
         else { frame.reason=RingFrameReason::Ready;frame.patch=std::move(patch); }
     }
     // 准备入环时，缺V/穿黑只否决补线；本帧真实近端仍可独立构造路径。

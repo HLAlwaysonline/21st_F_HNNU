@@ -52,7 +52,8 @@ private:
     RingSide confirming_side_=RingSide::None;
     int entry_inner_y_=-1;
     int entry_outer_y_=-1;
-    cv::Point first_a_{-1,-1}, first_p_{-1,-1};
+    cv::Point first_a_{-1,-1}, first_p_{-1,-1}; // P仅用于定位下一帧搜索窗，x按内侧向外统一。
+    bool first_a_held_=false;
 };
 
 struct RingPatchFeatures
@@ -74,14 +75,14 @@ struct RingPatch
 {
     RingPatchReason reason = RingPatchReason::BadInput;
     RingSide boundary = RingSide::None; // 被替换的边界侧，不是中线侧。
-    std::vector<cv::Point2f> points; // 近→远、每行一点；仅推断补线段，不是实测边界。
+    std::vector<cv::Point2f> points; // 近→远，阶段1同一行时保留水平A-P；推断段不是实测边界。
 };
 enum class RingFrameReason : std::uint8_t { Ordinary, Ready, MissingFeature, Blocked, Ambiguous, BadInput, UntrustedBorder };
 struct RingPatchFrame
 {
     RingPatchStatus status;
     RingPatchFeatures features; // 含本帧断裂候选；尚不是人工阶段真值。
-    RingPatch patch; // 仅Ready提供点列；没有控制valid，不把阶段推进视为补线成功。
+    RingPatch patch; // 仅Ready提供点列；阶段1可跨黑区，必须另验中线，不能当控制valid。
     RingFrameReason reason=RingFrameReason::BadInput;
     cv::Point blocked{-1,-1}; // 阶段4允许另验实测路径时，仍保留补线的失败位置。
     bool transitioned=false;

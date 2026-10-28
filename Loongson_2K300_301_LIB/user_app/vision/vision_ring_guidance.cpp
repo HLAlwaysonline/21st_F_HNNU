@@ -31,6 +31,14 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
         guidance.reason=ring.reason==RingFrameReason::Blocked?"RING_PATCH_BLOCKED":"RING_MISSING";
         return output;
     }
+    GuidancePath first_outer;
+    const bool outer_first=stage==RingPatchStage::FirstSeen && ring.features.a_held;
+    if(outer_first)
+    {
+        auto selected=config;selected.lookahead=start.y-kLookaheadNearY;
+        first_outer=make_normal_guidance(binary,start,right,false,H,inverse,selected,number,timestamp,top_y);
+        if(first_outer.result.valid) {guidance=std::move(first_outer);return output;}
+    }
     auto l=left,r=right;
     if (patched)
     {
@@ -46,17 +54,9 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
             const auto anchor=std::find(original.points.begin(),end,near);
             if (anchor==end)
             {
-                if(stage!=RingPatchStage::FirstSeen || !ring.features.a_held || !count)
+                if(stage!=RingPatchStage::FirstSeen || !ring.features.a_held)
                 { guidance.reason="RING_ANCHOR_MISSING"; return output; }
-                // 最后A已不在本帧轮廓上。近端至补线端点仍逐像素验证，不能把缓存当实测。
-                cv::LineIterator connector(binary,original.points.front(),near,8);
-                for(int i=0;i<connector.count;++i,++connector)
-                {
-                    const auto p=connector.pos();
-                    if(road_pixel_at(binary,p.x,p.y)!=kRoadWhite || vehicle_occluded(p.x,p.y,binary.size()))
-                    { guidance.reason="RING_ANCHOR_BLOCKED"; return output; }
-                    if(p!=near) inferred.points.push_back(p);
-                }
+                // 缓存A已离开当前轮廓，仅使用有限A-P段，不强造起扫点到旧A的连接。
             }
             else inferred.points.assign(original.points.begin(),anchor);
         }
@@ -68,14 +68,22 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     else if (ring.follow_boundary==RingSide::Left) r={};
     const auto lp=process_border(l,binary.size()),rp=process_border(r,binary.size());
     const bool finite_turn=patched && stage==RingPatchStage::ExitApproach;
-    const auto lc=finite_turn?std::vector<BorderTurn>{}:find_corner_candidates(calculate_border_turns(lp),true);
-    const auto rc=finite_turn?std::vector<BorderTurn>{}:find_corner_candidates(calculate_border_turns(rp),false);
+    const bool finite_patch=finite_turn || (patched && stage==RingPatchStage::FirstSeen);
+    const auto lc=finite_patch?std::vector<BorderTurn>{}:find_corner_candidates(calculate_border_turns(lp),true);
+    const auto rc=finite_patch?std::vector<BorderTurn>{}:find_corner_candidates(calculate_border_turns(rp),false);
     const auto lt=classify_corners(lp,lc),rt=classify_corners(rp,rc);
     auto selected=config;
     selected.lookahead=start.y-kLookaheadNearY;
     const auto trace=make_road_trace(l,r,lp,rp,start,binary.cols,selected,top_y);
     guidance=select_guidance_path(binary,start,trace,{},
         {l,lp,lc,lt},{r,rp,rc,rt},H,inverse,selected,number,timestamp,top_y);
+    if(stage==RingPatchStage::FirstSeen && !guidance.result.valid)
+    {
+        // A-P靠近下沿后可能不足以前瞻；复用本帧已核验直线的外侧边界，不重扫或外推。
+        auto outer=outer_first?std::move(first_outer):
+            make_normal_guidance(binary,start,right,false,H,inverse,selected,number,timestamp,top_y);
+        if(outer.result.valid || (outer.center.size()>guidance.center.size())) guidance=std::move(outer);
+    }
     if (finite_turn && guidance.center.empty())
     {
         // 急折处完整法线会停止；只核验本帧有限补线自身的法线前缀，不接回旧右上支路。

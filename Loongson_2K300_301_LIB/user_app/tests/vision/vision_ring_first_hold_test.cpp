@@ -4,7 +4,7 @@
 #include <iostream>
 
 namespace {
-cv::Mat scene(bool has_a,int p_y,bool mirror=false) {
+cv::Mat scene(bool has_a,int p_y,bool mirror=false,int tip_x=81) {
     cv::Mat image(120,160,CV_8UC1,cv::Scalar(0));
     for(int y=25;y<=92;++y) {
         const int left=has_a?(y>=60?70-(y-60+1)/2:20):20;
@@ -12,7 +12,7 @@ cv::Mat scene(bool has_a,int p_y,bool mirror=false) {
         image.row(y).colRange(left,right+1).setTo(255);
     }
     if(p_y>=0) {
-        const cv::Point island[]={{55,p_y-6},{81,p_y},{55,p_y+6}};
+        const cv::Point island[]={{tip_x-26,p_y-6},{tip_x,p_y},{tip_x-26,p_y+6}};
         cv::fillConvexPoly(image,island,3,cv::Scalar(0));
     }
     if(mirror) cv::flip(image,image,1);
@@ -43,6 +43,8 @@ int main() {
         assert(held.features.a_held);
         assert(held.reason==RingFrameReason::Ready && !held.patch.points.empty());
         assert(cv::norm(moved,saved,cv::NORM_INF)==0);
+        const auto returned=feed(machine,scene(true,55,mirror),200);
+        assert(returned.features.a_held && returned.features.a==a); // 本阶段不把新角点重新认成A。
         feed(machine,scene(false,72,mirror),240);
         assert(feed(machine,scene(false,83,mirror),320).status.stage==RingPatchStage::FirstSeen);
         const auto near=scene(false,84,mirror);
@@ -53,7 +55,7 @@ int main() {
         auto blocked=scene(false,40,mirror);blocked.at<unsigned char>(50,mirror?83:76)=0;
         const auto rejected=feed(machine,blocked,1160);
         assert(rejected.status.stage==RingPatchStage::FirstSeen);
-        assert(rejected.reason==RingFrameReason::Blocked && rejected.patch.points.empty());
+        assert(rejected.reason==RingFrameReason::Ready && !rejected.patch.points.empty());
         const auto missing=feed(machine,scene(false,-1,mirror),1240);
         assert(missing.status.stage==RingPatchStage::FirstSeen && missing.features.p.x<0);
         auto branch=scene(false,-1);
@@ -70,6 +72,36 @@ int main() {
         assert(gap.status.stage==RingPatchStage::FirstSeen && gap.features.a.x<0);
         machine.reset();assert(feed(machine,moved,2100).status.stage==RingPatchStage::Normal);
     }
+    for(bool mirror:{false,true}) {
+        RingPatchMachine machine;feed(machine,scene(true,40,mirror),0);feed(machine,scene(true,40,mirror),80);
+        auto image=scene(false,55);
+        image.at<unsigned char>(91,131)=255;image.at<unsigned char>(92,132)=255;
+        if(mirror)cv::flip(image,image,1);
+        const auto s=find_start_line(image,27,6);BorderTrace l,r;trace_borders(image,s,l,r,25);
+        assert(observed_border_size(mirror?l:r)==3);
+        const auto f=machine.update(image,s,l,r,160,25);
+        assert(f.reason==RingFrameReason::Ready && f.features.a_held && f.features.p.y==55);
+        for(int n=1;n<=5;++n) {
+            auto moved=scene(false,55-2*n,false,81+2*n);
+            moved.at<unsigned char>(91,131)=255;moved.at<unsigned char>(92,132)=255;
+            if(mirror)cv::flip(moved,moved,1);
+            const auto current=feed(machine,moved,160+16*n);
+            assert(current.reason==RingFrameReason::Ready && current.features.p.y==55-2*n);
+        }
+        assert(feed(machine,scene(false,34,mirror,101),256).features.p.x<0);
+        auto missing=scene(false,-1);
+        missing.at<unsigned char>(91,131)=255;missing.at<unsigned char>(92,132)=255;
+        if(mirror)cv::flip(missing,missing,1);
+        assert(feed(machine,missing,272).features.p.x<0); // 无当前黑岛，不得借用旧P。
+        for(int invalid=0;invalid<4;++invalid) {
+            auto bad=scene(false,55);
+            bad.at<unsigned char>(91,131)=255;bad.at<unsigned char>(92,132)=255;
+            if(invalid==0)bad.at<unsigned char>(55,60)=1;
+            else cv::line(bad,{55,55},invalid==3?cv::Point(159,55):cv::Point(55,invalid==1?25:92),cv::Scalar(0));
+            if(mirror)cv::flip(bad,bad,1);
+            assert(feed(machine,bad,288+16*invalid).features.p.x<0);
+        }
+    }
     const auto H=make_ground_homography({{67.245f,62.945f},{88.815f,62.285f},
         {92.115f,74.235f},{64.70f,75.575f}},200,125,{160,120});
     cv::Mat inverse;assert(cv::invert(H,inverse));
@@ -81,12 +113,13 @@ int main() {
             return guidance.update(image,s,l,r,H,inverse,config,n,n*80,25);
         };
         run(scene(true,40),1);run(scene(true,40),2);
-        auto image=scene(false,55);if(blocked) image.at<unsigned char>(80,39)=0;
+        auto image=scene(false,55);
+        if(blocked) cv::rectangle(image,{85,54},{104,56},cv::Scalar(0),cv::FILLED);
         const auto before=image.clone();const auto f=run(image,3);
-        assert(f.ring.features.a_held && f.ring.reason==RingFrameReason::Ready);
-        if(blocked) assert(std::string(f.guidance.reason)=="RING_ANCHOR_BLOCKED" && !f.guidance.result.valid);
+        assert(f.ring.features.a_held);
+        if(blocked) assert(!f.guidance.result.valid);
         else assert(std::string(f.guidance.reason)!="RING_ANCHOR_MISSING" && !f.guidance.center.empty());
         assert(cv::norm(image,before,cv::NORM_INF)==0);
     }
-    std::cout<<"PASS: hold last A, track current P to ROI bottom, debounce, mirror, no stale P, blocked/gap/reset guards\n";
+    std::cout<<"PASS: held A/current P, ROI handoff, mirror, virtual patch separated from blocked-center/gap/reset guards\n";
 }
