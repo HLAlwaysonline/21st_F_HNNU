@@ -1222,23 +1222,23 @@ class TeleopPanel(QGroupBox):
                 self._send_drive()
 
     def eventFilter(self, watched: object, event: QEvent) -> bool:
-        if self._closed or not (self._armed or self._arming):
+        if self._closed:
             return False
         kind = event.type()
+        # 急停独立于两轮ARM状态，覆盖仅开负压及尚未收到开启确认的情况。
+        if self._ready and kind in (QEvent.KeyPress, QEvent.KeyRelease) and event.key() in (Qt.Key_Space, Qt.Key_Escape):
+            if kind == QEvent.KeyPress and not event.isAutoRepeat():
+                self.disarm("已急停，请重新启用", force=True)
+            return True  # 松键也拦截，避免焦点开关在急停后被空格重新勾选。
+        if not (self._armed or self._arming):
+            return False
         if self._active_speed_test or self._active_yaw_test:
-            if kind == QEvent.KeyPress and event.key() in (Qt.Key_Escape, Qt.Key_Space):
-                self.disarm("控制环测试已急停", force=True)
-                return True
             if not self._disarming and kind in (QEvent.Close, QEvent.Hide, QEvent.WindowStateChange) and watched in (self._main_window, self.speed_test_dialog, self.yaw_test_dialog):
                 if kind != QEvent.WindowStateChange or watched.isMinimized():
                     self.disarm("调试窗口已关闭、隐藏或最小化", force=True)
             return False # 允许编辑目标与PID，不走手动遥控的焦点/视觉门控。
         if kind in (QEvent.KeyPress, QEvent.KeyRelease):
             key = event.key()
-            if key in (Qt.Key_Space, Qt.Key_Escape):
-                if kind == QEvent.KeyPress:
-                    self.disarm("已急停，请重新启用")
-                return True
             if self._active_cruise and self._service.startswith("CONTROL_AUTO_SPEED"):
                 return False
             if kind == QEvent.KeyPress and event.modifiers() & (

@@ -279,12 +279,14 @@ int main(int argc, char** argv)
     serving.store(true);
     std::atomic<unsigned> esc_duty{500};
     std::atomic<bool> esc_enabled{false};
+    std::atomic<int> esc_left{0}, esc_right{0};
     const teleop::EscPwmControl esc_control{
         [&] { return teleop::EscPwmState{esc_enabled.load(), esc_duty.load()}; },
         [&](bool enabled, unsigned duty) {
             esc_enabled.store(enabled); esc_duty.store(enabled ? duty : 500); return true;
         }};
-    teleop::ControlServer esc_server(esc_listener, serving, camera, [](int, int) {}, {}, false, {}, {}, {},
+    teleop::ControlServer esc_server(esc_listener, serving, camera,
+        [&](int left, int right) { esc_left.store(left); esc_right.store(right); }, {}, false, {}, {}, {},
         esc_control);
     std::thread esc_worker([&] { esc_server.run(); });
     const auto esc_status = [](bool enabled, unsigned duty) {
@@ -313,6 +315,15 @@ int main(int argc, char** argv)
         client.send_text("SET_ESC 0 600\nDISARM\n");
         assert(client.line() == esc_status(false, 500) && !esc_enabled.load());
         assert(client.line() == esc_status(false, 500) && client.line() == "DISARMED");
+        // 同一条急停必须同时关闭负压并将两轮PWM归零。
+        camera.store(teleop::now_ms());
+        client.send_text("ARM\nDRIVE 1 700 650\nSET_ESC 1 600\n");
+        assert(client.line() == esc_status(false, 500) && client.line() == "ARMED");
+        assert(client.line() == "ACK 1" && client.line() == esc_status(true, 600));
+        assert(esc_left.load() == 700 && esc_right.load() == 650 && esc_enabled.load());
+        client.send_text("DISARM\n");
+        assert(client.line() == esc_status(false, 500) && client.line() == "DISARMED");
+        assert(esc_left.load() == 0 && esc_right.load() == 0 && !esc_enabled.load() && esc_duty.load() == 500);
         camera.store(teleop::now_ms());
         client.send_text("ARM\nSET_ESC 1 750\n");
         assert(client.line() == esc_status(false, 500) && client.line() == "ARMED");

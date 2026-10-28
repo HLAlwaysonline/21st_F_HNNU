@@ -901,6 +901,54 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(self.panel._ready)
         self.assertFalse(self.panel.esc_apply_button.isEnabled())
 
+    def test_space_stops_pressure_without_wheel_arm_from_any_control(self):
+        self.board.banner = b"VH2 READY 1600 300 ESC_ONLY\n"
+        self.connect()
+        self.wait_for(lambda: self.panel._esc_known)
+        for widget in (self.panel, self.panel.esc_duty_spin.lineEdit(), self.panel.esc_enable_check):
+            with self.subTest(focus=type(widget).__name__):
+                if not self.panel._esc_enabled:
+                    self.panel.esc_enable_check.click()
+                    self.wait_for(lambda: self.panel._esc_enabled and not self.panel._esc_deadline)
+                self.assertFalse(self.panel._armed)
+                before = self.board.lines.count("DISARM")
+                widget.setFocus()
+                QTest.keyClick(widget, Qt.Key_Space)
+                self.wait_for(lambda: self.board.lines.count("DISARM") > before
+                              and not self.panel._disarming and not self.panel._esc_enabled)
+                self.assertFalse(self.board.esc_enabled)
+                self.assertEqual(self.board.esc_duty, 500)
+                self.assertFalse(self.panel.esc_enable_check.isChecked())
+
+    def test_space_stops_wheels_and_pressure_together(self):
+        self.board.banner = b"VH2 READY 1600 300 ESC\n"
+        self.arm()
+        self.wait_for(lambda: self.panel._esc_known)
+        self.panel.esc_enable_check.click()
+        self.wait_for(lambda: self.panel._esc_enabled and not self.panel._esc_deadline)
+        self.panel.setFocus()
+        self.press(Qt.Key_W)
+        self.wait_for(lambda: self.board.motor_left > 0 and self.board.motor_right > 0)
+        self.press(Qt.Key_Space)
+        self.wait_for(lambda: not self.panel._disarming and not self.panel._esc_enabled)
+        self.assertFalse(self.panel._armed)
+        self.assertFalse(self.board.esc_enabled)
+        self.assertEqual((self.board.motor_left, self.board.motor_right, self.board.esc_duty), (0, 0, 500))
+
+    def test_space_cancels_pressure_enable_before_confirmation(self):
+        self.board.banner = b"VH2 READY 1600 300 ESC_ONLY\n"
+        self.connect()
+        self.wait_for(lambda: self.panel._esc_known)
+        self.panel.esc_enable_check.click()
+        self.assertTrue(self.panel._esc_deadline)
+        self.assertFalse(self.panel._esc_enabled)
+        QTest.keyClick(self.panel, Qt.Key_Space)
+        self.wait_for(lambda: "DISARM" in self.board.lines and not self.panel._disarming
+                      and not self.panel._esc_enabled)
+        self.assertFalse(self.board.esc_enabled)
+        self.assertEqual(self.board.esc_duty, 500)
+        self.assertFalse(self.panel.esc_enable_check.isChecked())
+
     def test_esc_confirmation_timeout_disables_control(self):
         self.board.banner = b"VH2 READY 1600 300 ESC\n"
         self.connect()
