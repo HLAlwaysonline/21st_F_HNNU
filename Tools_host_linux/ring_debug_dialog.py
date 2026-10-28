@@ -1,20 +1,21 @@
-"""Independent second-level left-ring tuning window; no board writes or motor commands."""
+"""Board-computed ring debug; the PC only edits thresholds and displays telemetry/images."""
 from __future__ import annotations
 
 import json
-import sys
 import time
-from pathlib import Path
 from urllib.parse import urlparse
 
-from PySide6.QtCore import QIODevice, QProcess, QSaveFile, Qt, QTimer
+import cv2
+import numpy as np
+from PySide6.QtCore import QIODevice, QSaveFile, Qt, QTimer, Signal
+from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 from PySide6.QtWidgets import (
     QDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from binary_stream import BinarySnapshotStream
-from ring_debug_core import RingEngine, PARAMETERS, STAGES, PARAMETER_FILE, MINIMUMS
+from mjpeg_stream import MjpegStream
+from ring_debug_core import PARAMETERS, STAGES, PARAMETER_FILE, MINIMUMS, LIMITS
 
 RULES = {
     1: "持续A→实时P补左边；A先不可见时沿用最后可靠坐标。P接近有效区下沿才进2。",
@@ -28,30 +29,40 @@ RULES = {
 
 
 class RingDebugDialog(QDialog):
-    def __init__(self, canvas_class, parent=None):
+    connection_active = Signal(bool)
+
+    def __init__(self, canvas_class, parent=None, debug_port=8091, image_port=8081):
         super().__init__(parent)
         self.setWindowTitle("左环岛分阶段调试")
         self.setWindowFlag(Qt.Window, True)
         self.resize(1200, 780)
-        self.engine = None
+        self.debug_port, self.image_port = debug_port, image_port
         self.defaults = {}
+        self.applied = None
+        self.applied_scan = None
         self.last_info = None
         self.last_overlay = None
         self.sequence = 0
-        self.last_frame_at = 0.0
-        self.received = 0
-        self.started_at = 0.0
-        self.stream = BinarySnapshotStream(self)
+        self.last_frame_at = self.last_image_at = 0.0
+        self.last_frame = -1
+        self._ready = self._pending = self._owns_connection = False
+        self._apply_queued = False
+        self._sent_at = self._connected_at = 0.0
+        self._revision = 0
+        self._input = bytearray()
+        self.stream = MjpegStream()
+        self.socket = QTcpSocket(self)
+        self.socket.connected.connect(self._connected)
+        self.socket.disconnected.connect(self._disconnected)
+        self.socket.readyRead.connect(self._read_lines)
+        self.socket.errorOccurred.connect(self._error)
         self.timer = QTimer(self)
-        self.timer.setInterval(33)
+        self.timer.setInterval(100)
         self.timer.timeout.connect(self.poll)
-        self.build_process = QProcess(self)
-        self.build_process.finished.connect(self._built)
-        self.build_process.errorOccurred.connect(self._build_error)
 
         layout = QVBoxLayout(self)
-        note = QLabel("板端无损二值图 → 电脑运行同一份C++环岛算法。参数仅作用于本窗口；车辆主程序仍未接入环岛。\n"
-                      "当前只调左环。输入约10帧/秒，为电脑接收时间；阶段时序效果需后续在板端全帧率验收。")
+        note = QLabel("环岛扫线、状态、中线和偏差全部由板端计算，电脑只显示与调阈值。\n"
+                      "连接后板端暂停普通/十字视觉，关闭或断开后恢复；环岛调试结果不接管动力。")
         note.setWordWrap(True)
         layout.addWidget(note)
         source = QHBoxLayout()
@@ -61,9 +72,7 @@ class RingDebugDialog(QDialog):
         self.connect_button.clicked.connect(self.connect_source)
         self.stop_button = QPushButton("断开调试画面")
         self.stop_button.clicked.connect(self.stop)
-        self.build_button = QPushButton("构建调试引擎")
-        self.build_button.clicked.connect(self.build)
-        for widget in (self.host_edit, self.connect_button, self.stop_button, self.build_button):
+        for widget in (self.host_edit, self.connect_button, self.stop_button):
             source.addWidget(widget)
         source.setStretch(0, 1)
         layout.addLayout(source)
@@ -78,7 +87,7 @@ class RingDebugDialog(QDialog):
         self.stage_label = QLabel("当前识别阶段：—")
         self.stage_label.setStyleSheet("font-size:18px;font-weight:bold")
         image_layout.addWidget(self.stage_label)
-        self.canvas = canvas_class("等待板端无损二值帧")
+        self.canvas = canvas_class("等待板端环岛扫线图")
         image_layout.addWidget(self.canvas, 1)
         self.result_label = QLabel("中线 / 目标点：—")
         self.result_label.setWordWrap(True)
@@ -95,7 +104,7 @@ class RingDebugDialog(QDialog):
         side = QWidget()
         side.setMinimumWidth(380)
         controls = QVBoxLayout(side)
-        base = QGroupBox("基础扫线（电脑副本，不下发）")
+        base = QGroupBox("环岛基础扫线（应用到板端调试支路）")
         form = QGridLayout(base)
         self.scan_spins = []
         for index, (title, low, high, value) in enumerate((("底部跳过行数", 0, 64, 27),
@@ -130,7 +139,7 @@ class RingDebugDialog(QDialog):
                       "像素按160×120原图；100毫米默认值尚待标定。")
         hint.setWordWrap(True)
         controls.addWidget(hint)
-        self.apply_button = QPushButton("应用到本窗口并从0重新识别")
+        self.apply_button = QPushButton("应用到板端并从0重新识别")
         self.apply_button.clicked.connect(self.apply)
         self.reset_button = QPushButton("恢复默认")
         self.reset_button.clicked.connect(self.restore_defaults)
@@ -149,21 +158,12 @@ class RingDebugDialog(QDialog):
         splitter.setStretchFactor(0, 1)
         splitter.setSizes([760, 420])
         layout.addWidget(splitter, 1)
-        self._load_engine()
+        self._set_ready(False)
 
-    def _load_engine(self):
-        try:
-            self.engine = RingEngine()
-            self.defaults = self.engine.values()
-            self._set_values(self.defaults)
-            self.apply_button.setText("应用到本窗口并从0重新识别")
-            self.status_label.setText("C++引擎已就绪；填写板子地址后连接。")
-        except (RuntimeError, OSError) as exc:
-            self.status_label.setText(str(exc))
-        ready = self.engine is not None
-        for widget in (self.connect_button, self.apply_button, self.reset_button, self.save_button, self.load_button, self.tabs):
+    def _set_ready(self, ready):
+        self._ready = ready
+        for widget in (self.apply_button, self.reset_button, self.save_button, self.load_button, self.tabs, *self.scan_spins):
             widget.setEnabled(ready)
-        self.build_button.setVisible(not ready)
 
     def _set_values(self, values):
         for key, spin in self.spins.items():
@@ -171,28 +171,32 @@ class RingDebugDialog(QDialog):
 
     def _dirty(self, *_):
         if hasattr(self, "apply_button"):
-            self.apply_button.setText("有修改：应用并从0重新识别")
+            self.apply_button.setText("有修改：应用到板端并从0重新识别")
+
+    def _send(self, line):
+        self.socket.write((line + "\n").encode("ascii"))
+        self._pending = True
+        self._sent_at = time.monotonic()
 
     def apply(self):
-        if self.engine is None:
+        if not self._ready:
             return False
-        try:
-            self.engine.configure({k: s.value() for k, s in self.spins.items()}, tuple(s.value() for s in self.scan_spins))
-        except ValueError as exc:
-            self.status_label.setText(str(exc))
-            return False
-        self.last_info = self.last_overlay = None
-        self.canvas.set_frame(None)
-        self.stage_label.setText("当前识别阶段：0 · 等待新的入口帧")
-        self.result_label.setText("中线 / 目标点：等待新帧")
-        self.feature_label.setText("特征点：—")
-        self.apply_button.setText("应用到本窗口并从0重新识别")
-        self.status_label.setText("已应用电脑调试参数，状态已清空；没有向板端写入参数。")
+        if self._pending:
+            self._apply_queued = True
+            self.status_label.setText("等待当前板端回读后应用阈值…")
+            return True
+        self._apply_queued = False
+        values = [self.spins[k].value() for k in LIMITS]
+        scan = [s.value() for s in self.scan_spins]
+        self._send("RING_SET 1 " + " ".join(map(str, scan + values)))
+        self._clear_result("等待板端应用并返回新帧")
+        self.status_label.setText("阈值请求已发送，等待板端确认；未写入普通视觉参数或动力配置。")
         return True
 
     def restore_defaults(self):
-        self._set_values(self.defaults)
-        self.apply()
+        if self.defaults:
+            self._set_values(self.defaults)
+            self.apply()
 
     def connect_source(self):
         address = self.host_edit.text().strip()
@@ -200,108 +204,170 @@ class RingDebugDialog(QDialog):
             url = urlparse(address if "://" in address else "http://" + address)
             if url.scheme != "http" or not url.hostname or ":" in url.hostname or url.username or url.password or any(c.isspace() for c in address):
                 raise ValueError("请填写板子IP或HTTP地址")
-            endpoint = f"http://{url.hostname}:{url.port or 8080}/binary.pgm"
+            host = url.hostname
         except ValueError as exc:
             self.status_label.setText(str(exc)); return
         self.stop()
-        if not self.apply():
-            return
-        self.sequence = self.received = 0
-        self.started_at = self.last_frame_at = time.monotonic()
-        self.stream.start(endpoint)
+        self._owns_connection = True
+        self.connection_active.emit(True)
+        self._connected_at = time.monotonic()
+        self._host = host
+        self.socket.connectToHost(host, self.debug_port)
         self.timer.start()
+        self.status_label.setText("正在连接板端环岛调试，需更新后的main…")
+
+    def _connected(self):
+        self._input.clear()
+        self._send("RING_OPEN")
+
+    def _clear_result(self, reason):
+        self.last_info = self.last_overlay = None
+        self.canvas.set_frame(None)
+        self.stage_label.setText("当前板端阶段：—")
+        self.result_label.setText("板端中线 / 目标点：不可用，" + reason)
+        self.feature_label.setText("板端特征点：—")
 
     def stop(self):
         self.timer.stop()
+        if self.socket.state() == QAbstractSocket.ConnectedState:
+            self.socket.write(b"RING_CLOSE\n")
+            self.socket.flush()
+        self.socket.abort()  # 服务端断连也释放调试模式，无需等待UI关闭。
         self.stream.stop()
-        self.last_info = self.last_overlay = None
-        self.canvas.set_frame(None)
-        self.stage_label.setText("当前识别阶段：—（调试画面已断开）")
-        self.result_label.setText("中线 / 目标点：—")
-        self.feature_label.setText("特征点：—")
-        self.status_label.setText("调试画面已断开；主窗口和车辆连接保持原样。")
+        self._input.clear()
+        self._pending = False
+        self._apply_queued = False
+        self._set_ready(False)
+        self.applied = None
+        self.last_frame = -1
+        self.last_frame_at = self.last_image_at = 0.0
+        self.sequence = 0
+        self._clear_result("调试已断开")
+        if self._owns_connection:
+            self._owns_connection = False
+            self.connection_active.emit(False)
+
+    def _disconnected(self):
+        self.stop()
+        self.status_label.setText("环岛调试连接已断开；板端恢复普通视觉。")
+
+    def _error(self, _):
+        message = self.socket.errorString()
+        self.stop()
+        self.status_label.setText("板端环岛连接失败：" + message + "；需要更新板端main。")
+
+    @staticmethod
+    def _check_values(values):
+        if not isinstance(values, dict) or set(values) != set(LIMITS) or any(
+                type(v) is not int or not MINIMUMS.get(k,1) <= v <= LIMITS[k] for k,v in values.items()):
+            raise ValueError("板端阈值字段或范围不正确")
+
+    def _read_lines(self):
+        self._input.extend(bytes(self.socket.readAll()))
+        if len(self._input) > 65536:
+            self.stop();self.status_label.setText("板端数据过长，已断开");return
+        while b"\n" in self._input:
+            line, _, rest = self._input.partition(b"\n");self._input = bytearray(rest)
+            try:
+                self._line(line.decode("ascii").strip())
+            except (ValueError, KeyError, TypeError, IndexError) as exc:
+                self.stop();self.status_label.setText("板端环岛数据无效：" + str(exc));return
+
+    def _line(self, line):
+        if line == "BOARDVISION 4":
+            return
+        self._pending = False
+        if line.startswith("ERR "):
+            errors = {"ERR ring_autonomous":"当前为自动巡航/闭环测试，请先停止，再进入环岛调试。",
+                      "ERR syntax":"当前板端不支持环岛调试，需要更新main后重启。",
+                      "ERR ring_inactive":"板端已退出环岛调试，请重新连接。"}
+            self.stop();self.status_label.setText(errors.get(line, "板端拒绝环岛请求："+line));return
+        if line.startswith("RING_CONFIG 1 "):
+            data = json.loads(line[14:])
+            self._check_values(data["values"]);self._check_values(data["defaults"])
+            scan = data["scan"]
+            if len(scan)!=3 or any(type(v) is not int for v in scan) or not (0<=scan[0]<=64 and 1<=scan[1]<=160 and 1<=scan[2]<=160):
+                raise ValueError("板端扫线参数不正确")
+            self.defaults = data["defaults"]
+            self.applied = None
+            self._revision = data["revision"]
+            self._set_values(data["values"])
+            for spin,value in zip(self.scan_spins, scan):spin.setValue(value)
+            self._set_ready(True)
+            self.apply_button.setText("应用到板端并从0重新识别")
+            self.stream.start(f"http://{self._host}:{self.image_port}/stream")
+            self.status_label.setText("板端已接收环岛模式/阈值，等待实际计算新帧。")
+        elif line == "RING_WAIT 1":
+            self.status_label.setText("板端环岛模式已开启，等待采集线程计算。")
+        elif line.startswith("RING 1 "):
+            info = json.loads(line[7:])
+            if info["source"] != "board" or type(info["stage"]) is not int or not 0<=info["stage"]<=7:
+                raise ValueError("结果来源或阶段无效")
+            self._check_values(info["values"])
+            if info["revision"] != self._revision:
+                raise ValueError("结果阈值版本与板端确认不一致")
+            if info["frame"] != self.last_frame:
+                self.last_frame = info["frame"];self.last_frame_at = time.monotonic()
+            self.last_info = info
+            self.applied = info["values"]
+            self.applied_scan = info["scan"]
+            self.stage_label.setText(f"当前板端阶段：{info['stage']} · {STAGES[info['stage']]}")
+            target = f"有效，偏差{info['deviation']:+.1f}像素，目标原图y={info['target_y']}" if info["valid"] else "无效"
+            self.result_label.setText(f"板端中线{info['center_points']}点 · 补线{info['patch_points']}点\n目标：{target}\n判断：{info['reason']}")
+            held = "A沿用最后可靠坐标；" if info.get("a_held") else ""
+            self.feature_label.setText(held + "  ".join(f"{k}={tuple(p) if p[0]>=0 else '未找到'}" for k,p in info["features"].items()))
+            self.status_label.setText(f"板端帧 {info['frame']} · 板端时间{info['timestamp_ms']}毫秒 · 阈值版本{info['revision']} · 普通/十字视觉暂停")
+        elif line != "RING_CLOSED 1":
+            raise ValueError("不支持的板端环岛协议，请更新main")
 
     def poll(self):
-        sequence, frame, status = self.stream.latest(self.sequence)
         now = time.monotonic()
-        if frame is None:
-            stale = now - self.last_frame_at > 1.5
-            if stale or ("失败" in status or "拒绝" in status or "请更新" in status):
-                self.last_info = self.last_overlay = None
-                self.canvas.set_frame(None)
-                self.stage_label.setText("当前识别阶段：—（无新帧）")
-                self.result_label.setText("中线 / 目标点：不可用，等待新帧")
-                self.feature_label.setText("特征点：—")
-            self.status_label.setText("画面超过1.5秒未更新：" + status if stale else status)
+        if self._pending and now-self._sent_at>3 or self.socket.state()!=QAbstractSocket.ConnectedState and now-self._connected_at>3:
+            self.stop();self.status_label.setText("板端环岛回复超时，已断开；请检查板端main和网络。")
             return
-        self.sequence = sequence
-        self.last_frame_at = now
-        try:
-            overlay, info = self.engine.process(frame, int(now * 1000))
-        except (ValueError, RuntimeError) as exc:
-            self.stop(); self.status_label.setText(str(exc)); return
-        if not self.received:
-            self.started_at = now
-        self.received += 1
-        self.last_info, self.last_overlay = info, overlay
-        self.canvas.set_frame(overlay)
-        stage = info["stage"]
-        self.stage_label.setText(f"当前识别阶段：{stage} · {STAGES[stage]}")
-        target = f"有效，偏差{info['deviation']:+.1f}像素，目标原图y={info['target_y']}" if info["valid"] else "无效"
-        self.result_label.setText(f"中线{info['center_points']}点 · 补线{info['patch_points']}点\n目标：{target}\n判断：{info['reason']}")
-        held = "A沿用最后可靠坐标；" if info.get("a_held") else ""
-        self.feature_label.setText(held + "  ".join(f"{key}={tuple(point) if point[0] >= 0 else '未找到'}" for key, point in info["features"].items()))
-        fps = (self.received - 1) / max(0.001, now - self.started_at)
-        self.status_label.setText(f"电脑接收帧 {self.received} · {fps:.1f}帧/秒 · 仅本窗口计算，参数未下发")
+        if self._ready and not self._pending:
+            if self._apply_queued:
+                self.apply()
+            else:
+                self._send("RING_GET")
+        sequence, jpeg, _ = self.stream.latest(self.sequence)
+        if jpeg is not None and self._ready and self.last_info is not None:
+            image=cv2.imdecode(np.frombuffer(jpeg,np.uint8),cv2.IMREAD_COLOR)
+            if image is not None:
+                self.sequence=sequence;self.last_image_at=now
+                self.last_overlay=image;self.canvas.set_frame(image)
+        if self.last_info is not None and now-self.last_frame_at>1.5:
+            self._clear_result("板端帧超过1.5秒未更新")
+        elif self.last_overlay is not None and now-self.last_image_at>1.5:
+            self.last_overlay=None;self.canvas.set_frame(None)
 
     def save(self):
-        if not self.apply():
+        if not self._ready or self.applied is None:
             return
+        # 保存板端回读值；未应用的编辑值不能冒充板端参数。
         try:
             PARAMETER_FILE.parent.mkdir(parents=True, exist_ok=True)
-            data = json.dumps({"version": 1, "values": self.engine.values(), "scan": [s.value() for s in self.scan_spins]}, ensure_ascii=False, indent=2).encode()
-            file = QSaveFile(str(PARAMETER_FILE))
-            if not file.open(QIODevice.WriteOnly) or file.write(data) != len(data) or not file.commit():
-                raise OSError(file.errorString())
-            self.status_label.setText("调试参数已保存到电脑：" + str(PARAMETER_FILE))
-        except OSError as exc:
-            self.status_label.setText("保存失败：" + str(exc))
+            data=json.dumps({"version":1,"values":self.applied,"scan":self.applied_scan},ensure_ascii=False,indent=2).encode()
+            file=QSaveFile(str(PARAMETER_FILE))
+            if not file.open(QIODevice.WriteOnly) or file.write(data)!=len(data) or not file.commit():raise OSError(file.errorString())
+            self.status_label.setText("板端回读参数已保存到电脑："+str(PARAMETER_FILE))
+        except OSError as exc:self.status_label.setText("保存失败："+str(exc))
 
     def load(self):
-        try:
-            if PARAMETER_FILE.stat().st_size > 20000:
-                raise ValueError("参数文件过大")
-            data = json.loads(PARAMETER_FILE.read_text())
-            if data.get("version") != 1:
-                raise ValueError("参数文件版本不支持")
-            values, scan = data["values"], data["scan"]
-            if isinstance(values,dict) and set(values)==set(self.spins)-{"p_exit_margin","p_track_step"}:
-                values={**self.defaults,**values}  # 兼容上一个26字段版本，其余用户数值保持原样。
-            self.engine.configure(values, scan)
-            self._set_values(values)
-            for spin, value in zip(self.scan_spins, scan):
-                spin.setValue(value)
-            self.apply()
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            self.status_label.setText("读取失败：" + str(exc))
-
-    def build(self):
-        if self.build_process.state() != QProcess.NotRunning:
+        if not self._ready:
             return
-        self.build_button.setEnabled(False)
-        self.status_label.setText("正在构建电脑C++调试引擎，不影响板端程序…")
-        self.build_process.start(sys.executable, [str(Path(__file__).with_name("ring_debug_core.py")), "--build"])
-
-    def _built(self, code, _status):
-        self.build_button.setEnabled(True)
-        if code:
-            self.status_label.setText("构建失败：" + bytes(self.build_process.readAllStandardError()).decode(errors="replace")[-1500:])
-        else:
-            self._load_engine()
-
-    def _build_error(self, _error):
-        self.build_button.setEnabled(True)
-        self.status_label.setText("构建无法启动：" + self.build_process.errorString())
+        try:
+            if PARAMETER_FILE.stat().st_size>20000:raise ValueError("参数文件过大")
+            data=json.loads(PARAMETER_FILE.read_text())
+            if data.get("version")!=1:raise ValueError("参数文件版本不支持")
+            values,scan=data["values"],data["scan"]
+            if isinstance(values,dict) and set(values)==set(self.spins)-{"p_exit_margin","p_track_step"}:values={**self.defaults,**values}
+            self._check_values(values)
+            if len(scan)!=3 or any(type(v) is not int for v in scan) or not (0<=scan[0]<=64 and 1<=scan[1]<=160 and 1<=scan[2]<=160):raise ValueError("扫线参数不正确")
+            self._set_values(values)
+            for spin,value in zip(self.scan_spins,scan):spin.setValue(value)
+            self.status_label.setText("已读取到编辑区；点击应用到板端后才生效。")
+        except (OSError, ValueError, KeyError, TypeError) as exc:self.status_label.setText("读取失败："+str(exc))
 
     def closeEvent(self, event):
         self.stop()

@@ -1,5 +1,5 @@
 // PC-only bridge to the car's actual C++ vision modules. No motor/network code.
-#include "vision_ring_guidance.hpp"
+#include "vision_ring_debug.hpp"
 #include <opencv2/imgproc.hpp>
 #include <cstring>
 #include <cstdio>
@@ -19,18 +19,7 @@ struct Engine {
     Engine() { if(!H.empty()) cv::invert(H,inverse); }
 };
 int* parameter(Engine& e,const char* key,int& maximum) {
-    maximum=120;
-    if(std::strlen(key)==9 && std::strncmp(key,"confirm_",8)==0 && key[8]>='1' && key[8]<='7')
-    { maximum=2000;return &e.tuning.confirm_ms[key[8]-'0']; }
-#define FIELD(name,limit) if(std::strcmp(key,#name)==0) {maximum=limit;return &e.tuning.name;}
-    FIELD(a_drop,80) FIELD(p_prominence,80) FIELD(island_width,120) FIELD(outer_tolerance,40)
-    FIELD(p_exit_margin,30) FIELD(p_track_step,80)
-    FIELD(entry_move,80) FIELD(first_exit_move,80)
-    FIELD(turn_move,80) FIELD(turn_near,90) FIELD(turn_recover,80) FIELD(turn_inner,90) FIELD(turn_frame,80)
-    FIELD(inside_move,80) FIELD(exit_near,90) FIELD(exit_recover,80) FIELD(outlet_support,30)
-    FIELD(leave_clear_ms,5000) FIELD(leave_reach,90) FIELD(turn_arc_mm,1000) FIELD(exit_arc_mm,1000)
-#undef FIELD
-    return nullptr;
+    return vision::ring_tuning_parameter(e.tuning,key,maximum);
 }
 }
 
@@ -43,10 +32,7 @@ int rd_get(void* handle,const char* key) noexcept {
 }
 int rd_set(void* handle,const char* key,int value) noexcept {
     if(!handle || !key) return 0;
-    int maximum;auto p=parameter(*static_cast<Engine*>(handle),key,maximum);
-    if(!p || value<1 || value>maximum) return 0;
-    if(std::strcmp(key,"p_exit_margin")==0 && value<3) return 0;
-    *p=value;return 1;
+    return vision::set_ring_tuning_parameter(static_cast<Engine*>(handle)->tuning,key,value);
 }
 int rd_scan(void* handle,int bottom,int width,int shift) noexcept {
     if(!handle || bottom<0 || bottom>64 || width<1 || width>160 || shift<1 || shift>160) return 0;

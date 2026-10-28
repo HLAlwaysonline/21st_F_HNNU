@@ -45,6 +45,9 @@ bool stream_gray_http(void (*on_frame)(),
             CrossTracker cross_tracker;
             GuidancePredictor predictor;
             AdaptiveLookahead lookahead;
+            RingDebugProcessor ring_debug;
+            unsigned ring_revision=0;
+            bool was_ring_debug=false;
             DebugConfig previous_config = debug_control.config();
             std::uint64_t frame_number = 0, last_log_ms = 0, last_log_frame = 0;
             StreamCadence stream_cadence;
@@ -91,7 +94,14 @@ bool stream_gray_http(void (*on_frame)(),
                 cv::rotate(gray, upright, cv::ROTATE_180);
                 if (on_frame) on_frame();
 
-                const DebugConfig config = debug_control.config();
+                const auto ring_request=debug_control.ring_request();
+                const DebugConfig config = ring_request.active?ring_request.config:debug_control.config();
+                if(ring_request.active!=was_ring_debug ||
+                    (ring_request.active && ring_revision!=ring_request.revision))
+                {
+                    ring_debug.reset();cross_tracker={};predictor={};lookahead={};
+                    ring_revision=ring_request.revision;was_ring_debug=ring_request.active;
+                }
                 if (config.threshold != previous_config.threshold ||
                     config.auto_threshold != previous_config.auto_threshold ||
                     config.bottom_skip != previous_config.bottom_skip ||
@@ -107,6 +117,28 @@ bool stream_gray_http(void (*on_frame)(),
                 cv::Mat binary;
                 const auto roi = processing_roi(upright.size(), config);
                 const double threshold = threshold_frame(upright, config, binary);
+                if(ring_request.active)
+                {
+                    const auto result=ring_debug.update(binary,config,ring_request.tuning,ground_H,
+                        ground_inverse,frame_number+1,timestamp_ms,roi.y);
+                    // 调试结果仅回传显示，不接管车辆循迹；遥控/速度闭环接口保持原样。
+                    VisionResult unavailable;unavailable.frame=frame_number+1;unavailable.timestamp_ms=timestamp_ms;
+                    if(on_result)on_result(unavailable);
+                    if(stream_cadence.due(timestamp_ns))
+                    {
+                        debug_control.publish_ring(result,ring_request.revision);
+                        if(!raw_server.push_binary(binary))return false;
+                        if(debug_stream.has_clients())
+                        {
+                            cv::Mat overlay;cv::cvtColor(binary,overlay,cv::COLOR_GRAY2BGR);
+                            draw_ring_debug(overlay,result);
+                            if(!debug_stream.push_frame(overlay,75))return false;
+                        }
+                        if(!raw_server.push_frame(upright,80))return false;
+                    }
+                    ++frame_number;
+                    continue; // 普通/十字的扫线、角点、中线、自适应前瞻和预测均不再执行。
+                }
                 const auto start = find_start_line(binary, config.bottom_skip, config.min_width);
                 const int border_top_y = roi.y;
                 BorderTrace left_border, right_border;

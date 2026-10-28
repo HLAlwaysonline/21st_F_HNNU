@@ -1,6 +1,5 @@
-"""Real C++ replay, isolated Qt controls, and live lossless HTTP input."""
+"""Offline replay plus board-only TCP tuning/display and connection handoff."""
 import json
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import sys
@@ -16,22 +15,8 @@ import numpy as np
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from app import FrameCanvas, VisionHost
-from binary_stream import PGM_HEADER
 from ring_debug_core import RingEngine, DATA, LIMITS, LIBRARY, MINIMUMS
 from ring_debug_dialog import RingDebugDialog
-
-
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.server.paths.append(self.path)
-        self.send_response(200)
-        self.send_header("Content-Type", "image/x-portable-graymap")
-        self.send_header("Content-Length", str(len(self.server.body)))
-        self.end_headers()
-        self.wfile.write(self.server.body)
-
-    def log_message(self, *_):
-        pass
 
 
 @unittest.skipUnless(LIBRARY.is_file(), "先运行ring_debug_core.py --build构建电脑引擎")
@@ -105,102 +90,129 @@ class RingCoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):self.engine.process(frame,1)
 
 
-@unittest.skipUnless(LIBRARY.is_file(), "先运行ring_debug_core.py --build构建电脑引擎")
+class BoardHandler(__import__("socketserver").StreamRequestHandler):
+    def handle(self):
+        self.wfile.write(b"BOARDVISION 4\n")
+        for raw in self.rfile:
+            command=raw.decode().strip();self.server.commands.append(command)
+            if command=="RING_OPEN":
+                if self.server.old:
+                    self.wfile.write(b"ERR syntax\n");continue
+                self.server.revision+=1
+                reply="RING_CONFIG 1 "+json.dumps({"revision":self.server.revision,"values":self.server.values,"defaults":self.server.defaults,"scan":self.server.scan})
+            elif command.startswith("RING_SET 1 "):
+                values=list(map(int,command.split()[2:]));self.server.scan=values[:3]
+                self.server.values=dict(zip(LIMITS,values[3:]));self.server.revision+=1
+                reply="RING_CONFIG 1 "+json.dumps({"revision":self.server.revision,"values":self.server.values,"defaults":self.server.defaults,"scan":self.server.scan})
+            elif command=="RING_GET":
+                reply="RING 1 "+json.dumps(dict(self.server.result,revision=self.server.revision,values=self.server.values,scan=self.server.scan))
+            else:reply="RING_CLOSED 1"
+            try:self.wfile.write((reply+"\n").encode())
+            except (BrokenPipeError,ConnectionResetError):return
+
+
 class RingDialogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.qt=QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.dialog=RingDebugDialog(FrameCanvas)
+        import socketserver
+        self.server=socketserver.ThreadingTCPServer(("127.0.0.1",0),BoardHandler)
+        self.server.daemon_threads=True
+        self.server.commands=[];self.server.old=False;self.server.revision=0
+        self.server.defaults={k:MINIMUMS.get(k,1) for k in LIMITS}
+        self.server.defaults.update(p_exit_margin=8,p_track_step=18,entry_move=6)
+        self.server.values=dict(self.server.defaults);self.server.scan=[27,6,18]
+        self.server.result={"source":"board","stage":1,"frame":1234,"timestamp_ms":987654,
+            "valid":True,"deviation":17.5,"target_y":55,"center_points":23,"patch_points":18,
+            "reason":"BOARD_TEST","a_held":True,"features":{"A":[11,29],"P":[34,49]}}
+        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
+        self.dialog=RingDebugDialog(FrameCanvas,debug_port=self.server.server_address[1])
         self.dialog.show();QTest.qWait(10)
-        self.addCleanup(self.dialog.close)
+        self.stream_start=patch.object(self.dialog.stream,"start");self.stream_start.start()
+        self.addCleanup(self.stream_start.stop)
+        self.addCleanup(self.cleanup)
 
-    def test_stage_pages_apply_and_restore_only_local_engine(self):
-        d=self.dialog
-        self.assertEqual(d.tabs.count(),7)
-        defaults=d.engine.values()
+    def cleanup(self):
+        self.dialog.close();self.server.shutdown();self.server.server_close();self.thread.join()
+
+    def wait_for(self,predicate):
+        end=time.monotonic()+2
+        while not predicate() and time.monotonic()<end:QTest.qWait(10)
+        self.assertTrue(predicate(),self.dialog.status_label.text())
+
+    def connect(self):
+        self.dialog.host_edit.setText("127.0.0.1");self.dialog.connect_source()
+        self.wait_for(lambda:self.dialog.last_info is not None)
+
+    def test_values_and_results_come_from_board_without_local_engine(self):
+        with patch("ring_debug_core.RingEngine",side_effect=AssertionError("不得运行电脑算法")):
+            self.connect()
+            d=self.dialog
+            self.assertEqual(d.tabs.count(),7)
+            self.assertEqual(d.last_info,self.server.result|{"revision":1,"values":self.server.values,"scan":self.server.scan})
+            self.assertIn("17.5",d.result_label.text());self.assertIn("1234",d.status_label.text())
+            self.assertIn("A沿用",d.feature_label.text());self.assertEqual(d.spins["p_exit_margin"].value(),8)
+            self.assertFalse(hasattr(d,"engine"))
+
+    def test_apply_sends_all_thresholds_then_waits_for_board_revision(self):
+        self.connect();d=self.dialog
         d.spins["entry_move"].setValue(19)
-        self.assertEqual(d.engine.values()["entry_move"],6)
+        self.assertEqual(self.server.values["entry_move"],6)
+        self.wait_for(lambda:not d._pending)
         self.assertTrue(d.apply())
-        self.assertEqual(d.engine.values()["entry_move"],19)
-        d.tabs.setCurrentIndex(6)
         self.assertIsNone(d.last_info)
-        d.restore_defaults()
-        self.assertEqual(d.engine.values(),defaults)
+        self.wait_for(lambda:d.last_info is not None and d.last_info["revision"]==2)
+        self.assertEqual(d.applied["entry_move"],19)
+        self.assertEqual(self.server.values["entry_move"],19)
+        self.assertTrue(any(c.startswith("RING_SET 1 ") for c in self.server.commands))
+        self.assertFalse(any(c.startswith(("SET4","SAVE4","ARM","DRIVE")) for c in self.server.commands))
 
-    def test_saved_parameters_roundtrip(self):
+    def test_save_uses_board_readback_and_load_only_edits(self):
+        self.connect();d=self.dialog
         DATA.mkdir(parents=True,exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=DATA) as tmp, patch("ring_debug_dialog.PARAMETER_FILE",Path(tmp)/"params.json"):
-            d=self.dialog
-            d.spins["entry_move"].setValue(13);d.save()
-            d.restore_defaults();d.load()
+        with tempfile.TemporaryDirectory(dir=DATA) as tmp,patch("ring_debug_dialog.PARAMETER_FILE",Path(tmp)/"p.json"):
+            d.spins["entry_move"].setValue(19);d.scan_spins[0].setValue(30);d.save()
+            data=json.loads((Path(tmp)/"p.json").read_text())
+            self.assertEqual(data["values"]["entry_move"],6);self.assertEqual(data["scan"],[27,6,18])
+            data["values"]["entry_move"]=13;data["values"].pop("p_exit_margin");data["values"].pop("p_track_step")
+            (Path(tmp)/"p.json").write_text(json.dumps(data));d.load()
             self.assertEqual(d.spins["entry_move"].value(),13)
-            self.assertEqual(d.engine.values()["entry_move"],13)
+            self.assertEqual(self.server.values["entry_move"],6)
+            self.assertEqual(d.spins["p_exit_margin"].value(),8)
+            (Path(tmp)/"p.json").write_text('{"version":1,"values":{},"scan":[27,6,18]}');d.load()
+            self.assertIn("读取失败",d.status_label.text())
 
-    def test_old_parameters_keep_values_and_supply_new_stage1_defaults(self):
+    def test_old_board_is_refused_without_computer_fallback(self):
+        self.server.old=True;self.dialog.host_edit.setText("127.0.0.1");self.dialog.connect_source()
+        self.wait_for(lambda:"需要更新main" in self.dialog.status_label.text())
+        self.assertIsNone(self.dialog.last_info);self.assertFalse(self.dialog._ready)
+
+    def test_close_releases_mode_and_stops_polling(self):
+        self.connect();d=self.dialog
+        d.close();QTest.qWait(30);count=len(self.server.commands);QTest.qWait(250)
+        self.assertEqual(len(self.server.commands),count);self.assertFalse(d.timer.isActive())
+        self.assertFalse(d._owns_connection);self.assertIsNone(d.last_info)
+
+    def test_stalled_board_frame_clears_results_and_invalid_address_is_rejected(self):
+        self.connect();d=self.dialog;d.timer.stop();d.last_frame_at=time.monotonic()-2
+        d.poll();self.assertIsNone(d.last_info);self.assertIn("未更新",d.result_label.text())
+        d.stop();d.host_edit.setText("rtsp://127.0.0.1/live");d.connect_source()
+        self.assertFalse(d._owns_connection)
+
+    def test_main_window_hands_off_only_diagnostic_connection_and_restores(self):
         DATA.mkdir(parents=True,exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=DATA) as tmp, patch("ring_debug_dialog.PARAMETER_FILE",Path(tmp)/"params.json"):
-            d=self.dialog
-            values=d.engine.values();values.pop("p_exit_margin");values.pop("p_track_step")
-            values["entry_move"]=13
-            (Path(tmp)/"params.json").write_text(json.dumps({"version":1,"values":values,"scan":[27,6,18]}))
-            d.load()
-            self.assertEqual(d.engine.values()["entry_move"],13)
-            self.assertEqual(d.engine.values()["p_exit_margin"],8)
-            self.assertEqual(d.engine.values()["p_track_step"],18)
-            self.assertEqual(d.spins["p_exit_margin"].minimum(),3)
-            (Path(tmp)/"params.json").write_text('{"version":1,"values":{},"scan":[27,6,18]}')
-            d.load();self.assertIn("读取失败",d.status_label.text())
-            self.assertEqual(d.engine.values()["entry_move"],13)
-
-    def test_stale_image_is_cleared_and_invalid_address_does_not_connect(self):
-        d=self.dialog
-        with patch.object(d.stream,"start") as start:
-            d.host_edit.setText("rtsp://127.0.0.1/stream");d.connect_source()
-            start.assert_not_called()
-        d.last_info={"valid":True};d.last_frame_at=1
-        with patch.object(d.stream,"latest",return_value=(0,None,"等待输入")), \
-                patch("ring_debug_dialog.time.monotonic",return_value=3):
-            d.poll()
-        self.assertIsNone(d.last_info)
-        self.assertIn("不可用",d.result_label.text())
-        self.assertIn("未更新",d.status_label.text())
-
-    def test_live_http_frames_are_processed_and_close_stops_requests(self):
-        frame=np.zeros((120,160),np.uint8);frame[25:93,30:131]=255
-        server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
-        server.body=PGM_HEADER+frame.tobytes();server.paths=[]
-        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-        try:
-            d=self.dialog;d.host_edit.setText(f"http://127.0.0.1:{server.server_port}/stream")
-            d.connect_source()
-            end=time.monotonic()+3
-            while d.last_info is None and time.monotonic()<end:QTest.qWait(10)
-            self.assertIsNotNone(d.last_info,d.status_label.text())
-            self.assertTrue(d.last_info["valid"])
-            self.assertEqual(set(server.paths),{"/binary.pgm"})
-            d.close();QTest.qWait(30);count=len(server.paths);QTest.qWait(200)
-            self.assertEqual(count,len(server.paths));self.assertFalse(d.timer.isActive())
-            self.assertIsNone(d.last_info)
-        finally:
-            self.dialog.stop();server.shutdown();server.server_close();thread.join()
-
-    def test_main_window_entry_reuses_dialog_without_board_or_motor_writes(self):
-        DATA.mkdir(parents=True,exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=DATA) as tmp, patch("app.QSettings") as settings, \
-                patch("teleop_panel.DEFAULT_CONFIG_PATH",Path(tmp)/"cruise.json"):
+        with tempfile.TemporaryDirectory(dir=DATA) as tmp,patch("app.QSettings") as settings,patch("teleop_panel.DEFAULT_CONFIG_PATH",Path(tmp)/"cruise.json"):
             settings.return_value.value.return_value=None
             host=VisionHost()
             try:
-                with patch.object(host.board_debug_dialog.socket,"write") as board_write, \
-                        patch.object(host.teleop_panel,"disarm") as motor_write:
-                    host.show_ring_debug();first=host.ring_debug_dialog
-                    host.show_ring_debug()
-                    self.assertIs(host.ring_debug_dialog,first)
-                    self.assertTrue(first.isWindow())
-                    first.apply();first.close()
-                    board_write.assert_not_called();motor_write.assert_not_called()
+                host.board_debug_dialog._want_connection=True
+                with patch.object(host.board_debug_dialog,"connect_board") as reconnect,patch.object(host.teleop_panel,"disarm") as motor:
+                    host._ring_connection_active(True)
+                    self.assertFalse(host.board_debug_dialog._want_connection)
+                    host._ring_connection_active(False);reconnect.assert_called_once();motor.assert_not_called()
+                    self.assertFalse(host.board_debug_dialog._initial_state)
             finally:host.close()
 
 

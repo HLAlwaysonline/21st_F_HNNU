@@ -1298,18 +1298,30 @@ class VisionHost(QMainWindow):
         from ring_debug_dialog import RingDebugDialog
         if not hasattr(self, "ring_debug_dialog"):
             self.ring_debug_dialog = RingDebugDialog(FrameCanvas, self)
-            config = self.board_debug_dialog.applied_config
-            if config is not None:
-                for spin, value in zip(self.ring_debug_dialog.scan_spins, config[2:5]):
-                    spin.setValue(value)
+            self.ring_debug_dialog.connection_active.connect(self._ring_connection_active)
         dialog = self.ring_debug_dialog
         if not dialog.isVisible():
             dialog.host_edit.setText(self.board_debug_dialog.host_edit.text() or self.url_edit.text())
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
+        if not dialog._owns_connection and dialog.host_edit.text().strip():
+            dialog.connect_source()
+
+    def _ring_connection_active(self, active: bool) -> None:
+        # 8091为现有单客户端接口，窗口之间交接诊断连接，不操作遥控/动力连接。
+        if active:
+            self._ring_restore_board = self.board_debug_dialog._want_connection
+            self.board_debug_dialog.disconnect_board()
+            self.board_debug_dialog.status_label.setText("普通扫线已让出连接，正在进行板端环岛调试。")
+        elif getattr(self, "_ring_restore_board", False):
+            self._ring_restore_board = False
+            if not getattr(self, "_closing", False):
+                self.board_debug_dialog.connect_board()
+                self.board_debug_dialog._initial_state = False  # 保留普通参数区尚未应用的编辑。
 
     def closeEvent(self, event) -> None:
+        self._closing = True
         self._pending_raw_action = None
         if hasattr(self, "ring_debug_dialog"):
             self.ring_debug_dialog.close()

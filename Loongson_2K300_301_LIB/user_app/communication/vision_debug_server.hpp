@@ -4,6 +4,7 @@
 #include "vision.hpp"
 #include "cruise_control.hpp"
 #include "board_system_monitor.hpp"
+#include "vision_ring_debug.hpp"
 
 #include <atomic>
 #include <mutex>
@@ -28,6 +29,14 @@ class DebugServer
         DebugConfig config() const;
         CameraStatus camera_status() const;
         void publish_camera(unsigned sequence, int requested, double actual, bool success);
+        struct RingRequest {
+            bool active=false;
+            unsigned revision=0;
+            DebugConfig config;
+            RingPatchTuning tuning;
+        };
+        RingRequest ring_request();
+        void publish_ring(const RingDebugFrame& frame,unsigned revision);
     void publish(const ElementDiagnostic& result, const VisionResult& path,
                  const DebugConfig& applied);
 
@@ -36,6 +45,9 @@ class DebugServer
         bool command(int client, const std::string& line);
         bool send_state(int client);
         bool save_config(const DebugConfig& config);
+        bool ring_command(int client,const std::string& line);
+        void close_ring();
+        std::string ring_config_line() const;
         std::string config_path_;
         const std::function<cruise::MotorState()> motor_read_;
         CameraStatus camera_;
@@ -46,6 +58,9 @@ class DebugServer
         mutable std::mutex mutex_;
         DebugConfig config_;
         DebugConfig applied_config_;
+        RingRequest ring_;
+        std::uint64_t ring_until_ms_=0;
+        std::string ring_result_;
     ElementDiagnostic latest_;
     VisionResult latest_path_;
         BoardSystemMonitor system_monitor_;

@@ -1,4 +1,4 @@
-"""Local C++ ring engine. It consumes exact board binary pixels and sends nothing."""
+"""Offline replay C++ engine and parameter labels; live RingDebugDialog never runs this engine."""
 from __future__ import annotations
 
 import ctypes as C
@@ -17,7 +17,7 @@ LIBRARY = DATA / "libring_debug.so"
 PARAMETER_FILE = DATA / "params.json"
 SOURCES = [Path(__file__).with_name("ring_debug_native.cpp")] + [
     APP / "vision" / (name + ".cpp") for name in (
-        "vision_ring_patch", "vision_ring_guidance", "vision_border", "vision_pixel",
+        "vision_ring_patch", "vision_ring_guidance", "vision_ring_debug", "vision_border", "vision_pixel",
         "vision_path", "vision_geometry", "vision_result", "vision_elements",
         "vision_guidance", "vision_cross", "vision_lookahead",
     )

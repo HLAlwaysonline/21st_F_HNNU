@@ -22,6 +22,10 @@ namespace vision
 namespace
 {
 constexpr int kPort = 8091;
+std::uint64_t monotonic_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 // A response has one total deadline; never leave a partial line on a live session.
 bool send_line(int fd, const std::string& value)
     {
@@ -171,6 +175,77 @@ void DebugServer::publish(const ElementDiagnostic& result,
     latest_path_ = path;
     applied_config_ = applied;
     }
+
+DebugServer::RingRequest DebugServer::ring_request() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(ring_.active && monotonic_ms()>=ring_until_ms_) {ring_.active=false;ring_result_.clear();}
+    return ring_;
+}
+void DebugServer::close_ring() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ring_.active=false;ring_result_.clear();
+}
+void DebugServer::publish_ring(const RingDebugFrame& frame,unsigned revision) {
+    auto data=ring_debug_json(frame);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(!ring_.active || ring_.revision!=revision) return;
+    data.pop_back();
+    ring_result_="RING 1 "+data+",\"revision\":"+std::to_string(revision)+",\"values\":"+
+        ring_tuning_json(ring_.tuning)+",\"scan\":["+std::to_string(ring_.config.bottom_skip)+','+
+        std::to_string(ring_.config.min_width)+','+std::to_string(ring_.config.max_shift)+"]}\n";
+}
+// 调用者持锁；配置确认只代表已接收，RING结果的revision才代表采集线程实际应用。
+std::string DebugServer::ring_config_line() const {
+    return "RING_CONFIG 1 {\"revision\":"+std::to_string(ring_.revision)+",\"values\":"+
+        ring_tuning_json(ring_.tuning)+",\"defaults\":"+ring_tuning_json(RingPatchTuning{})+
+        ",\"scan\":["+std::to_string(ring_.config.bottom_skip)+','+std::to_string(ring_.config.min_width)+','+
+        std::to_string(ring_.config.max_shift)+"]}\n";
+}
+bool DebugServer::ring_command(int client,const std::string& line) {
+    if(line=="RING_CLOSE") {close_ring();return send_line(client,"RING_CLOSED 1\n");}
+    // 仅改变视觉支路，不发底盘命令；自动巡航依赖普通视觉，不允许在其运行中切走。
+    if(motor_read_) {
+        const auto mode=motor_read_().mode;
+        if(mode!=cruise::MotorMode::Stopped && mode!=cruise::MotorMode::Manual) {
+            close_ring();return send_line(client,"ERR ring_autonomous\n");
+        }
+    }
+    std::string reply;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(line=="RING_OPEN") {
+            ring_.active=true;++ring_.revision;ring_.config=config_;ring_.tuning={};ring_result_.clear();
+            ring_until_ms_=monotonic_ms()+2000;reply=ring_config_line();
+        } else if(!ring_.active || monotonic_ms()>=ring_until_ms_) {
+            ring_.active=false;ring_result_.clear();reply="ERR ring_inactive\n";
+        } else if(line=="RING_GET") {
+            ring_until_ms_=monotonic_ms()+2000;
+            reply=ring_result_.empty()?"RING_WAIT 1\n":ring_result_;
+        } else if(line.compare(0,11,"RING_SET 1 ")==0) {
+            auto candidate=ring_;
+            std::istringstream in(line.substr(11));std::string extra;bool valid=true;
+            valid=bool(in>>candidate.config.bottom_skip>>candidate.config.min_width>>candidate.config.max_shift);
+            valid=valid && candidate.config.bottom_skip>=0 && candidate.config.bottom_skip<=64 &&
+                candidate.config.min_width>=1 && candidate.config.min_width<=160 &&
+                candidate.config.max_shift>=1 && candidate.config.max_shift<=160;
+            if(valid) {
+                candidate.config.lookahead=kCameraHeight-1-candidate.config.bottom_skip-kLookaheadNearY;
+                valid=valid_debug_config(candidate.config,kCameraHeight);
+            }
+            for(auto key:ring_tuning_keys()) {
+                int value=0;
+                if(!(in>>value) || !set_ring_tuning_parameter(candidate.tuning,key,value)) valid=false;
+            }
+            if(in>>extra) valid=false;
+            if(!valid) reply="ERR ring_range\n";
+            else {
+                ring_=candidate;++ring_.revision;ring_result_.clear();ring_until_ms_=monotonic_ms()+2000;
+                reply=ring_config_line();
+            }
+        } else reply="ERR ring_syntax\n";
+    }
+    return send_line(client,reply);
+}
 //========发送当前状态给客户端=========
 bool DebugServer::send_state(int client)
     {
@@ -222,6 +297,7 @@ bool DebugServer::send_state(int client)
 bool DebugServer::command(int client, const std::string& line)
     {
         if (line == "GET") return send_state(client);
+        if (line.compare(0,5,"RING_")==0) return ring_command(client,line);
         if (line.compare(0, 11, "CAMERA_FPS ") == 0)
         {
             std::istringstream request(line.substr(11));
@@ -303,6 +379,7 @@ void DebugServer::serve()
                 const int next = accept(listener_, nullptr, nullptr);
                 if (next >= 0)
                 {
+                    close_ring(); // 新连接不继承旧窗口的调试所有权。
                     if (client >= 0) close(client);
                     client = next;
                     incoming.clear();
@@ -318,6 +395,7 @@ void DebugServer::serve()
             if (client < 0) continue;
             if (sockets[1].revents & (POLLERR | POLLHUP | POLLNVAL))
             {
+                close_ring();
                 close(client);
                 client = -1;
                 incoming.clear();
@@ -329,6 +407,7 @@ void DebugServer::serve()
                 const ssize_t got = recv(client, buffer, sizeof(buffer), 0);
                 if (got <= 0)
                 {
+                    close_ring();
                     close(client);
                     client = -1;
                     incoming.clear();
@@ -337,6 +416,7 @@ void DebugServer::serve()
                 incoming.append(buffer, static_cast<std::size_t>(got));
                 if (incoming.size() > 512)
                 {
+                    close_ring();
                     send_line(client, "ERR length\n");
                     close(client);
                     client = -1;
@@ -350,6 +430,7 @@ void DebugServer::serve()
                     if (!line.empty() && line.back() == '\r') line.pop_back();
                     if (!command(client, line))
                     {
+                        close_ring();
                         close(client);
                         client = -1;
                         incoming.clear();
@@ -359,5 +440,6 @@ void DebugServer::serve()
             }
         }
         if (client >= 0) close(client);
+        close_ring();
     }
 } 

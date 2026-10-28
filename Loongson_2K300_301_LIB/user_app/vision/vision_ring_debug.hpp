@@ -1,0 +1,32 @@
+#ifndef USER_APP_VISION_RING_DEBUG_HPP
+#define USER_APP_VISION_RING_DEBUG_HPP
+#include "vision_ring_guidance.hpp"
+#include <array>
+#include <string>
+
+namespace vision {
+const std::array<const char*,28>& ring_tuning_keys();
+int* ring_tuning_parameter(RingPatchTuning& tuning,const char* key,int& maximum);
+bool set_ring_tuning_parameter(RingPatchTuning& tuning,const char* key,int value);
+std::string ring_tuning_json(const RingPatchTuning& tuning);
+
+struct RingDebugFrame {
+    StartLine start;
+    BorderTrace left,right;
+    RingGuidanceFrame result;
+    std::string reason;
+};
+// 独立调试支路，只做环岛需要的一次扫线；等待入口时不运行普通/十字寻线。
+class RingDebugProcessor {
+public:
+    void reset() { guidance_.reset(); }
+    RingDebugFrame update(const cv::Mat& binary,const DebugConfig& config,
+        const RingPatchTuning& tuning,const cv::Mat& H,const cv::Mat& inverse,
+        std::uint64_t frame,std::uint64_t timestamp,int top_y);
+private:
+    RingGuidance guidance_;
+};
+std::string ring_debug_json(const RingDebugFrame& frame);
+void draw_ring_debug(cv::Mat& overlay,const RingDebugFrame& frame);
+}
+#endif
