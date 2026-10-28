@@ -334,7 +334,8 @@ BorderTrace trusted_segment(const GuidanceBorder& border, cv::Size size)
     return segment;
 }
 
-GuidancePath normal_path(const cv::Mat& binary, const StartLine& start,
+}
+GuidancePath make_normal_guidance(const cv::Mat& binary, const StartLine& start,
                          const BorderTrace& segment, bool left_side,
                          const cv::Mat& H, const cv::Mat& inverse,
                          const DebugConfig& config, std::uint64_t frame,
@@ -386,7 +387,6 @@ GuidancePath normal_path(const cv::Mat& binary, const StartLine& start,
     result.source = left_side ? PathSource::LeftNormal : PathSource::RightNormal;
     output.reason = left_side ? "LEFT_NORMAL" : "RIGHT_NORMAL";
     return output;
-}
 }
 
 void GuidancePredictor::update(const cv::Mat& binary, const StartLine& start,
@@ -636,7 +636,7 @@ GuidancePath select_guidance_path(
     }
     // ponytail: 只处理唯一可信侧；两侧都能覆盖却配对失败时，不用单边绕过原保护。
     if (use_left == use_right) return fallback();
-    auto single = normal_path(binary, start, use_left ? l : r, use_left,
+    auto single = make_normal_guidance(binary, start, use_left ? l : r, use_left,
         H, inverse, config, frame, timestamp, top_y);
     auto selected = single.result.valid || (!single.center.empty() && (pair.center.empty() ||
         single.center.back().y < pair.center.back().y)) ? std::move(single) : fallback();

@@ -64,7 +64,6 @@ RingPatch make_ring_patch(const RingPatchStatus& status, const RingPatchFeatures
     const bool left = status.side == RingSide::Left;
     const RingSide inner = status.side, outer = left ? RingSide::Right : RingSide::Left;
     const cv::Point inner_near(left ? 0 : size.width - 1, start.y);
-    const cv::Point outer_near(left ? size.width - 1 : 0, start.y);
     const cv::Point inner_far(inner_near.x, top_y);
     cv::Point from, to;
     switch (status.stage)
@@ -77,8 +76,9 @@ RingPatch make_ring_patch(const RingPatchStatus& status, const RingPatchFeatures
         from = {left ? start.right_x : start.left_x, start.y};
         to = f.inner_v; patch.boundary = outer;
         break;
-    case RingPatchStage::EntryTurn: // 图1.10：ROI外侧近角→外侧V。
-        from = outer_near; to = f.outer_v; patch.boundary = outer;
+    case RingPatchStage::EntryTurn: // 本帧外侧实测起点→外侧V；画框角不一定在白路内。
+        from = {left ? start.right_x : start.left_x, start.y};
+        to = f.outer_v; patch.boundary = outer;
         break;
     case RingPatchStage::Inside: // 图1.11～1.13：无断裂不补；有断裂时补外侧至内侧远角。
         if (f.outer_break == cv::Point(-1, -1)) { patch.reason = RingPatchReason::NoPatch; return patch; }
@@ -587,6 +587,12 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary, const StartLine& 
         if (frame.blocked!=cv::Point(-1,-1)) frame.reason=RingFrameReason::Blocked;
         else { frame.reason=RingFrameReason::Ready;frame.patch=std::move(patch); }
     }
+    // 准备入环时，缺V/穿黑只否决补线；本帧真实近端仍可独立构造路径。
+    // 不使用I之后的尾段，不把此候选机会当作中线有效；blocked保留补线失败位置。
+    if (status_.stage==RingPatchStage::EntryTurn &&
+        (frame.reason==RingFrameReason::MissingFeature || frame.reason==RingFrameReason::Blocked) &&
+        observed_border_size(left)>=3u*scale && observed_border_size(right)>=3u*scale)
+        frame.reason=RingFrameReason::Ordinary;
     return frame;
 }
 }

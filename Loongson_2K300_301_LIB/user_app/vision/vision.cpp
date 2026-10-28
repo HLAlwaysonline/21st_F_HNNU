@@ -2,6 +2,7 @@
 #include "vision_cross.hpp"
 #include "vision_guidance.hpp"
 #include "vision_lookahead.hpp"
+#include "vision_ring_guidance.hpp"
 #include "vision_debug_server.hpp"
 #include "vision_binary_capture.hpp"
 #include "lq_camera_ex.hpp"
@@ -45,6 +46,7 @@ bool stream_gray_http(void (*on_frame)(),
             CrossTracker cross_tracker;
             GuidancePredictor predictor;
             AdaptiveLookahead lookahead;
+            RingGuidance ring_guidance;
             DebugConfig previous_config = debug_control.config();
             std::uint64_t frame_number = 0, last_log_ms = 0, last_log_frame = 0;
             StreamCadence stream_cadence;
@@ -74,6 +76,7 @@ bool stream_gray_http(void (*on_frame)(),
                     cross_tracker = {};
                     predictor = {};
                     lookahead = {};
+                    ring_guidance.reset();
                 }
                 cv::Mat gray = camera.get_frame_gray();
                 if (gray.empty()) continue;
@@ -101,6 +104,7 @@ bool stream_gray_http(void (*on_frame)(),
                     cross_tracker = CrossTracker{};
                     predictor = GuidancePredictor{};
                     lookahead = AdaptiveLookahead{};
+                    ring_guidance.reset();
                 }
                 previous_config = config;
 
@@ -120,21 +124,39 @@ bool stream_gray_http(void (*on_frame)(),
                 const auto trace = make_road_trace(
                     left_border, right_border, left_path, right_path, start, binary.cols, config, border_top_y);
                 CrossStraightPath cross;
-                auto guidance = lookahead.select(
-                    binary, start, trace, cross_tracker, cross,
-                    {left_border, left_path, left_corners, left_types},
-                    {right_border, right_path, right_corners, right_types},
-                    ground_H, ground_inverse, config, frame_number + 1, timestamp_ms, border_top_y);
+                auto ring = ring_guidance.update(binary, start, left_border, right_border,
+                    ground_H, ground_inverse, config, frame_number + 1, timestamp_ms, border_top_y,
+                    cross_tracker.phase() == CrossPhase::Normal);
+                auto& guidance = ring.guidance;
+                if (ring.active())
+                {
+                    cross_tracker = {};
+                    predictor = {};
+                    lookahead = {};
+                    cross.reason = CrossReason::RingActive;
+                }
+                else guidance = lookahead.select(
+                        binary, start, trace, cross_tracker, cross,
+                        {left_border, left_path, left_corners, left_types},
+                        {right_border, right_path, right_corners, right_types},
+                        ground_H, ground_inverse, config, frame_number + 1, timestamp_ms, border_top_y);
                 DebugConfig selected = config;
-                selected.lookahead = start.y - guidance.result.target_y;
-                predictor.update(binary, start, cross, selected, guidance, border_top_y);
+                if (guidance.result.target_y >= border_top_y && guidance.result.target_y <= start.y)
+                    selected.lookahead = start.y - guidance.result.target_y;
+                if (!ring.active()) predictor.update(binary, start, cross, selected, guidance, border_top_y);
                 const auto& path = guidance.result;
-                if (on_result) on_result(path);
+                if (on_result)
+                {
+                    auto control_path = path;
+                    if (ring.active()) control_path.valid = false; // 本轮接入视觉预览；环岛动力尚未验收。
+                    on_result(control_path);
+                }
 
                 auto diagnostic = diagnose_elements(trace, start, selected);
                 diagnostic.frame = frame_number + 1;
                 diagnostic.threshold_used = static_cast<int>(std::lround(threshold));
-                if (diagnostic.candidate != 1) diagnostic.candidate = 0; // 本轮不运行环岛识别。
+                if (ring.active()) diagnostic.candidate = 2;
+                else if (diagnostic.candidate != 1) diagnostic.candidate = 0;
                 debug_control.publish(diagnostic, path, config);
                 // ponytail: 每秒一条必要日志，避免拐点抖动时逐帧输出堵住终端。
                 if (!frame_number || timestamp_ms - last_log_ms >= 1000)
@@ -151,6 +173,8 @@ bool stream_gray_http(void (*on_frame)(),
                             << " guide=" << guidance.reason
                             << " cross=" << cross_reason_name(cross.reason)
                             << " cross_phase=" << cross_phase_name(cross.phase)
+                            << " ring_stage=" << static_cast<unsigned>(ring.ring.status.stage)
+                            << " ring_reason=" << static_cast<unsigned>(ring.ring.reason)
                             << " valid=" << path.valid
                             << " deviation_px=" << (path.valid ? path.deviation_x2 / 2.0 : 0) << '\n';
                 }
@@ -172,14 +196,18 @@ bool stream_gray_http(void (*on_frame)(),
                             {3, 8}, cv::FONT_HERSHEY_SIMPLEX, 0.25,
                             path.valid && path.source != PathSource::TrendPrediction ?
                                 cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 1);
-                        cv::putText(cropped_overlay, std::string("CROSS ") + cross_phase_name(cross.phase) +
-                            "/" + cross_reason_name(cross.reason),
+                        const std::string element = ring.active() ?
+                            "RING L" + std::to_string(static_cast<unsigned>(ring.ring.status.stage)) + " PREVIEW" :
+                            std::string("CROSS ") + cross_phase_name(cross.phase) + "/" + cross_reason_name(cross.reason);
+                        cv::putText(cropped_overlay, element,
                             {3, 17}, cv::FONT_HERSHEY_SIMPLEX, 0.25, cv::Scalar(255, 255, 255), 1);
                         const std::string deviation = path.valid
                             ? cv::format(path.target_found ? "DEV %+.1f" : "TURN %+.1f",
                                 path.deviation_x2 / 2.0) : "DEV INVALID";
                         cv::putText(cropped_overlay, deviation + " F" + std::to_string(diagnostic.frame),
-                            {3, cropped_overlay.rows-3}, cv::FONT_HERSHEY_SIMPLEX, 0.3, cv::Scalar(255, 255, 255), 1);
+                            {3, ring.active() ? 26 : cropped_overlay.rows-3},
+                            cv::FONT_HERSHEY_SIMPLEX, 0.3, cv::Scalar(255, 255, 255), 1);
+                        draw_ring_guidance(overlay, ring); // 前瞻接近起扫行时，文字不盖住中线和目标点。
                         if (!debug_stream.push_frame(cropped_overlay, 75))
                         {
                             std::cerr << "[vision] debug image push failed\n";

@@ -25,7 +25,7 @@ int main()
     assert(!l.start(RingSide::Right));
     assert(!l.advance(RingPatchStage::FirstExit)); // 不准1→3跳步。
     assert(!l.advance(RingPatchStage::Normal)); // 不准活动中直接当作绕环完成。
-    const cv::Point near[]={{35,80},{130,92},{130,92},{159,92},{115,60},{110,55},{130,92}};
+    const cv::Point near[]={{35,80},{130,92},{130,92},{130,92},{115,60},{110,55},{130,92}};
     const cv::Point far[]={{60,40},{70,45},{70,45},{110,55},{0,25},{0,45},{110,55}};
     for (unsigned step=1; step<=7; ++step)
     {

@@ -67,7 +67,7 @@ struct RingPatchFrame
     RingPatchFeatures features; // 含本帧断裂候选；尚不是人工阶段真值。
     RingPatch patch; // 仅Ready提供点列；没有控制valid，不把阶段推进视为补线成功。
     RingFrameReason reason=RingFrameReason::BadInput;
-    cv::Point blocked{-1,-1};
+    cv::Point blocked{-1,-1}; // 阶段4允许另验实测路径时，仍保留补线的失败位置。
     bool transitioned=false;
     RingSide follow_boundary=RingSide::None; // 出环选侧策略；不代表边界/中线有效。
 };

@@ -53,6 +53,7 @@ const char* cross_phase_name(CrossPhase phase);
 class CrossTracker
 {
 public:
+    CrossPhase phase() const { return phase_; }
     CrossStraightPath update(const cv::Mat& binary, const StartLine& start,
         const std::vector<cv::Point2f>& left, const std::vector<cv::Point2f>& right,
         const RoadTrace& observed,
