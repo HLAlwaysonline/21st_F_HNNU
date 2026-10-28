@@ -2467,3 +2467,23 @@ ready。普通/环岛、有效/无效四种组合均保持原始结果字段，A
 再次核对理工start.cpp中的状态→补线→选线→中线顺序，保持视觉构造，不照搬其动力
 数值或修改本车启动流程。复现、控制检查、修正主程序与日志位于：
 `/home/hl/05_AI/01_codex/03_Data/ring-visual-forwarding-fix-20261028/`。
+
+## 暂时移除环岛实时接入：2026-10-28
+
+按用户要求，从stream_gray_http移除RingGuidance实例、更新/复位、路径接管和环岛
+画面/日志；保留环岛模块源码及独立测试，供后续单独调试。主循环统一使用现有
+AdaptiveLookahead::select处理普通/十字路径，再调用GuidancePredictor::update，
+on_result(path)继续原样传递算法结果。旧单侧外扩诊断的环岛候选仍不向实时界面发布。
+没有改动普通道路45～55行自适应前瞻、main启动参数、动力使能、PID或原失效保护。
+
+重新核对理工start.cpp::main_run中find_circle→patch_line→chose_line→
+find_mid_line_from_left/right的调用位置，以及find_road.cpp::patch_line的边界截断。
+本轮主动暂停本车环岛分支，保留已有普通/十字视觉流程，不调整参考工程或几何算法。
+按ponytail full/review检查，仅删除接入分支和相关显示，没有新增配置、线程或依赖；
+本轮为既有接入模块的撤出，不新增模块，集中计数保持2/3。
+
+完整LoongArch main和mpu6050_check交叉编译通过；使用当前源码重新编译并运行
+vision_lookahead_test、vision_cross_test、vision_prediction_test，三项ASan/UBSan
+回归通过。未连接、部署或启动车辆，编译与原生检查不代表板端或实车验证。
+构建程序和检查日志位于：
+`/home/hl/05_AI/01_codex/03_Data/ring-main-disabled-20261028/`。
