@@ -184,15 +184,48 @@ class ControlServer
             return frame > 0 && now_ms() - frame < kCameraTimeoutMs;
         }
 
-        void neutral()
+        void neutral(bool keep_pressure = false)
         {
-            reset_esc();
+            pressure_wait_ = false;
+            cruise_reply_.clear();
+            if (!keep_pressure) reset_esc();
             if (cruise_) cruise_(ControlRequest(CruiseAction::Stop));
             if (output_) output_(0, 0);
             armed_ = false;
             cruise_active_ = false;
             test_active_ = false;
             angle_active_ = false;
+        }
+
+        void finish_cruise_start(const ControlRequest& request, const std::string& reply)
+        {
+            pressure_wait_ = false;
+            const char* reason = camera_ready() ? cruise_(request) : "camera_unavailable";
+            if (reason)
+            {
+                neutral();
+                stopped_reason_ = reason;
+                outgoing_ += std::string("STOPPED ") + reason + "\n";
+                return;
+            }
+            armed_ = cruise_active_ = true;
+            stopped_reason_ = nullptr;
+            last_command_ms_ = now_ms();
+            outgoing_ += reply;
+        }
+
+        void start_cruise(const ControlRequest& request, const std::string& reply)
+        {
+            if (esc_.read && esc_.write && esc_.read().enabled)
+            {
+                pending_cruise_ = request;
+                cruise_reply_ = reply;
+                pressure_ready_ms_ = now_ms() + board::kPressureLeadTimeMs;
+                pressure_wait_ = armed_ = true; // 占用控制权；尚未调用底盘ARM。
+                stopped_reason_ = nullptr;
+                outgoing_ += "CRUISE_WAIT_PRESSURE " + std::to_string(board::kPressureLeadTimeMs) + "\n";
+            }
+            else finish_cruise_start(request, reply);
         }
 
         void disconnect()
@@ -218,6 +251,13 @@ class ControlServer
 
         void check_watchdogs()
         {
+            if (pressure_wait_)
+            {
+                if (now_ms() < pressure_ready_ms_) return;
+                const auto request = pending_cruise_;
+                const auto reply = cruise_reply_;
+                finish_cruise_start(request, reply); // 此时才检查最新视觉/IMU/控制状态并启用电机。
+            }
             if (!armed_) return;
             const char* reason = nullptr;
             if (!cruise_active_ && !test_active_ && !camera_ready()) reason = "camera";
@@ -255,7 +295,7 @@ class ControlServer
                     (drive_ ? " CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE\n" : " CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK\n") :
                     (drive_ ? " CONTROL_AUTO_SPEED\n" : " CONTROL_AUTO_SPEED_CHECK\n")) : "\n");
             if (esc_.read && esc_.write)
-                outgoing_.insert(outgoing_.size() - 1, !output_ && !cruise_ ? " ESC_ONLY" : " ESC");
+                outgoing_.insert(outgoing_.size() - 1, cruise_ ? " ESC_LEAD" : !output_ ? " ESC_ONLY" : " ESC");
             last_sequence_ = 0;
             if (!cruise_active_) neutral();
             else if (esc_.read && esc_.write) outgoing_ += esc_status();
@@ -301,6 +341,12 @@ class ControlServer
                     !parse_sequence(token, duty) || duty < board::kEscPwmDutyMin || duty > board::kEscPwmDutyMax ||
                     !esc_.write(enable == "1", static_cast<unsigned>(duty)))
                     outgoing_ += "ESC_ERROR range\n";
+                else if (pressure_wait_ && enable == "0")
+                {
+                    neutral();
+                    stopped_reason_ = "pressure";
+                    outgoing_ += "STOPPED pressure\n";
+                }
                 else outgoing_ += esc_status();
                 return;
             }
@@ -398,14 +444,10 @@ class ControlServer
             if (read_settings_ && write_settings_ && line == "ARM_SAVED")
             {
                 if (armed_ || cruise_active_) { outgoing_ += "TUNING_ERROR busy\n"; return; }
-                neutral();
-                if (!camera_ready()) { outgoing_ += "STOPPED camera_unavailable\n"; return; }
+                neutral(true); // 只停止底盘，保留用户已开启的负压。
+                if (!camera_ready()) { neutral(); outgoing_ += "STOPPED camera_unavailable\n"; return; }
                 ControlRequest setting(CruiseAction::Arm); setting.use_saved = true;
-                if (const char* reason = cruise_(setting))
-                { stopped_reason_ = reason; outgoing_ += std::string("STOPPED ") + reason + "\n"; return; }
-                armed_ = cruise_active_ = true; stopped_reason_ = nullptr;
-                last_command_ms_ = now_ms();
-                outgoing_ += "SCHEDULE_ARMED 1 " + cruise::settings_values(read_settings_()) + "\n";
+                start_cruise(setting, "SCHEDULE_ARMED 1 " + cruise::settings_values(read_settings_()) + "\n");
                 return;
             }
             if (line.compare(0, 9, "GET_MOTOR") == 0 && read_motor_)
@@ -451,11 +493,11 @@ class ControlServer
             if (line.compare(0, 9, "ARM_SPEED") == 0 || line.compare(0, 10, "ARM_MANUAL") == 0)
             {
                 const bool was_armed = armed_;
-                if (!cruise_active_) neutral();
+                const bool manual = line.compare(0, 10, "ARM_MANUAL") == 0;
+                if (!cruise_active_) neutral(!manual);
                 if (!cruise_) { fail("mode"); return; }
                 if (was_armed) { fail("must_disarm"); return; }
                 std::istringstream request(line);
-                const bool manual = line.compare(0, 10, "ARM_MANUAL") == 0;
                 std::string verb, pwm_token, turn_token, kp_token, kd_token, left_token, right_token, extra;
                 std::uint64_t speed_mmps = 0, turn_mmps = 0, kd1000 = 0, left_limit = 0, right_limit = 0;
                 std::string gain_tokens[3];
@@ -485,6 +527,12 @@ class ControlServer
                 setting.kp100 = kp100;
                 setting.kd1000 = static_cast<int>(kd1000);
                 setting.left_limit = static_cast<int>(left_limit); setting.right_limit = static_cast<int>(right_limit);
+                const auto reply = (manual ? "MANUAL_ARMED " : "SPEED_ARMED " + std::to_string(speed_mmps) +
+                    " " + std::to_string(turn_mmps) + " " + std::to_string(kp100) + " ") +
+                    std::to_string(left_limit) + " " + std::to_string(right_limit) +
+                    (manual ? "" : " " + std::to_string(kd1000) + " " + std::to_string(gains[0]) +
+                     " " + std::to_string(gains[1]) + " " + std::to_string(gains[2])) + "\n";
+                if (!manual) { start_cruise(setting, reply); return; }
                 if (const char* reason = cruise_(setting))
                 {
                     stopped_reason_ = reason;
@@ -495,11 +543,7 @@ class ControlServer
                 armed_ = true;
                 cruise_active_ = !manual;
                 last_command_ms_ = now_ms();
-                outgoing_ += (manual ? "MANUAL_ARMED " : "SPEED_ARMED " + std::to_string(speed_mmps) +
-                    " " + std::to_string(turn_mmps) + " " + std::to_string(kp100) + " ") +
-                    std::to_string(left_limit) + " " + std::to_string(right_limit) +
-                    (manual ? "" : " " + std::to_string(kd1000) + " " + std::to_string(gains[0]) +
-                     " " + std::to_string(gains[1]) + " " + std::to_string(gains[2])) + "\n";
+                outgoing_ += reply;
                 return;
             }
             if (line.compare(0, 3, "ARM") == 0)
@@ -582,6 +626,10 @@ class ControlServer
         SettingsRead read_settings_;
         SettingsWrite write_settings_;
         EscPwmControl esc_;
+        bool pressure_wait_ = false;
+        std::int64_t pressure_ready_ms_ = 0;
+        ControlRequest pending_cruise_{CruiseAction::Arm};
+        std::string cruise_reply_;
         bool armed_ = false;
         bool cruise_active_ = false;
         bool test_active_ = false; // 独立轮速调试需要心跳，断连即停车，不依赖摄像头。

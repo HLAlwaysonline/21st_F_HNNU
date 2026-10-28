@@ -10,7 +10,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QTimer, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent
 from PySide6.QtNetwork import QAbstractSocket, QHostAddress, QTcpServer
 from PySide6.QtTest import QTest
@@ -41,6 +41,26 @@ class FakeBoard:
         self.esc_limits = (500, 1000)
         self.esc_start = 600
         self.esc_enabled = False
+        self.cruise_reply = ""
+        self.cruise_started_at = 0.0
+        self.cruise_timer = QTimer(self.server)
+        self.cruise_timer.setSingleShot(True)
+        self.cruise_timer.setTimerType(Qt.PreciseTimer)
+        self.cruise_timer.timeout.connect(self.finish_cruise)
+
+    def start_cruise(self, reply):
+        self.cruise_reply = reply
+        if self.esc_enabled and b" ESC_LEAD" in self.banner:
+            self.send("CRUISE_WAIT_PRESSURE 1000\n")
+            self.cruise_timer.start(1000)
+        else:
+            self.finish_cruise()
+
+    def finish_cruise(self):
+        if self.cruise_reply:
+            reply, self.cruise_reply = self.cruise_reply, ""
+            self.cruise_started_at = time.monotonic()
+            self.send(reply)
 
     def accept(self):
         self.client = self.server.nextPendingConnection()
@@ -57,6 +77,11 @@ class FakeBoard:
         for response in text.splitlines():
             if response.startswith("SPEED_ARMED "):
                 fields = list(map(int, response.split()[1:]))
+                self.left_limit, self.right_limit = fields[3:5]
+                self.target_mmps = fields[0]
+                self.motor_mode = 2
+            elif response.startswith("SCHEDULE_ARMED 1 "):
+                fields = list(map(int, response.split()[2:]))
                 self.left_limit, self.right_limit = fields[3:5]
                 self.target_mmps = fields[0]
                 self.motor_mode = 2
@@ -79,6 +104,9 @@ class FakeBoard:
                 self.esc_enabled = enabled == "1"
                 self.esc_duty = int(duty) if self.esc_enabled else 500
                 self.send_esc()
+                if not self.esc_enabled and self.cruise_reply:
+                    self.cruise_timer.stop(); self.cruise_reply = ""
+                    self.send("STOPPED pressure\n")
             elif line == "GET_TUNING":
                 self.send("TUNING 1 " + " ".join(map(str,self.tuning)) + "\n")
             elif line.startswith("SET_TUNING "):
@@ -89,14 +117,11 @@ class FakeBoard:
                     self.tuning_saves += 1
                     self.send("TUNING_SAVED 1 " + " ".join(map(str,self.tuning)) + "\n")
             elif line == "ARM_SAVED":
-                self.motor_mode=2
-                self.target_mmps=self.tuning[0]
-                self.left_limit,self.right_limit=self.tuning[3:5]
-                self.send("SCHEDULE_ARMED 1 " + " ".join(map(str,self.tuning)) + "\n")
+                self.start_cruise("SCHEDULE_ARMED 1 " + " ".join(map(str,self.tuning)) + "\n")
             elif line == "ARM" and self.send_arm:
                 self.send("ARMED\n")
             elif line.startswith("ARM_SPEED ") and self.send_arm:
-                self.send("SPEED_ARMED " + " ".join(line.split()[1:]) + "\n")
+                self.start_cruise("SPEED_ARMED " + " ".join(line.split()[1:]) + "\n")
             elif line.startswith("ARM_MANUAL ") and self.send_arm:
                 self.left_limit, self.right_limit = map(int, line.split()[1:])
                 self.motor_mode = 1
@@ -104,6 +129,7 @@ class FakeBoard:
             elif line.startswith("ARM "):
                 self.send("ERROR syntax\n")
             elif line == "DISARM" and self.send_disarm:
+                self.cruise_timer.stop(); self.cruise_reply = ""
                 self.motor_mode = self.motor_left = self.motor_right = 0
                 if b" ESC" in self.banner:
                     self.esc_duty = 500
@@ -133,6 +159,7 @@ class FakeBoard:
         return [tuple(map(int, line.split()[1:])) for line in self.lines if line.startswith("DRIVE ")]
 
     def close(self):
+        self.cruise_timer.stop(); self.cruise_reply = ""
         if self.client:
             self.client.abort()
         self.server.close()
@@ -977,6 +1004,59 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertEqual(self.board.esc_duty, 600)
         self.assertTrue(self.panel._esc_only)
         self.assertFalse(self.panel._armed)
+
+    def prepare_pressure_cruise(self, lead=True):
+        self.board.banner = (b"VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_CHECK "
+                             + (b"ESC_LEAD\n" if lead else b"ESC\n"))
+        self.panel.mode_combo.setCurrentIndex(1)
+        self.connect()
+        self.wait_for(lambda: self.panel._tuning_known and self.panel._board_mode == 0
+                      and self.panel._esc_known and self.panel.cruise_start_button.isEnabled())
+        self.panel.esc_enable_check.click()
+        self.wait_for(lambda: self.panel._esc_enabled and not self.panel._esc_deadline)
+
+    def test_cruise_waits_one_second_with_pressure_on(self):
+        self.prepare_pressure_cruise()
+        requested = time.monotonic()
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: "负压预启动中" in self.panel.status_label.text())
+        self.assertTrue(self.panel._arming)
+        self.assertFalse(self.panel._armed)
+        QTest.qWait(300)
+        self.assertEqual(self.board.motor_mode, 0)
+        self.assertTrue(self.board.esc_enabled)
+        self.wait_for(lambda: self.panel._armed, timeout=1800)
+        self.assertGreaterEqual(self.board.cruise_started_at - requested, 1.0)
+        self.assertTrue(self.panel._esc_enabled)
+
+    def test_space_cancels_pressure_wait_without_late_start(self):
+        self.prepare_pressure_cruise()
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: "负压预启动中" in self.panel.status_label.text())
+        QTest.keyClick(self.panel, Qt.Key_Space)
+        self.wait_for(lambda: not self.panel._arming and not self.panel._disarming and not self.panel._esc_enabled)
+        QTest.qWait(1100)
+        self.assertFalse(self.panel._armed)
+        self.assertEqual(self.board.motor_mode, 0)
+        self.assertFalse(self.board.esc_enabled)
+
+    def test_pressure_off_cancels_cruise_wait(self):
+        self.prepare_pressure_cruise()
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: "负压预启动中" in self.panel.status_label.text())
+        self.panel.esc_enable_check.click()
+        self.wait_for(lambda: not self.panel._arming and not self.panel._esc_enabled)
+        QTest.qWait(1100)
+        self.assertFalse(self.panel._armed)
+        self.assertEqual(self.board.motor_mode, 0)
+
+    def test_old_pressure_firmware_cannot_bypass_start_delay(self):
+        self.prepare_pressure_cruise(lead=False)
+        self.panel.cruise_start_button.click()
+        QTest.qWait(20)
+        self.assertFalse(self.panel._arming)
+        self.assertNotIn("ARM_SAVED", self.board.lines)
+        self.assertIn("更新板端", self.panel.status_label.text())
 
 
 if __name__ == "__main__":

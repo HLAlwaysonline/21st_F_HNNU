@@ -37,6 +37,7 @@ constexpr unsigned kEscPwmDutyMin = 500;
 constexpr unsigned kEscPwmDutyMax = 1000;
 constexpr unsigned kEscPwmDutyIdle = 500; // 启动、关闭负压及失效时的待机信号。
 constexpr unsigned kEscPwmDutyStart = 600; // 上位机首次开启负压的默认占空比6%。
+constexpr unsigned kPressureLeadTimeMs = 1000; // 负压开启时，巡航电机启动前等待1秒。
 
 // 编码器及机械尺寸：轮径单位 m，传动比为编码器转数/车轮转数。
 constexpr int kLeftEncoderForwardSign = -1;

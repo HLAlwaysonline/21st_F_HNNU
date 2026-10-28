@@ -53,6 +53,7 @@ class TeleopPanel(QGroupBox):
         self._service = ""
         self._esc_supported = self._esc_known = False
         self._esc_enabled = self._esc_only = False
+        self._esc_lead = False
         self._esc_deadline = 0.0
         self._active_cruise = False
         self._active_speed_test = False
@@ -365,6 +366,7 @@ class TeleopPanel(QGroupBox):
     def _clear_esc(self) -> None:
         self._esc_supported = self._esc_known = False
         self._esc_enabled = self._esc_only = False
+        self._esc_lead = False
         self._esc_deadline = 0.0
         with QSignalBlocker(self.esc_enable_check):
             self.esc_enable_check.setChecked(False)
@@ -610,8 +612,8 @@ class TeleopPanel(QGroupBox):
         self._refresh_yaw_feedback()
         esc_editable = self._ready and self._esc_supported and self._esc_known and not self._esc_deadline
         self.esc_enable_check.setEnabled(esc_editable)
-        self.esc_duty_spin.setEnabled(esc_editable)
-        self.esc_apply_button.setEnabled(esc_editable and self._esc_enabled)
+        self.esc_duty_spin.setEnabled(esc_editable and not self._arming)
+        self.esc_apply_button.setEnabled(esc_editable and self._esc_enabled and not self._arming)
         manual = self.mode_combo.currentIndex() == 0
         self.setTitle("视觉与负压（两轮电机禁用）" if self._esc_only else
                       "小车遥控（按住行驶，松开停车）" if manual else "自动巡航（板端独立运行）")
@@ -831,6 +833,16 @@ class TeleopPanel(QGroupBox):
             return
         if not self._ready or self._disarming:
             return
+        if cruise and self._esc_supported and self._esc_deadline:
+            self.status_label.setText("请等待负压设置确认后再启动巡航")
+            return
+        if cruise and self.esc_enable_check.isChecked():
+            if not self._esc_lead:
+                self.status_label.setText("板端不支持负压预启动，请更新板端程序后再启动巡航")
+                return
+            if not self._esc_known or not self._esc_enabled:
+                self.status_label.setText("请等待负压开启确认后再启动巡航")
+                return
         if cruise and self._uses_schedule() and (not self._tuning_known or self._tuning_dirty
                 or self._tuning_inflight is not None or self._board_mode != 0):
             self.tuning_label.setText("请先等待参数保存成功，不能用未确认参数启动。")
@@ -946,13 +958,14 @@ class TeleopPanel(QGroupBox):
             if re.fullmatch(r"VH2 READY [0-9]+ [0-9]+ CONTROL_PD(?:_CHECK)?", line):
                 self._drop_connection("板端仍是PWM巡航，请更新为编码器速度闭环版main")
                 return
-            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CONTROL_SPEED_PD|CONTROL_SPEED_PD_CHECK|CONTROL_AUTO_SPEED|CONTROL_AUTO_SPEED_CHECK|CONTROL_AUTO_SPEED_GS(?:_TEST(?:_YAW(?:_ANGLE)?)?)?(?:_CHECK)?))?( ESC(?:_ONLY)?)?", line)
+            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CONTROL_SPEED_PD|CONTROL_SPEED_PD_CHECK|CONTROL_AUTO_SPEED|CONTROL_AUTO_SPEED_CHECK|CONTROL_AUTO_SPEED_GS(?:_TEST(?:_YAW(?:_ANGLE)?)?)?(?:_CHECK)?))?( ESC(?:_ONLY|_LEAD)?)?", line)
             if not match or not 1 <= int(match[1]) <= 10000 or not 100 <= int(match[2]) <= 300:
                 self._drop_connection("不是兼容的遥控服务，请检查板端程序和端口")
                 return
             self.power_spin.setMaximum(int(match[1]))
             self._service = match[3] or ""
             self._esc_only = match[4] == " ESC_ONLY"
+            self._esc_lead = match[4] == " ESC_LEAD"
             if self._service:
                 maximum = min(int(match[1]), 5000)
                 self.left_limit_spin.setMaximum(maximum)
@@ -985,6 +998,19 @@ class TeleopPanel(QGroupBox):
             return
         if self._esc_supported and line.startswith(("ESC_PWM ", "ESC_ERROR ")):
             self._receive_esc(line)
+            return
+        pressure_wait = re.fullmatch(r"CRUISE_WAIT_PRESSURE ([0-9]{1,5})", line)
+        if pressure_wait:
+            if self._disarming:
+                return
+            delay_ms = int(pressure_wait[1])
+            if not (self._arming and self._active_cruise and self._esc_lead
+                    and self._esc_enabled and 1 <= delay_ms <= 10000):
+                self._drop_connection("负压预启动状态异常，已断开")
+                return
+            self._deadline = now + delay_ms / 1000 + self.HANDSHAKE_SECONDS
+            self.status_label.setText(f"负压预启动中，等待 {delay_ms/1000:g} 秒后启动巡航电机；空格可急停")
+            self._refresh_controls()
             return
         if self._uses_schedule() and line.startswith(("TUNING ", "TUNING_SAVED ", "TUNING_ERROR ")):
             self._receive_tuning(line)
@@ -1160,7 +1186,7 @@ class TeleopPanel(QGroupBox):
                       "imu": "IMU无效或过期", "encoder": "编码器异常",
                       "period": "控制周期超限", "control_io": "控制设备读取失败",
                       "control_not_ready": "控制尚未就绪", "gyro_direction": "Z轴方向未确认",
-                      "config": "控制参数非法"}.get(line[8:], line[8:])
+                      "config": "控制参数非法", "pressure": "负压已关闭，预启动已取消"}.get(line[8:], line[8:])
             print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] 板端已停车：{detail}", flush=True)
             self.status_label.setText(f"板端已停车：{detail}；请检查后重新启用")
             if self.speed_test_dialog is not None:

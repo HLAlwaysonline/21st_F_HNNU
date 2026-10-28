@@ -362,5 +362,98 @@ int main(int argc, char** argv)
         assert(!esc_enabled.load() && esc_duty.load() == 500);
     }
     serving.store(false); only_worker.join(); close(only_listener);
+    // 真实板端协议计时：负压领先1秒，不阻塞急停、关闭负压和断连处理。
+    const int lead_listener = teleop::make_listener(0, INADDR_LOOPBACK);
+    assert(lead_listener >= 0);
+    serving.store(true);
+    camera.store(teleop::now_ms());
+    std::atomic<int> starts{0};
+    std::atomic<std::int64_t> started_ms{0};
+    std::atomic<bool> reject_start{false};
+    cruise::Config saved;
+    teleop::ControlServer lead_server(lead_listener, serving, camera, [](int, int) {},
+        [&](const teleop::ControlRequest& request) -> const char* {
+            if (request.action == teleop::CruiseAction::Arm)
+            {
+                if (reject_start.load()) return "imu";
+                started_ms.store(teleop::now_ms());
+                starts.fetch_add(1);
+                esc_left.store(600); esc_right.store(600);
+            }
+            if (request.action == teleop::CruiseAction::Stop) { esc_left.store(0); esc_right.store(0); }
+            return nullptr;
+        }, false, [] { return cruise::MotorState{}; }, [&] { return saved; },
+        [](const cruise::Config&) -> const char* { return nullptr; }, esc_control);
+    std::thread frames([&] {
+        while (serving.load())
+        {
+            camera.store(teleop::now_ms());
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    std::thread lead_worker([&] { lead_server.run(); });
+    const auto hello = [&](Client& client) {
+        assert(client.line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK ESC_LEAD");
+        assert(client.line() == esc_status(false, 500));
+    };
+    const auto enable_pressure = [&](Client& client) {
+        client.send_text("SET_ESC 1 600\n");
+        assert(client.line() == esc_status(true, 600));
+    };
+    {
+        Client client(port_of(lead_listener)); hello(client);
+        client.send_text("ARM_SAVED\n"); // 未开负压，保持直接启动。
+        assert(client.line().compare(0, 17, "SCHEDULE_ARMED 1 ") == 0 && starts.load() == 1);
+        client.send_text("DISARM\n");
+        assert(client.line() == esc_status(false, 500) && client.line() == "DISARMED");
+        enable_pressure(client);
+        const auto requested_ms = teleop::now_ms();
+        client.send_text("ARM_SAVED\n");
+        assert(client.line() == "CRUISE_WAIT_PRESSURE 1000");
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        assert(starts.load() == 1 && esc_enabled.load() && esc_left.load() == 0 && esc_right.load() == 0);
+        client.send_text("GET_ESC\n");
+        assert(client.line() == esc_status(true, 600));
+        assert(client.line().compare(0, 17, "SCHEDULE_ARMED 1 ") == 0);
+        assert(starts.load() == 2 && started_ms.load() - requested_ms >= 1000 && esc_enabled.load());
+        client.send_text("DISARM\n");
+        assert(client.line() == esc_status(false, 500) && client.line() == "DISARMED");
+        enable_pressure(client);
+        client.send_text("ARM_SPEED 1500 400 650 1700 1800 50 2000 4000 0\n");
+        assert(client.line() == "CRUISE_WAIT_PRESSURE 1000");
+        client.send_text("DISARM\n");
+        assert(client.line() == esc_status(false, 500) && client.line() == "DISARMED");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        assert(starts.load() == 2 && !esc_enabled.load() && esc_left.load() == 0);
+        enable_pressure(client);
+        client.send_text("ARM_SAVED\n");
+        assert(client.line() == "CRUISE_WAIT_PRESSURE 1000");
+        client.send_text("SET_ESC 0 600\n");
+        assert(client.line() == esc_status(false, 500) && client.line() == "STOPPED pressure");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        assert(starts.load() == 2 && !esc_enabled.load());
+        enable_pressure(client);
+        reject_start.store(true);
+        client.send_text("ARM_SAVED\n");
+        assert(client.line() == "CRUISE_WAIT_PRESSURE 1000");
+        assert(client.line() == esc_status(false, 500) && client.line() == "STOPPED imu");
+        assert(starts.load() == 2 && !esc_enabled.load());
+        reject_start.store(false);
+        enable_pressure(client);
+        client.send_text("ARM_SAVED\n");
+        assert(client.line() == "CRUISE_WAIT_PRESSURE 1000");
+        client.hangup();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        assert(starts.load() == 2 && !esc_enabled.load());
+    }
+    {
+        Client client(port_of(lead_listener)); hello(client);
+        enable_pressure(client);
+        client.send_text("ARM_SAVED\n");
+        assert(client.line() == "CRUISE_WAIT_PRESSURE 1000");
+        serving.store(false); lead_worker.join(); frames.join();
+        assert(starts.load() == 2 && !esc_enabled.load() && esc_left.load() == 0 && esc_right.load() == 0);
+    }
+    close(lead_listener);
     std::cout << "PASS: arm, fragmentation, watchdog, exclusive owner, validation, sequence, shutdown; ESC limits, malformed input, disarm, timeout and disconnect reset\n";
 }
