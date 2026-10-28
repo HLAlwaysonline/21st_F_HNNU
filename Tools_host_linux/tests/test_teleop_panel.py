@@ -41,6 +41,8 @@ class FakeBoard:
         self.esc_limits = (500, 1000)
         self.esc_start = 600
         self.esc_enabled = False
+        self.esc_error = None
+        self.reply_esc = True
         self.cruise_reply = ""
         self.cruise_started_at = 0.0
         self.cruise_timer = QTimer(self.server)
@@ -100,10 +102,14 @@ class FakeBoard:
             if line == "GET_ESC":
                 self.send_esc()
             elif line.startswith("SET_ESC "):
+                if self.esc_error:
+                    self.send("ESC_ERROR " + self.esc_error + "\n")
+                    continue
                 _, enabled, duty = line.split()
                 self.esc_enabled = enabled == "1"
                 self.esc_duty = int(duty) if self.esc_enabled else 500
-                self.send_esc()
+                if self.reply_esc:
+                    self.send_esc()
                 if not self.esc_enabled and self.cruise_reply:
                     self.cruise_timer.stop(); self.cruise_reply = ""
                     self.send("STOPPED pressure\n")
@@ -885,36 +891,37 @@ class TeleopPanelTests(unittest.TestCase):
 
 
     def test_esc_default_apply_stop_disconnect(self):
-        self.assertFalse(self.panel.esc_apply_button.isEnabled())
+        self.assertFalse(self.panel.esc_test_dialog.apply_button.isEnabled())
         self.board.banner = b"VH2 READY 1600 300 ESC\n"
         self.connect()
         self.wait_for(lambda: self.panel._esc_known)
-        self.assertEqual((self.panel.esc_duty_spin.minimum(), self.panel.esc_duty_spin.maximum()), (5, 10))
-        self.assertEqual(self.panel.esc_duty_spin.value(), 6)
-        self.assertFalse(self.panel.esc_enable_check.isChecked())
-        self.assertFalse(self.panel.esc_apply_button.isEnabled())
-        self.panel.esc_enable_check.click()
+        self.panel.esc_test_button.click()
+        self.assertEqual((self.panel.esc_test_dialog.duty_spin.minimum(), self.panel.esc_test_dialog.duty_spin.maximum()), (5, 10))
+        self.assertEqual(self.panel.esc_test_dialog.duty_spin.value(), 6)
+        self.assertFalse(self.panel.esc_test_dialog.enable_check.isChecked())
+        self.assertFalse(self.panel.esc_test_dialog.apply_button.isEnabled())
+        self.panel.esc_test_dialog.enable_check.click()
         self.wait_for(lambda: "SET_ESC 1 600" in self.board.lines and not self.panel._esc_deadline)
-        self.assertIn("6.00%", self.panel.esc_status_label.text())
-        self.assertIn("1200 μs", self.panel.esc_status_label.text())
-        self.panel.esc_duty_spin.setValue(7.5)
-        self.panel.esc_apply_button.click()
+        self.assertIn("6.00%", self.panel.esc_test_dialog.status_label.text())
+        self.assertIn("1200 μs", self.panel.esc_test_dialog.status_label.text())
+        self.panel.esc_test_dialog.duty_spin.setValue(7.5)
+        self.panel.esc_test_dialog.apply_button.click()
         self.wait_for(lambda: "SET_ESC 1 750" in self.board.lines and not self.panel._esc_deadline)
-        self.assertIn("7.50%", self.panel.esc_status_label.text())
-        self.assertIn("1500 μs", self.panel.esc_status_label.text())
+        self.assertIn("7.50%", self.panel.esc_test_dialog.status_label.text())
+        self.assertIn("1500 μs", self.panel.esc_test_dialog.status_label.text())
         self.assertNotIn("ARM", self.board.lines)
-        self.panel.esc_enable_check.click()
+        self.panel.esc_test_dialog.enable_check.click()
         self.wait_for(lambda: "SET_ESC 0 750" in self.board.lines and not self.panel._esc_deadline)
         self.assertFalse(self.board.esc_enabled)
         self.assertEqual(self.board.esc_duty, 500)
-        self.assertFalse(self.panel.esc_apply_button.isEnabled())
-        self.panel.esc_enable_check.click()
+        self.assertFalse(self.panel.esc_test_dialog.apply_button.isEnabled())
+        self.panel.esc_test_dialog.enable_check.click()
         self.wait_for(lambda: self.board.esc_enabled and not self.panel._esc_deadline)
         self.panel.stop_button.click()
-        self.wait_for(lambda: "DISARM" in self.board.lines and not self.panel.esc_enable_check.isChecked())
+        self.wait_for(lambda: "DISARM" in self.board.lines and not self.panel.esc_test_dialog.enable_check.isChecked())
         self.assertEqual(self.board.esc_duty, 500)
         self.panel._drop_connection("test")
-        self.assertFalse(self.panel.esc_apply_button.isEnabled())
+        self.assertFalse(self.panel.esc_test_dialog.apply_button.isEnabled())
         self.assertFalse(self.panel._esc_known)
 
     def test_esc_uses_board_range_and_rejects_bad_feedback(self):
@@ -923,19 +930,21 @@ class TeleopPanelTests(unittest.TestCase):
         self.board.esc_duty = 600
         self.connect()
         self.wait_for(lambda: self.panel._esc_known)
-        self.assertEqual((self.panel.esc_duty_spin.minimum(), self.panel.esc_duty_spin.maximum()), (6, 9))
+        self.panel.esc_test_button.click()
+        self.assertEqual((self.panel.esc_test_dialog.duty_spin.minimum(), self.panel.esc_test_dialog.duty_spin.maximum()), (6, 9))
         self.panel._receive_esc("ESC_PWM 50 600 900 600 1 1000")
         self.assertFalse(self.panel._ready)
-        self.assertFalse(self.panel.esc_apply_button.isEnabled())
+        self.assertFalse(self.panel.esc_test_dialog.apply_button.isEnabled())
 
     def test_space_stops_pressure_without_wheel_arm_from_any_control(self):
         self.board.banner = b"VH2 READY 1600 300 ESC_ONLY\n"
         self.connect()
         self.wait_for(lambda: self.panel._esc_known)
-        for widget in (self.panel, self.panel.esc_duty_spin.lineEdit(), self.panel.esc_enable_check):
+        self.panel.esc_test_button.click()
+        for widget in (self.panel, self.panel.esc_test_dialog.duty_spin.lineEdit(), self.panel.esc_test_dialog.enable_check):
             with self.subTest(focus=type(widget).__name__):
                 if not self.panel._esc_enabled:
-                    self.panel.esc_enable_check.click()
+                    self.panel.esc_test_dialog.enable_check.click()
                     self.wait_for(lambda: self.panel._esc_enabled and not self.panel._esc_deadline)
                 self.assertFalse(self.panel._armed)
                 before = self.board.lines.count("DISARM")
@@ -945,28 +954,24 @@ class TeleopPanelTests(unittest.TestCase):
                               and not self.panel._disarming and not self.panel._esc_enabled)
                 self.assertFalse(self.board.esc_enabled)
                 self.assertEqual(self.board.esc_duty, 500)
-                self.assertFalse(self.panel.esc_enable_check.isChecked())
+                self.assertFalse(self.panel.esc_test_dialog.enable_check.isChecked())
 
     def test_space_stops_wheels_and_pressure_together(self):
-        self.board.banner = b"VH2 READY 1600 300 ESC\n"
-        self.arm()
-        self.wait_for(lambda: self.panel._esc_known)
-        self.panel.esc_enable_check.click()
-        self.wait_for(lambda: self.panel._esc_enabled and not self.panel._esc_deadline)
-        self.panel.setFocus()
-        self.press(Qt.Key_W)
-        self.wait_for(lambda: self.board.motor_left > 0 and self.board.motor_right > 0)
-        self.press(Qt.Key_Space)
+        self.prepare_pressure_cruise()
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: self.panel._armed, timeout=1800)
+        self.board.motor_left = self.board.motor_right = 600
+        QTest.keyClick(self.panel, Qt.Key_Space)
         self.wait_for(lambda: not self.panel._disarming and not self.panel._esc_enabled)
         self.assertFalse(self.panel._armed)
-        self.assertFalse(self.board.esc_enabled)
         self.assertEqual((self.board.motor_left, self.board.motor_right, self.board.esc_duty), (0, 0, 500))
 
     def test_space_cancels_pressure_enable_before_confirmation(self):
         self.board.banner = b"VH2 READY 1600 300 ESC_ONLY\n"
         self.connect()
         self.wait_for(lambda: self.panel._esc_known)
-        self.panel.esc_enable_check.click()
+        self.panel.esc_test_button.click()
+        self.panel.esc_test_dialog.enable_check.click()
         self.assertTrue(self.panel._esc_deadline)
         self.assertFalse(self.panel._esc_enabled)
         QTest.keyClick(self.panel, Qt.Key_Space)
@@ -974,22 +979,24 @@ class TeleopPanelTests(unittest.TestCase):
                       and not self.panel._esc_enabled)
         self.assertFalse(self.board.esc_enabled)
         self.assertEqual(self.board.esc_duty, 500)
-        self.assertFalse(self.panel.esc_enable_check.isChecked())
+        self.assertFalse(self.panel.esc_test_dialog.enable_check.isChecked())
 
     def test_esc_confirmation_timeout_disables_control(self):
         self.board.banner = b"VH2 READY 1600 300 ESC\n"
         self.connect()
         self.wait_for(lambda: self.panel._esc_known)
+        self.panel.esc_test_button.click()
         self.panel._esc_deadline = time.monotonic() - 1
         self.panel._tick()
         self.assertFalse(self.panel._ready)
-        self.assertFalse(self.panel.esc_apply_button.isEnabled())
+        self.assertFalse(self.panel.esc_test_dialog.apply_button.isEnabled())
 
     def test_default_main_allows_pressure_but_cannot_arm_wheels(self):
         self.board.banner = b"VH2 READY 1600 300 ESC_ONLY\n"
         self.panel.mode_combo.setCurrentIndex(1)
         self.connect()
         self.wait_for(lambda: self.panel._esc_known)
+        self.panel.esc_test_button.click()
         self.assertFalse(self.panel.arm_button.isEnabled())
         self.assertFalse(self.panel.mode_combo.isEnabled())
         self.assertFalse(self.panel.cruise_controls.isVisible())
@@ -998,8 +1005,8 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertNotIn("请更新程序", self.panel.yaw_label.text())
         self.panel._toggle_arm()
         self.assertNotIn("ARM", self.board.lines)
-        self.assertTrue(self.panel.esc_enable_check.isEnabled())
-        self.panel.esc_enable_check.click()
+        self.assertTrue(self.panel.esc_test_dialog.enable_check.isEnabled())
+        self.panel.esc_test_dialog.enable_check.click()
         self.wait_for(lambda: self.board.esc_enabled and not self.panel._esc_deadline)
         self.assertEqual(self.board.esc_duty, 600)
         self.assertTrue(self.panel._esc_only)
@@ -1012,8 +1019,10 @@ class TeleopPanelTests(unittest.TestCase):
         self.connect()
         self.wait_for(lambda: self.panel._tuning_known and self.panel._board_mode == 0
                       and self.panel._esc_known and self.panel.cruise_start_button.isEnabled())
-        self.panel.esc_enable_check.click()
-        self.wait_for(lambda: self.panel._esc_enabled and not self.panel._esc_deadline)
+        self.panel.cruise_pressure_check.click()
+        QTest.qWait(20)
+        self.assertFalse(self.board.esc_enabled)
+        self.assertFalse(any(line.startswith("SET_ESC ") for line in self.board.lines))
 
     def test_cruise_waits_one_second_with_pressure_on(self):
         self.prepare_pressure_cruise()
@@ -1044,7 +1053,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.prepare_pressure_cruise()
         self.panel.cruise_start_button.click()
         self.wait_for(lambda: "负压预启动中" in self.panel.status_label.text())
-        self.panel.esc_enable_check.click()
+        self.panel.cruise_pressure_check.click()
         self.wait_for(lambda: not self.panel._arming and not self.panel._esc_enabled)
         QTest.qWait(1100)
         self.assertFalse(self.panel._armed)
@@ -1057,6 +1066,105 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(self.panel._arming)
         self.assertNotIn("ARM_SAVED", self.board.lines)
         self.assertIn("更新板端", self.panel.status_label.text())
+
+    def test_unchecked_pressure_starts_cruise_without_one_second_wait(self):
+        self.prepare_pressure_cruise()
+        self.panel.cruise_pressure_check.click()
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: self.panel._armed)
+        self.assertIn("SET_ESC 0 600", self.board.lines)
+        self.assertFalse(self.board.esc_enabled)
+        self.assertFalse(self.board.cruise_timer.isActive())
+        self.assertLess(self.board.lines.index("SET_ESC 0 600"), self.board.lines.index("ARM_SAVED"))
+
+    def test_cruise_uses_default_pressure_instead_of_standalone_test_duty(self):
+        self.prepare_pressure_cruise()
+        self.panel.esc_test_button.click()
+        self.panel.esc_test_dialog.duty_spin.setValue(9)
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: "负压预启动中" in self.panel.status_label.text())
+        self.assertEqual(self.board.esc_duty, 600)
+        self.assertFalse(self.panel.esc_test_dialog.enable_check.isEnabled())
+        self.assertFalse(self.panel.esc_test_dialog.apply_button.isEnabled())
+        self.panel.esc_test_dialog.close()  # 关闭未运行独立测试的窗口不应取消巡航。
+        self.wait_for(lambda: self.panel._armed, timeout=1800)
+        self.assertTrue(self.board.esc_enabled)
+
+    def test_space_before_pressure_confirmation_never_sends_cruise_arm(self):
+        self.prepare_pressure_cruise()
+        self.board.reply_esc = False
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: self.board.esc_enabled)
+        self.assertTrue(self.panel._pending_cruise)
+        self.assertNotIn("ARM_SAVED", self.board.lines)
+        QTest.keyClick(self.panel.cruise_pressure_check, Qt.Key_Space)
+        self.wait_for(lambda: not self.panel._arming and not self.panel._disarming)
+        self.board.send("ESC_PWM 50 500 1000 600 1 600\n")  # 急停前的迟到确认不能续发ARM。
+        self.board.send_esc()
+        QTest.qWait(1100)
+        self.assertNotIn("ARM_SAVED", self.board.lines)
+        self.assertFalse(self.board.esc_enabled)
+        self.assertFalse(self.panel._armed)
+
+    def test_rejected_pressure_setup_cancels_cruise_before_arm(self):
+        self.prepare_pressure_cruise()
+        self.board.esc_error = "range"
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: "DISARM" in self.board.lines and not self.panel._disarming)
+        self.assertNotIn("ARM_SAVED", self.board.lines)
+        self.assertFalse(self.board.esc_enabled)
+        self.assertFalse(self.panel._pending_cruise)
+
+    def test_standalone_esc_test_is_separate_and_blocks_wheel_start(self):
+        self.prepare_pressure_cruise()
+        self.panel.esc_test_button.click()
+        dialog = self.panel.esc_test_dialog
+        self.assertTrue(dialog.isWindow())
+        self.assertTrue(dialog.isVisible())
+        self.assertFalse(self.board.esc_enabled)  # 打开二级窗口不输出。
+        self.assertIs(dialog.duty_spin.window(), dialog)
+        self.assertIs(self.panel.cruise_pressure_check.window(), self.window)
+        dialog.enable_check.click()
+        self.wait_for(lambda: self.board.esc_enabled and not self.panel._esc_deadline)
+        self.assertFalse(self.panel.cruise_start_button.isEnabled())
+        self.assertFalse(self.panel.speed_test_button.isEnabled())
+        self.assertFalse(self.panel.yaw_test_button.isEnabled())
+        self.panel._toggle_arm(True)
+        self.assertNotIn("ARM_SAVED", self.board.lines)
+        self.assertEqual(self.board.motor_mode, 0)
+        dialog.close()
+        self.wait_for(lambda: not self.panel._disarming and not self.panel._esc_enabled)
+        self.assertEqual(self.board.esc_duty, 500)
+        self.panel.esc_test_button.click()
+        QTest.qWait(20)
+        self.assertFalse(self.board.esc_enabled)  # 重开测试窗口不会自动恢复。
+        self.assertTrue(self.panel.cruise_pressure_check.isChecked())
+
+    def test_closing_test_window_cancels_pending_esc_enable(self):
+        self.board.banner = b"VH2 READY 1600 300 ESC_ONLY\n"
+        self.connect()
+        self.wait_for(lambda: self.panel._esc_known)
+        self.panel.esc_test_button.click()
+        self.panel.esc_test_dialog.enable_check.click()
+        self.assertTrue(self.panel._esc_deadline)
+        self.panel.esc_test_dialog.close()
+        self.wait_for(lambda: "DISARM" in self.board.lines and not self.panel._disarming)
+        self.assertFalse(self.board.esc_enabled)
+        self.assertEqual(self.board.motor_mode, 0)
+
+    def test_close_stops_test_even_if_disable_is_rejected(self):
+        self.board.banner = b"VH2 READY 1600 300 ESC_ONLY\n"
+        self.connect()
+        self.wait_for(lambda: self.panel._esc_known)
+        self.panel.esc_test_button.click()
+        self.panel.esc_test_dialog.enable_check.click()
+        self.wait_for(lambda: self.board.esc_enabled and not self.panel._esc_deadline)
+        self.board.esc_error = "range"
+        self.panel.esc_test_dialog.enable_check.click()
+        self.panel.esc_test_dialog.close()  # 关闭输出还没确认时，关闭窗口仍必须发送急停。
+        self.wait_for(lambda: "DISARM" in self.board.lines and not self.panel._disarming)
+        self.assertFalse(self.board.esc_enabled)
+        self.assertFalse(self.panel._esc_test_active)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QTextEdit,
     QVBoxLayout, QWidget,
 )
+from esc_pwm_dialog import EscPwmDialog
 from speed_loop_dialog import SpeedLoopDialog
 from yaw_loop_dialog import YawLoopDialog
 
@@ -55,6 +56,9 @@ class TeleopPanel(QGroupBox):
         self._esc_enabled = self._esc_only = False
         self._esc_lead = False
         self._esc_deadline = 0.0
+        self._esc_test_active = False
+        self._pending_cruise = ""
+        self._esc_start_duty = 600
         self._active_cruise = False
         self._active_speed_test = False
         self._active_yaw_test = False
@@ -204,22 +208,16 @@ class TeleopPanel(QGroupBox):
         layout.addLayout(limits_row)
 
         esc_row = QHBoxLayout()
-        self.esc_enable_check = QCheckBox("开启负压")
-        self.esc_enable_check.clicked.connect(self._apply_esc)
-        self.esc_duty_spin = QDoubleSpinBox()
-        self.esc_duty_spin.setRange(5.0, 10.0)  # 连接后以板端公布范围为准。
-        self.esc_duty_spin.setDecimals(2)
-        self.esc_duty_spin.setSingleStep(0.1)
-        self.esc_duty_spin.setValue(6.0)
-        self.esc_duty_spin.setSuffix(" %")
-        self.esc_apply_button = QPushButton("应用负压占空比")
-        self.esc_apply_button.clicked.connect(self._apply_esc)
-        self.esc_status_label = QLabel("负压：未连接；启动默认关闭，开启默认6%")
-        self.esc_status_label.setWordWrap(True)
-        for widget in (self.esc_enable_check, QLabel("负压占空比"), self.esc_duty_spin,
-                       self.esc_apply_button, self.esc_status_label):
-            esc_row.addWidget(widget)
+        self.cruise_pressure_check = QCheckBox("巡航时启用负压（先运行1秒）")
+        self.cruise_pressure_check.setToolTip("勾选只选择巡航流程；点击启动巡航后才开启负压，默认6%。")
+        self.cruise_pressure_check.clicked.connect(self._pressure_option_changed)
+        self.esc_test_button = QPushButton("电调独立测试…")
+        self.esc_test_button.clicked.connect(self.open_esc_test)
+        esc_row.addWidget(self.cruise_pressure_check)
+        esc_row.addWidget(self.esc_test_button)
+        esc_row.addStretch()
         layout.addLayout(esc_row)
+        self.esc_test_dialog = EscPwmDialog(self)
         self.yaw_label = QLabel("角速度 °/s：目标 — / 实测 —（未连接）")
         self.yaw_label.setWordWrap(True)
         self.yaw_label.setToolTip("板端陀螺仪角速度，右转为正；约10次/秒刷新，超过0.5秒无有效样本即隐藏旧值。")
@@ -322,22 +320,39 @@ class TeleopPanel(QGroupBox):
     def _uses_schedule(self) -> bool:
         return self._service.startswith("CONTROL_AUTO_SPEED_GS")
 
-    def _apply_esc(self) -> None:
-        if not (self._ready and self._esc_supported and self._esc_known) or self._esc_deadline:
-            return
-        duty = round(self.esc_duty_spin.value() * 100)
-        enabled = int(self.esc_enable_check.isChecked())
-        if self._write(f"SET_ESC {enabled} {duty}\n"):
-            self._esc_deadline = time.monotonic() + 3
-            self.esc_status_label.setText("负压：等待板端确认…")
+    def open_esc_test(self) -> None:
+        self.esc_test_dialog.show()
+        self.esc_test_dialog.raise_()
         self._refresh_controls()
+
+    def _pressure_option_changed(self) -> None:
+        if self._active_cruise and (self._arming or self._armed):
+            self.disarm("负压巡航选项已取消，本次巡航已停止", force=True)
+
+    def _set_esc(self, enabled: bool, duty: int) -> None:
+        if self._write(f"SET_ESC {int(enabled)} {duty}\n"):
+            self._esc_deadline = time.monotonic() + 3
+            self.esc_test_dialog.status_label.setText("电调：等待板端确认…")
+        self._refresh_controls()
+
+    def _apply_esc(self) -> None:
+        if (not (self._ready and self._esc_supported and self._esc_known)
+                or self._esc_deadline or self._armed or self._arming or self._disarming
+                or (self._service and self._board_mode != 0) or not self.esc_test_dialog.isVisible()):
+            return
+        enabled = self.esc_test_dialog.enable_check.isChecked()
+        self._esc_test_active = self._esc_test_active or enabled  # 关闭确认前仍由测试窗口负责急停。
+        self._set_esc(enabled, round(self.esc_test_dialog.duty_spin.value() * 100))
 
     def _receive_esc(self, line: str) -> None:
         if line.startswith("ESC_ERROR "):
             self._esc_deadline = 0.0
-            with QSignalBlocker(self.esc_enable_check):
-                self.esc_enable_check.setChecked(self._esc_enabled)
-            self.esc_status_label.setText("负压：板端拒绝设置（" + line[10:] + "）")
+            self._esc_test_active = self._esc_enabled
+            with QSignalBlocker(self.esc_test_dialog.enable_check):
+                self.esc_test_dialog.enable_check.setChecked(self._esc_test_active and self._esc_enabled)
+            self.esc_test_dialog.status_label.setText("负压：板端拒绝设置（" + line[10:] + "）")
+            if self._pending_cruise:
+                self.disarm("负压设置被拒绝，巡航已取消", force=True)
             self._refresh_controls()
             return
         match = re.fullmatch(r"ESC_PWM ([0-9]{1,6}) ([0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5}) ([01]) ([0-9]{1,5})", line)
@@ -351,16 +366,28 @@ class TeleopPanel(QGroupBox):
         first_status = not self._esc_known
         self._esc_known = True
         self._esc_enabled = bool(enabled)
+        self._esc_start_duty = start
+        if not enabled:
+            self._esc_test_active = False
         self._esc_deadline = 0.0
-        with QSignalBlocker(self.esc_enable_check):
-            self.esc_enable_check.setChecked(self._esc_enabled)
-        with QSignalBlocker(self.esc_duty_spin):
-            self.esc_duty_spin.setRange(lower / 100, upper / 100)
+        with QSignalBlocker(self.esc_test_dialog.enable_check):
+            self.esc_test_dialog.enable_check.setChecked(self._esc_test_active and self._esc_enabled)
+        with QSignalBlocker(self.esc_test_dialog.duty_spin):
+            self.esc_test_dialog.duty_spin.setRange(lower / 100, upper / 100)
             if enabled or first_status:
-                self.esc_duty_spin.setValue((duty if enabled else start) / 100)
-        self.esc_status_label.setText(
+                self.esc_test_dialog.duty_spin.setValue((duty if enabled else start) / 100)
+        self.esc_test_dialog.status_label.setText(
             f"负压{'已开启' if enabled else '已关闭'} · 板端已设 {duty/100:.2f}% · {frequency} Hz · 高电平 {duty*100/frequency:.0f} μs"
             f" · 范围 {lower/100:g}%～{upper/100:g}%（本次运行）")
+        if self._pending_cruise:
+            request, self._pending_cruise = self._pending_cruise, ""
+            expected_enabled, expected_duty = self._cruise_esc_target
+            if self._esc_enabled != expected_enabled or (enabled and duty != expected_duty):
+                self.disarm("负压状态与巡航请求不一致，已取消启动", force=True)
+            elif self._arming and self._active_cruise and not self._disarming:
+                self._deadline = time.monotonic() + self.HANDSHAKE_SECONDS
+                if self._write(request):
+                    self.status_label.setText("负压设置已确认，等待板端启动巡航…")
         self._refresh_controls()
 
     def _clear_esc(self) -> None:
@@ -368,9 +395,11 @@ class TeleopPanel(QGroupBox):
         self._esc_enabled = self._esc_only = False
         self._esc_lead = False
         self._esc_deadline = 0.0
-        with QSignalBlocker(self.esc_enable_check):
-            self.esc_enable_check.setChecked(False)
-        self.esc_status_label.setText("负压：连接已断开，输出状态未知")
+        self._esc_test_active = False
+        self._pending_cruise = ""
+        with QSignalBlocker(self.esc_test_dialog.enable_check):
+            self.esc_test_dialog.enable_check.setChecked(False)
+        self.esc_test_dialog.status_label.setText("负压：连接已断开，输出状态未知")
 
     def open_speed_test(self) -> None:
         if self.speed_test_dialog is None:
@@ -395,7 +424,7 @@ class TeleopPanel(QGroupBox):
         self._refresh_controls()
 
     def start_yaw_test(self, values) -> None:
-        if (not self._ready or "_ANGLE" not in self._service or self._arming or self._disarming
+        if (self._esc_test_active or self._esc_deadline or not self._ready or "_ANGLE" not in self._service or self._arming or self._disarming
                 or self._board_mode != 0 or self._armed or not self._tuning_known or self._tuning_dirty
                 or self._tuning_inflight is not None):
             self.yaw_test_dialog.status_label.setText("请连接支持角度保持测试的新版板端、停车并等待参数同步完成。")
@@ -414,7 +443,7 @@ class TeleopPanel(QGroupBox):
         self._refresh_controls()
 
     def start_speed_test(self, values) -> None:
-        if (not self._ready or "_GS_TEST" not in self._service or self._disarming or self._arming
+        if (self._esc_test_active or self._esc_deadline or not self._ready or "_GS_TEST" not in self._service or self._disarming or self._arming
                 or self._active_cruise and self._armed or self._board_mode not in (0, 3)
                 or not self._tuning_known or not self._active_speed_test and self._tuning_dirty
                 or self._tuning_inflight is not None or self._armed and not self._active_speed_test):
@@ -611,9 +640,16 @@ class TeleopPanel(QGroupBox):
     def _refresh_controls(self) -> None:
         self._refresh_yaw_feedback()
         esc_editable = self._ready and self._esc_supported and self._esc_known and not self._esc_deadline
-        self.esc_enable_check.setEnabled(esc_editable)
-        self.esc_duty_spin.setEnabled(esc_editable and not self._arming)
-        self.esc_apply_button.setEnabled(esc_editable and self._esc_enabled and not self._arming)
+        idle = not (self._armed or self._arming or self._disarming) and self._board_mode in (None, 0)
+        test_editable = esc_editable and idle and (not self._service or self._board_mode == 0)
+        self.esc_test_dialog.enable_check.setEnabled(test_editable)
+        self.esc_test_dialog.duty_spin.setEnabled(test_editable)
+        self.esc_test_dialog.apply_button.setEnabled(test_editable and self._esc_test_active and self._esc_enabled)
+        self.esc_test_dialog.stop_button.setEnabled(self._ready and self._esc_test_active and not self._disarming)
+        self.esc_test_button.setEnabled(not (self._armed or self._arming or self._disarming))
+        self.cruise_pressure_check.setEnabled(not self._esc_only and not self._disarming
+            and (idle or self._active_cruise and self.cruise_pressure_check.isChecked()))
+        wheels_available = not (self._esc_test_active or self._esc_deadline)
         manual = self.mode_combo.currentIndex() == 0
         self.setTitle("视觉与负压（两轮电机禁用）" if self._esc_only else
                       "小车遥控（按住行驶，松开停车）" if manual else "自动巡航（板端独立运行）")
@@ -623,7 +659,7 @@ class TeleopPanel(QGroupBox):
         self.host_edit.setEnabled(not connected)
         self.port_spin.setEnabled(not connected)
         self.power_spin.setEnabled(manual and not self._esc_only and not (self._armed or self._arming))
-        self.arm_button.setEnabled(manual and not self._esc_only and self._ready and not self._disarming and not (self._active_speed_test or self._active_yaw_test))
+        self.arm_button.setEnabled((wheels_available or self._armed or self._arming) and manual and not self._esc_only and self._ready and not self._disarming and not (self._active_speed_test or self._active_yaw_test))
         self.mode_combo.setEnabled(not self._esc_only and not (self._active_speed_test or self._active_yaw_test))
         self.arm_button.setText("停用 WASD" if self._armed or self._arming else "启用 WASD")
         for button in self.direction_buttons.values():
@@ -644,15 +680,16 @@ class TeleopPanel(QGroupBox):
         self.cruise_start_button.setEnabled(
             not manual and self._service.startswith("CONTROL_AUTO_SPEED") and self._ready and not self._disarming
             and not (self._active_speed_test or self._active_yaw_test)
+            and (wheels_available or self._armed or self._arming)
             and (not self._uses_schedule() or self._armed or (self._tuning_known and not self._tuning_dirty
                  and self._tuning_inflight is None and self._board_mode == 0)))
         self.tuning_save_button.setEnabled(self._ready and self._uses_schedule() and self._board_mode == 0
             and not (self._armed or self._arming or self._disarming) and self._tuning_inflight is None)
-        self.speed_test_button.setEnabled(not self._esc_only and not (self._armed or self._arming or self._disarming))
-        self.yaw_test_button.setEnabled(not self._esc_only and not (self._armed or self._arming or self._disarming))
+        self.speed_test_button.setEnabled(wheels_available and not self._esc_only and not (self._armed or self._arming or self._disarming))
+        self.yaw_test_button.setEnabled(wheels_available and not self._esc_only and not (self._armed or self._arming or self._disarming))
         if self.yaw_test_dialog is not None:
             dialog = self.yaw_test_dialog
-            dialog.apply_button.setEnabled(self._ready and "_ANGLE" in self._service
+            dialog.apply_button.setEnabled(wheels_available and self._ready and "_ANGLE" in self._service
                 and not (self._arming or self._armed or self._disarming) and self._board_mode == 0
                 and self._tuning_inflight is None
                 and self._tuning_known and not self._tuning_dirty)
@@ -668,7 +705,7 @@ class TeleopPanel(QGroupBox):
             if self._ready and "_ANGLE" not in self._service:
                 dialog.status_label.setText("此板端版本不支持角度保持测试，请更新板端程序；启动禁用。")
         if self.speed_test_dialog is not None:
-            self.speed_test_dialog.apply_button.setEnabled(self._ready and "_GS_TEST" in self._service
+            self.speed_test_dialog.apply_button.setEnabled(wheels_available and self._ready and "_GS_TEST" in self._service
                 and not (self._arming or self._disarming) and self._board_mode in (0, 3)
                 and not (self._armed and not self._active_speed_test) and self._tuning_inflight is None
                 and self._tuning_known and (self._active_speed_test or not self._tuning_dirty))
@@ -833,14 +870,14 @@ class TeleopPanel(QGroupBox):
             return
         if not self._ready or self._disarming:
             return
-        if cruise and self._esc_supported and self._esc_deadline:
-            self.status_label.setText("请等待负压设置确认后再启动巡航")
+        if self._esc_test_active or self._esc_deadline:
+            self.status_label.setText("请先停止电调测试并等待板端确认，再启动车轮")
             return
-        if cruise and self.esc_enable_check.isChecked():
+        if cruise and self.cruise_pressure_check.isChecked():
             if not self._esc_lead:
                 self.status_label.setText("板端不支持负压预启动，请更新板端程序后再启动巡航")
                 return
-            if not self._esc_known or not self._esc_enabled:
+            if not self._esc_known:
                 self.status_label.setText("请等待负压开启确认后再启动巡航")
                 return
         if cruise and self._uses_schedule() and (not self._tuning_known or self._tuning_dirty
@@ -867,12 +904,20 @@ class TeleopPanel(QGroupBox):
         if cruise and self._uses_schedule():
             self._requested_tuning = self._tuning_values()
             request = "ARM_SAVED\n"
-        if self._write(request):
+        if cruise and self._esc_supported:
+            self._pending_cruise = request
+            self._cruise_esc_target = (self.cruise_pressure_check.isChecked(), self._esc_start_duty)
+            self._deadline = 0.0  # 先由电调确认超时保护，确认后才发送巡航命令。
+            self._set_esc(*self._cruise_esc_target)
+            self.status_label.setText("正在设置巡航负压，等待板端确认…")
+        elif self._write(request):
             self.status_label.setText("正在启用，等待板端确认…")
         self._refresh_controls()
 
     def disarm(self, reason: str = "遥控已停用", force: bool = False) -> None:
-        was_active = self._armed or self._arming or (force and self._ready)
+        self._pending_cruise = ""
+        was_active = self._armed or self._arming or self._esc_test_active or (force and self._ready)
+        self._esc_test_active = False
         if was_active:
             print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] {reason}", flush=True)
         self._clear_inputs()
@@ -981,7 +1026,7 @@ class TeleopPanel(QGroupBox):
             self._esc_supported = bool(match[4])
             self._esc_known = False
             self._esc_deadline = now + 3 if self._esc_supported else 0.0
-            self.esc_status_label.setText("负压：等待板端开关状态和范围…" if self._esc_supported
+            self.esc_test_dialog.status_label.setText("负压：等待板端开关状态和范围…" if self._esc_supported
                                           else "负压：当前板端版本不支持")
             if self._uses_schedule():
                 with QSignalBlocker(self.turn_kp_spin):
@@ -1144,6 +1189,8 @@ class TeleopPanel(QGroupBox):
                 self.status_label.setText("板端自主巡航已启动；上位机仅观察，网络延迟不参与控制")
             self._refresh_controls()
         elif line == "DISARMED":
+            self._pending_cruise = ""
+            self._esc_test_active = False
             if self._active_yaw_test and self.yaw_test_dialog is not None:
                 self.yaw_test_dialog.status_label.setText("板端已确认停止角度保持、PWM清零；巡航保存参数未改变。")
             if self._active_speed_test and self.speed_test_dialog is not None:
@@ -1174,6 +1221,8 @@ class TeleopPanel(QGroupBox):
                 if self._armed and seq >= self._arm_first_seq:
                     self._last_ack = now
         elif line.startswith("STOPPED "):
+            self._pending_cruise = ""
+            self._esc_test_active = False
             self._armed = self._arming = self._disarming = False
             self._active_speed_test = False
             self._active_yaw_test = False
@@ -1256,6 +1305,9 @@ class TeleopPanel(QGroupBox):
             if kind == QEvent.KeyPress and not event.isAutoRepeat():
                 self.disarm("已急停，请重新启用", force=True)
             return True  # 松键也拦截，避免焦点开关在急停后被空格重新勾选。
+        if self._esc_test_active and kind in (QEvent.Close, QEvent.Hide, QEvent.WindowStateChange) and watched in (self._main_window, self.esc_test_dialog):
+            if kind != QEvent.WindowStateChange or watched.isMinimized():
+                self.disarm("电调测试窗口已关闭、隐藏或最小化", force=True)
         if not (self._armed or self._arming):
             return False
         if self._active_speed_test or self._active_yaw_test:
