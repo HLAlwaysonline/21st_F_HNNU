@@ -145,12 +145,7 @@ bool stream_gray_http(void (*on_frame)(),
                     selected.lookahead = start.y - guidance.result.target_y;
                 if (!ring.active()) predictor.update(binary, start, cross, selected, guidance, border_top_y);
                 const auto& path = guidance.result;
-                if (on_result)
-                {
-                    auto control_path = path;
-                    if (ring.active()) control_path.valid = false; // 本轮接入视觉预览；环岛动力尚未验收。
-                    on_result(control_path);
-                }
+                if (on_result) on_result(path);
 
                 auto diagnostic = diagnose_elements(trace, start, selected);
                 diagnostic.frame = frame_number + 1;
@@ -197,7 +192,7 @@ bool stream_gray_http(void (*on_frame)(),
                             path.valid && path.source != PathSource::TrendPrediction ?
                                 cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 1);
                         const std::string element = ring.active() ?
-                            "RING L" + std::to_string(static_cast<unsigned>(ring.ring.status.stage)) + " PREVIEW" :
+                            "RING L" + std::to_string(static_cast<unsigned>(ring.ring.status.stage)) :
                             std::string("CROSS ") + cross_phase_name(cross.phase) + "/" + cross_reason_name(cross.reason);
                         cv::putText(cropped_overlay, element,
                             {3, 17}, cv::FONT_HERSHEY_SIMPLEX, 0.25, cv::Scalar(255, 255, 255), 1);

@@ -2442,3 +2442,28 @@ find_mid_line_from_left的角点→状态→截断/补线→选边→中线顺�
 
 构建文件、原生检查、逐帧结果与日志位于：
 `/home/hl/05_AI/01_codex/03_Data/ring-main-integration-20261028/`。
+
+## 撤销环岛结果的额外动力拦截：2026-10-28
+
+用户明确要求只接入视觉，不影响原有动力启动。上一节增加的环岛活动时强制
+control_path.valid=false超出了该范围，会把已有效的环岛结果送成无效，使既有
+RemoteSession::arm返回vision。现撤销该覆盖，恢复on_result(path)原样传递视觉结果。
+有效/无效均按算法本身输出，真正缺线、停帧和预测冷启动仍走原有控制保护。
+画面保留RING L1～L7及补线/中线/目标点，移除PREVIEW文字。
+
+没有修改main启动参数、控制器、动力使能、PID、限幅或失效期限。无参数main本来
+就是不初始化两轮的视觉模式；动力运行应沿用用户原先已验证的启动参数，不能用
+上一节说明中的无参数视觉模式替代。本次不连接或启动车辆。
+
+通过提取真实stream_gray_http回调片段建立复现：原代码在环岛活动且视觉有效时，
+输出被改为无效，原生RemoteSession启动返回vision；修正后同一检查输出有效并返回
+ready。普通/环岛、有效/无效四种组合均保持原始结果字段，ASan/UBSan通过。
+既有cruise_vision_loss_test及真实TCP的cruise_speed_remote_test通过，验证原失效
+处理和启动/停止协议；PWM仅为内存中的测试值，不代表实车已经启动。
+完整LoongArch main及mpu6050_check编译通过，未上板验证。
+
+按ponytail full/review检查，仅删除额外结果覆盖及相应显示文字；无新增运行配置、
+线程、依赖或控制例外。本轮为上一接入模块的纠错，不累计新模块，集中计数仍2/3。
+再次核对理工start.cpp中的状态→补线→选线→中线顺序，保持视觉构造，不照搬其动力
+数值或修改本车启动流程。复现、控制检查、修正主程序与日志位于：
+`/home/hl/05_AI/01_codex/03_Data/ring-visual-forwarding-fix-20261028/`。
