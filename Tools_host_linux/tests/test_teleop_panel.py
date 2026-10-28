@@ -932,6 +932,7 @@ class TeleopPanelTests(unittest.TestCase):
         self.wait_for(lambda: self.panel._esc_known)
         self.panel.esc_test_button.click()
         self.assertEqual((self.panel.esc_test_dialog.duty_spin.minimum(), self.panel.esc_test_dialog.duty_spin.maximum()), (6, 9))
+        self.assertEqual((self.panel.cruise_pressure_duty_spin.minimum(), self.panel.cruise_pressure_duty_spin.maximum()), (6, 9))
         self.panel._receive_esc("ESC_PWM 50 600 900 600 1 1000")
         self.assertFalse(self.panel._ready)
         self.assertFalse(self.panel.esc_test_dialog.apply_button.isEnabled())
@@ -1077,13 +1078,17 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(self.board.cruise_timer.isActive())
         self.assertLess(self.board.lines.index("SET_ESC 0 600"), self.board.lines.index("ARM_SAVED"))
 
-    def test_cruise_uses_default_pressure_instead_of_standalone_test_duty(self):
+    def test_cruise_uses_selected_pressure_instead_of_standalone_test_duty(self):
         self.prepare_pressure_cruise()
+        self.panel.cruise_pressure_duty_spin.setValue(7.5)
         self.panel.esc_test_button.click()
         self.panel.esc_test_dialog.duty_spin.setValue(9)
         self.panel.cruise_start_button.click()
         self.wait_for(lambda: "负压预启动中" in self.panel.status_label.text())
-        self.assertEqual(self.board.esc_duty, 600)
+        self.assertEqual(self.board.esc_duty, 750)
+        self.assertIn("SET_ESC 1 750", self.board.lines)
+        self.assertFalse(self.panel.cruise_pressure_duty_spin.isEnabled())
+        self.assertEqual(self.panel.cruise_pressure_duty_spin.value(), 7.5)
         self.assertFalse(self.panel.esc_test_dialog.enable_check.isEnabled())
         self.assertFalse(self.panel.esc_test_dialog.apply_button.isEnabled())
         self.panel.esc_test_dialog.close()  # 关闭未运行独立测试的窗口不应取消巡航。
@@ -1165,6 +1170,32 @@ class TeleopPanelTests(unittest.TestCase):
         self.wait_for(lambda: "DISARM" in self.board.lines and not self.panel._disarming)
         self.assertFalse(self.board.esc_enabled)
         self.assertFalse(self.panel._esc_test_active)
+
+    def test_main_pressure_selection_is_visible_and_only_applied_on_cruise_start(self):
+        self.prepare_pressure_cruise()
+        spin = self.panel.cruise_pressure_duty_spin
+        self.assertIs(spin.window(), self.window)
+        self.assertTrue(spin.isVisible())
+        self.assertTrue(spin.isEnabled())
+        self.assertEqual((spin.minimum(), spin.maximum(), spin.value()), (5, 10, 6))
+        spin.setValue(7.2)
+        QTest.qWait(20)
+        self.assertFalse(self.board.esc_enabled)
+        self.assertFalse(any(line.startswith("SET_ESC ") for line in self.board.lines))
+        self.panel.esc_test_button.click()
+        self.assertEqual(self.panel.esc_test_dialog.duty_spin.value(), 6)
+        self.panel.esc_test_dialog.duty_spin.setValue(8)
+        self.assertEqual(spin.value(), 7.2)
+        self.panel.esc_test_dialog.close()
+        self.panel.cruise_start_button.click()
+        self.wait_for(lambda: "负压预启动中" in self.panel.status_label.text())
+        self.assertEqual(self.board.esc_duty, 720)
+        self.assertEqual(self.board.motor_mode, 0)
+        self.assertFalse(spin.isEnabled())
+        QTest.keyClick(spin.lineEdit(), Qt.Key_Space)
+        self.wait_for(lambda: not self.panel._disarming and not self.panel._esc_enabled)
+        self.assertTrue(spin.isEnabled())
+        self.assertEqual(spin.value(), 7.2)
 
 
 if __name__ == "__main__":

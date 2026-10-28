@@ -58,7 +58,6 @@ class TeleopPanel(QGroupBox):
         self._esc_deadline = 0.0
         self._esc_test_active = False
         self._pending_cruise = ""
-        self._esc_start_duty = 600
         self._active_cruise = False
         self._active_speed_test = False
         self._active_yaw_test = False
@@ -211,9 +210,19 @@ class TeleopPanel(QGroupBox):
         self.cruise_pressure_check = QCheckBox("巡航时启用负压（先运行1秒）")
         self.cruise_pressure_check.setToolTip("勾选只选择巡航流程；点击启动巡航后才开启负压，默认6%。")
         self.cruise_pressure_check.clicked.connect(self._pressure_option_changed)
+        self.cruise_pressure_duty_spin = QDoubleSpinBox()
+        self.cruise_pressure_duty_spin.setRange(5, 10)  # 连接后以板端公布范围为准。
+        self.cruise_pressure_duty_spin.setDecimals(2)
+        self.cruise_pressure_duty_spin.setSingleStep(0.1)
+        self.cruise_pressure_duty_spin.setValue(6)
+        self.cruise_pressure_duty_spin.setSuffix(" %")
+        self.cruise_pressure_duty_spin.setFixedWidth(110)
+        self.cruise_pressure_duty_spin.setToolTip("巡航负压强度，以PWM占空比调节；停车设置，启动巡航时应用，默认6%。")
         self.esc_test_button = QPushButton("电调独立测试…")
         self.esc_test_button.clicked.connect(self.open_esc_test)
         esc_row.addWidget(self.cruise_pressure_check)
+        esc_row.addWidget(QLabel("负压强度（占空比）"))
+        esc_row.addWidget(self.cruise_pressure_duty_spin)
         esc_row.addWidget(self.esc_test_button)
         esc_row.addStretch()
         layout.addLayout(esc_row)
@@ -328,6 +337,7 @@ class TeleopPanel(QGroupBox):
     def _pressure_option_changed(self) -> None:
         if self._active_cruise and (self._arming or self._armed):
             self.disarm("负压巡航选项已取消，本次巡航已停止", force=True)
+        self._refresh_controls()
 
     def _set_esc(self, enabled: bool, duty: int) -> None:
         if self._write(f"SET_ESC {int(enabled)} {duty}\n"):
@@ -366,10 +376,10 @@ class TeleopPanel(QGroupBox):
         first_status = not self._esc_known
         self._esc_known = True
         self._esc_enabled = bool(enabled)
-        self._esc_start_duty = start
         if not enabled:
             self._esc_test_active = False
         self._esc_deadline = 0.0
+        self.cruise_pressure_duty_spin.setRange(lower / 100, upper / 100)
         with QSignalBlocker(self.esc_test_dialog.enable_check):
             self.esc_test_dialog.enable_check.setChecked(self._esc_test_active and self._esc_enabled)
         with QSignalBlocker(self.esc_test_dialog.duty_spin):
@@ -649,6 +659,8 @@ class TeleopPanel(QGroupBox):
         self.esc_test_button.setEnabled(not (self._armed or self._arming or self._disarming))
         self.cruise_pressure_check.setEnabled(not self._esc_only and not self._disarming
             and (idle or self._active_cruise and self.cruise_pressure_check.isChecked()))
+        self.cruise_pressure_duty_spin.setEnabled(self.cruise_pressure_check.isChecked()
+            and idle and not self._esc_only and not self._esc_deadline)
         wheels_available = not (self._esc_test_active or self._esc_deadline)
         manual = self.mode_combo.currentIndex() == 0
         self.setTitle("视觉与负压（两轮电机禁用）" if self._esc_only else
@@ -906,7 +918,8 @@ class TeleopPanel(QGroupBox):
             request = "ARM_SAVED\n"
         if cruise and self._esc_supported:
             self._pending_cruise = request
-            self._cruise_esc_target = (self.cruise_pressure_check.isChecked(), self._esc_start_duty)
+            self._cruise_esc_target = (self.cruise_pressure_check.isChecked(),
+                                       round(self.cruise_pressure_duty_spin.value() * 100))
             self._deadline = 0.0  # 先由电调确认超时保护，确认后才发送巡航命令。
             self._set_esc(*self._cruise_esc_target)
             self.status_label.setText("正在设置巡航负压，等待板端确认…")
