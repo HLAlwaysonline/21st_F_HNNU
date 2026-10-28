@@ -19,11 +19,12 @@ struct RingPatchStatus
 };
 
 struct RingPatchFrame;
-// 独立调试入口使用；默认值保持原算法。像素阈值以160宽图为基准。
+// 独立调试入口使用；阶段1按P接近有效下沿交接。像素阈值以160宽图为基准。
 struct RingPatchTuning
 {
     std::array<int,8> confirm_ms{{80,80,80,80,80,80,80,80}};
     int a_drop=6, p_prominence=2, island_width=6, outer_tolerance=4;
+    int p_exit_margin=8, p_track_step=18;
     int entry_move=6, first_exit_move=2;
     int turn_move=6, turn_near=26, turn_recover=16, turn_inner=20, turn_frame=8;
     int inside_move=4, exit_near=12, exit_recover=12, outlet_support=6;
@@ -51,12 +52,14 @@ private:
     RingSide confirming_side_=RingSide::None;
     int entry_inner_y_=-1;
     int entry_outer_y_=-1;
+    cv::Point first_a_{-1,-1}, first_p_{-1,-1};
 };
 
 struct RingPatchFeatures
 {
-    // 均为本帧原图像素坐标；inner/outer按已锁定环岛侧解释，右环无需旋转图像。
+    // 原图像素坐标；除显式a_held外均来自本帧。inner/outer按已锁定环岛侧解释。
     cv::Point a{-1, -1}, p{-1, -1};
+    bool a_held=false; // 仅阶段1：A不可见时沿用本次环岛最后可靠坐标；P始终来自本帧。
     cv::Point inner_v{-1, -1}, outer_v{-1, -1};
     cv::Point inner_break{-1, -1}, outer_break{-1, -1};
     cv::Point exit_anchor{-1, -1}; // 阶段6：内侧画框上本帧白色出口的上缘，不是固定ROI角点。

@@ -44,8 +44,21 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
             const auto count=observed_border_size(original);
             const auto end=original.points.begin()+count;
             const auto anchor=std::find(original.points.begin(),end,near);
-            if (anchor==end) { guidance.reason="RING_ANCHOR_MISSING"; return output; }
-            inferred.points.assign(original.points.begin(),anchor);
+            if (anchor==end)
+            {
+                if(stage!=RingPatchStage::FirstSeen || !ring.features.a_held || !count)
+                { guidance.reason="RING_ANCHOR_MISSING"; return output; }
+                // 最后A已不在本帧轮廓上。近端至补线端点仍逐像素验证，不能把缓存当实测。
+                cv::LineIterator connector(binary,original.points.front(),near,8);
+                for(int i=0;i<connector.count;++i,++connector)
+                {
+                    const auto p=connector.pos();
+                    if(road_pixel_at(binary,p.x,p.y)!=kRoadWhite || vehicle_occluded(p.x,p.y,binary.size()))
+                    { guidance.reason="RING_ANCHOR_BLOCKED"; return output; }
+                    if(p!=near) inferred.points.push_back(p);
+                }
+            }
+            else inferred.points.assign(original.points.begin(),anchor);
         }
         for (auto p:ring.patch.points) inferred.points.emplace_back(cvRound(p.x),cvRound(p.y));
         if (ring.patch.boundary==RingSide::Left) { l=std::move(inferred); r={}; }

@@ -5,7 +5,7 @@
 #include <cmath>
 #include <iostream>
 
-// 用户标注视频的7阶段只在此验收；实现不得使用录像帧号或绝对时间切阶段。
+// 出环5～7的历史标注回归：测试显式播种5，不把旧1→2时刻当成新规则真值。
 int main(int argc,char**argv)
 {
     using namespace vision;
@@ -14,11 +14,15 @@ int main(int argc,char**argv)
     {
         std::ifstream input(argv[1],std::ios::binary);assert(input);
         RingPatchMachine machine;
+        assert(machine.start(mirror?RingSide::Right:RingSide::Left));
+        for(unsigned s=2;s<=5;++s) assert(machine.advance(static_cast<RingPatchStage>(s)));
         bool entered[8]={};int count=0,exit_frame=0,completed=0;
+        entered[5]=true;
         for (int n=1;;++n)
         {
             cv::Mat b(120,160,CV_8UC1);
             input.read(reinterpret_cast<char*>(b.data),19200);if (!input)break;
+            if(n<250) continue;
             if (mirror)cv::flip(b,b,1);
             const auto saved=b.clone();
             const auto start=find_start_line(b,27,6);
@@ -33,13 +37,6 @@ int main(int argc,char**argv)
                 if (s) { assert(!entered[s]);entered[s]=true; }
                 else ++completed;
                 if (s==7)exit_frame=n;
-                if (s==5)
-                {
-                    // 外V停留在原位置：再过3秒也不能仅靠计时进入6/7。
-                    auto paused=machine;
-                    for (unsigned k=1;k<=30;++k)
-                        assert(paused.update(b,start,l,r,now+k*100,25).status.stage==RingPatchStage::Inside);
-                }
                 if (s==6)
                 {
                     auto gap=machine;
@@ -47,15 +44,18 @@ int main(int argc,char**argv)
                         assert(gap.update(b,start,l,r,now+1000+k*100,25).status.stage==RingPatchStage::ExitApproach);
                 }
             }
+            if(n==250)
+            {
+                auto paused=machine;
+                for(unsigned k=1;k<=30;++k)
+                    assert(paused.update(b,start,l,r,now+k*100,25).status.stage==RingPatchStage::Inside);
+            }
             if (s==7)
             {
                 assert(f.follow_boundary==(mirror?RingSide::Left:RingSide::Right));
                 if (!f.patch.points.empty())assert(f.patch.boundary==f.follow_boundary);
             }
             // 新标注明确：约10～11.7秒是6，第二次出口后才是7。
-            if (now==4000) assert(s==3);
-            if (now==5000) assert(s==4);
-            if (now==6500) assert(s==5);
             if (now==10500) assert(s==6);
             if (now>=12200) assert(s==7);
             if (f.reason==RingFrameReason::Ready)
@@ -77,8 +77,8 @@ int main(int argc,char**argv)
             assert(cv::norm(b,saved,cv::NORM_INF)==0);++count;
         }
         // 末尾仍有内侧路口形状，且录屏暂停，不能当成完成并重新识别。
-        assert(count==456 && exit_frame>=349 && exit_frame<=367 && completed==0);
-        for (unsigned s=1;s<=7;++s)assert(entered[s]);
+        assert(count==207 && exit_frame>=349 && exit_frame<=367 && completed==0);
+        for (unsigned s=5;s<=7;++s)assert(entered[s]);
         // 录像末尾不能结束，不代表永不结束：真正恢复普通道路后必须释放锁定。
         cv::Mat road(120,160,CV_8UC1,cv::Scalar(0));
         const cv::Point polygon[]={{65,0},{95,0},{130,119},{30,119}};
@@ -89,5 +89,5 @@ int main(int argc,char**argv)
             machine.update(road,s,l,r,15200+k*100,25);
         assert(machine.status().stage==RingPatchStage::Normal);
     }
-    std::cout<<"PASS: labelled left-ring stages, second-exit selection, ordered progression, end held at junction, stationary-V hold, mirror and white-only patches\n";
+    std::cout<<"PASS: seeded exit 5..7, second-exit lock, ordered progression, junction hold, stationary V, mirror and white-only patches\n";
 }

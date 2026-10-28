@@ -24,6 +24,7 @@ int* parameter(Engine& e,const char* key,int& maximum) {
     { maximum=2000;return &e.tuning.confirm_ms[key[8]-'0']; }
 #define FIELD(name,limit) if(std::strcmp(key,#name)==0) {maximum=limit;return &e.tuning.name;}
     FIELD(a_drop,80) FIELD(p_prominence,80) FIELD(island_width,120) FIELD(outer_tolerance,40)
+    FIELD(p_exit_margin,30) FIELD(p_track_step,80)
     FIELD(entry_move,80) FIELD(first_exit_move,80)
     FIELD(turn_move,80) FIELD(turn_near,90) FIELD(turn_recover,80) FIELD(turn_inner,90) FIELD(turn_frame,80)
     FIELD(inside_move,80) FIELD(exit_near,90) FIELD(exit_recover,80) FIELD(outlet_support,30)
@@ -44,6 +45,7 @@ int rd_set(void* handle,const char* key,int value) noexcept {
     if(!handle || !key) return 0;
     int maximum;auto p=parameter(*static_cast<Engine*>(handle),key,maximum);
     if(!p || value<1 || value>maximum) return 0;
+    if(std::strcmp(key,"p_exit_margin")==0 && value<3) return 0;
     *p=value;return 1;
 }
 int rd_scan(void* handle,int bottom,int width,int shift) noexcept {
@@ -100,13 +102,14 @@ int rd_frame(void* handle,const unsigned char* pixels,int length,std::uint64_t t
          <<",\"frame\":"<<e.frame<<",\"reason\":\""<<reason<<"\",\"valid\":"<<(result.valid?"true":"false")
          <<",\"deviation\":"<<result.deviation_x2/2.0<<",\"target_y\":"<<result.target_y
          <<",\"center_points\":"<<ring.guidance.center.size()<<",\"patch_points\":"<<ring.ring.patch.points.size()
+         <<",\"a_held\":"<<(f.a_held?"true":"false")
          <<",\"features\":{";
         for(int i=0;i<7;++i) {
             if(i) s<<',';
             s<<'"'<<labels[i]<<"\":["<<points[i].x<<','<<points[i].y<<']';
             if(points[i].x>=0) {
                 cv::circle(overlay,points[i],1,{0,255,255},cv::FILLED);
-                cv::putText(overlay,labels[i],points[i]+cv::Point(2,-2),cv::FONT_HERSHEY_SIMPLEX,0.22,{0,255,255},1);
+                cv::putText(overlay,i==0 && f.a_held?"A*":labels[i],points[i]+cv::Point(2,-2),cv::FONT_HERSHEY_SIMPLEX,0.22,{0,255,255},1);
             }
         }
         s<<"}}";const auto text=s.str();

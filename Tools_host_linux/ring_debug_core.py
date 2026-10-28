@@ -29,7 +29,9 @@ PARAMETERS = {
     1: (("a_drop", "A点边界突变量（像素）", 80),
         ("p_prominence", "P点突出量（像素）", 80),
         ("island_width", "封闭黑岛最小宽度（像素）", 120),
-        ("outer_tolerance", "外侧直线允许误差（像素，阶段2共用）", 40)),
+        ("outer_tolerance", "外侧直线允许误差（像素，阶段2共用）", 40),
+        ("p_exit_margin", "P距有效下沿≤此值时转阶段2（像素）", 30),
+        ("p_track_step", "同一P每帧允许追踪位移（像素）", 80)),
     2: (("entry_move", "内V向下移动量（像素）", 80),),
     3: (("first_exit_move", "外V向下移动量（像素）", 80),),
     4: (("turn_move", "外V近移量（像素）", 80),
@@ -50,6 +52,7 @@ for _stage in PARAMETERS:
     PARAMETERS[_stage] = ((f"confirm_{_stage}", "转段确认时间（毫秒）" if _stage != 1
                           else "入口及转段确认时间（毫秒）", 2000),) + PARAMETERS[_stage]
 LIMITS = {key: maximum for rows in PARAMETERS.values() for key, _, maximum in rows}
+MINIMUMS = {"p_exit_margin": 3}  # P点形状核验需要上下各3行支持。
 
 
 def build_engine() -> None:
@@ -111,7 +114,7 @@ class RingEngine:
         return {key: self.lib.rd_get(self.handle, key.encode()) for key in LIMITS}
 
     def configure(self, values, scan=(27, 6, 18)):
-        if set(values) != set(LIMITS) or any(type(v) is not int or not 1 <= v <= LIMITS[k] for k, v in values.items()):
+        if set(values) != set(LIMITS) or any(type(v) is not int or not MINIMUMS.get(k,1) <= v <= LIMITS[k] for k, v in values.items()):
             raise ValueError("环岛参数字段或范围不正确")
         if len(scan) != 3 or any(type(v) is not int for v in scan) or not (0 <= scan[0] <= 64 and 1 <= scan[1] <= 160 and 1 <= scan[2] <= 160):
             raise ValueError("基础扫线参数不正确")

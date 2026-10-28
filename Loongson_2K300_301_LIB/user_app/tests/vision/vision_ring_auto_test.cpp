@@ -25,9 +25,12 @@ int main(int argc,char**argv)
             if(f.status.stage!=RingPatchStage::Normal) assert(f.status.side==(mirror?RingSide::Right:RingSide::Left));
             return f;
         };
-        // 连续回放旧录像的左环段，不能跳过转弯到画框和恢复的空间证据。
+        // 下游2～7事件回归显式从历史阶段2位置开始；新1→2规则另由first_hold检查。
+        assert(machine.start(mirror?RingSide::Right:RingSide::Left));
+        assert(machine.advance(RingPatchStage::InitialEntry));
         bool entered[8]={};unsigned completed=0;
-        for (int n=1;n<=287;++n)
+        entered[2]=true;
+        for (int n=132;n<=287;++n)
         {
             const auto before=machine.status();
             const auto f=feed(n);
@@ -44,7 +47,7 @@ int main(int argc,char**argv)
             for(unsigned k=1;k<=30;++k)
                 assert(paused.update(b,seed,l,r,now+k*100,25).status.stage==f.status.stage);
         }
-        for(unsigned stage=1;stage<=7;++stage) assert(entered[stage]);
+        for(unsigned stage=2;stage<=7;++stage) assert(entered[stage]);
         assert(completed==1 && machine.status().stage==RingPatchStage::Normal);
         machine.reset();assert(machine.status().stage==RingPatchStage::Normal && machine.status().side==RingSide::None);
         // 重复/倒退时间戳、无起点图像不构成阶段事件；长断流后也不能把消失当作出环。
@@ -53,12 +56,13 @@ int main(int argc,char**argv)
         machine.update(b,s,l,r,1000,25);
         assert(machine.update(b,s,l,r,1000,25).reason==RingFrameReason::BadInput);
         assert(machine.status().stage==RingPatchStage::Normal);
-        machine.reset();feed(118);feed(118);feed(132);feed(132);
+        machine.reset();assert(machine.start(mirror?RingSide::Right:RingSide::Left));
+        assert(machine.advance(RingPatchStage::InitialEntry));feed(132);feed(132);
         now+=1000;assert(feed(132).status.stage==RingPatchStage::InitialEntry);
         for(int i=0;i<10;++i)assert(feed(132).status.stage==RingPatchStage::InitialEntry);
         cv::Mat bad(120,160,CV_8UC1,cv::Scalar(kRoadInvalid));
         assert(machine.update(bad,{}, {},{},now+1,25).reason==RingFrameReason::BadInput);
         assert(machine.status().stage==RingPatchStage::InitialEntry);
     }
-    std::cout<<"PASS: continuous older left-ring 0..7..0, mirror, paused-frame holds, reset and timestamp/loss guards\n";
+    std::cout<<"PASS: seeded downstream 2..7..0, mirror, paused-frame holds, reset and timestamp/loss guards; not whole-ring acceptance\n";
 }

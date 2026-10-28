@@ -14,10 +14,10 @@ from PySide6.QtWidgets import (
 )
 
 from binary_stream import BinarySnapshotStream
-from ring_debug_core import RingEngine, PARAMETERS, STAGES, PARAMETER_FILE
+from ring_debug_core import RingEngine, PARAMETERS, STAGES, PARAMETER_FILE, MINIMUMS
 
 RULES = {
-    1: "找到入口A和封闭黑岛边缘P，A→P补左边。入口及1→2共用本页确认时间。",
+    1: "持续A→实时P补左边；A先不可见时沿用最后可靠坐标。P接近有效区下沿才进2。",
     2: "右边界实测起点→内V补右边；内V向下移动后进入3。",
     3: "继续连接内V；内V消失、外V向下移动后进入4。",
     4: "右边界实测起点→外V；外侧靠近再恢复后进入5。",
@@ -87,7 +87,7 @@ class RingDebugDialog(QDialog):
         self.feature_label.setWordWrap(True)
         image_layout.addWidget(self.feature_label)
         legend = QLabel("紫：左实测边界　青：右实测边界　绿：补线　红：中线　蓝：有效目标\n"
-                        "黄点 A/P/IV/OV/IB/OB/X：入口/黑岛/内V/外V/内断裂/外断裂/出口。坐标均为原图。")
+                        "黄点 A/P/IV/OV/IB/OB/X：入口/黑岛/内V/外V/内断裂/外断裂/出口。A*为沿用坐标；P实时。")
         legend.setWordWrap(True)
         image_layout.addWidget(legend)
         splitter.addWidget(image)
@@ -116,7 +116,7 @@ class RingDebugDialog(QDialog):
             form = QFormLayout()
             form.setRowWrapPolicy(QFormLayout.WrapLongRows)
             for key, caption, maximum in parameters:
-                spin = QSpinBox(); spin.setRange(1, maximum)
+                spin = QSpinBox(); spin.setRange(MINIMUMS.get(key,1), maximum)
                 spin.valueChanged.connect(self._dirty)
                 form.addRow(caption, spin)
                 self.spins[key] = spin
@@ -249,7 +249,8 @@ class RingDebugDialog(QDialog):
         self.stage_label.setText(f"当前识别阶段：{stage} · {STAGES[stage]}")
         target = f"有效，偏差{info['deviation']:+.1f}像素，目标原图y={info['target_y']}" if info["valid"] else "无效"
         self.result_label.setText(f"中线{info['center_points']}点 · 补线{info['patch_points']}点\n目标：{target}\n判断：{info['reason']}")
-        self.feature_label.setText("  ".join(f"{key}={tuple(point) if point[0] >= 0 else '未找到'}" for key, point in info["features"].items()))
+        held = "A沿用最后可靠坐标；" if info.get("a_held") else ""
+        self.feature_label.setText(held + "  ".join(f"{key}={tuple(point) if point[0] >= 0 else '未找到'}" for key, point in info["features"].items()))
         fps = (self.received - 1) / max(0.001, now - self.started_at)
         self.status_label.setText(f"电脑接收帧 {self.received} · {fps:.1f}帧/秒 · 仅本窗口计算，参数未下发")
 
@@ -274,6 +275,8 @@ class RingDebugDialog(QDialog):
             if data.get("version") != 1:
                 raise ValueError("参数文件版本不支持")
             values, scan = data["values"], data["scan"]
+            if isinstance(values,dict) and set(values)==set(self.spins)-{"p_exit_margin","p_track_step"}:
+                values={**self.defaults,**values}  # 兼容上一个26字段版本，其余用户数值保持原样。
             self.engine.configure(values, scan)
             self._set_values(values)
             for spin, value in zip(self.scan_spins, scan):

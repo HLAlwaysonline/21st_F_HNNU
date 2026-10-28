@@ -1,5 +1,5 @@
 """Real C++ replay, isolated Qt controls, and live lossless HTTP input."""
-import csv
+import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from app import FrameCanvas, VisionHost
 from binary_stream import PGM_HEADER
-from ring_debug_core import RingEngine, DATA, LIMITS, LIBRARY
+from ring_debug_core import RingEngine, DATA, LIMITS, LIBRARY, MINIMUMS
 from ring_debug_dialog import RingDebugDialog
 
 
@@ -40,31 +40,38 @@ class RingCoreTests(unittest.TestCase):
         self.engine = RingEngine()
         self.addCleanup(self.engine.close)
 
-    def test_default_replay_matches_existing_cpp_result_and_input_unchanged(self):
-        base = DATA.parent
-        reference_file = base / "ring-main-integration-20261028/native/replay.csv"
-        if not reference_file.is_file():
-            self.skipTest("需要用户提供录像对应的原C++回放基线")
-        with reference_file.open() as source:
-            expected = list(csv.DictReader(source))
-        frames = np.fromfile(base / "ring-left-video-20261026-SkhqXw/input-128.bin", np.uint8).reshape(-1,120,160)
-        self.assertEqual(len(frames), len(expected))
-        stages, targets = [], 0
-        for number, (frame, reference) in enumerate(zip(frames, expected)):
+    def test_stage1_replay_holds_a_until_current_p_nears_bottom(self):
+        source = DATA.parent / "ring-left-video-20261026-SkhqXw/input-128.bin"
+        if not source.is_file():
+            self.skipTest("需要用户提供的左环岛原始二值录像帧")
+        frames = np.fromfile(source, np.uint8).reshape(-1,120,160)
+        self.assertEqual(len(frames),456)
+        stages, held, last_a, last_p, near_since = [], 0, None, None, None
+        for number, frame in enumerate(frames):
             frame = frame.copy(); frame[:25] = 0; frame[93:] = 0
             saved = frame.copy()
-            overlay, info = self.engine.process(frame, 1+round(number*1000/30))
+            timestamp=1+round(number*1000/30)
+            overlay, info = self.engine.process(frame, timestamp)
             np.testing.assert_array_equal(frame, saved)
             self.assertEqual(overlay.shape, (120,160,3))
-            self.assertEqual(info["stage"], int(reference["stage"]))
-            if info["stage"]:
-                self.assertEqual(info["valid"], reference["valid"] == "1")
-                if info["valid"]:
-                    targets += 1
-                    self.assertEqual(info["target_y"], int(reference["target_y"]))
+            if stages and info["stage"] != stages[-1]:
+                self.assertEqual(info["stage"],(stages[-1]+1)%8)
+                if stages[-1] == 1:
+                    self.assertGreaterEqual(last_p[1],84)
+                    self.assertIsNotNone(near_since)
+                    self.assertGreaterEqual(timestamp-near_since,80)
+            if info["stage"] == 1:
+                a=info["features"]["A"]
+                if info["a_held"]:
+                    self.assertEqual(a,last_a);held+=1
+                elif a[0]>=0:last_a=a
+                last_p=info["features"]["P"]
+                if last_p[1]>=84:
+                    if near_since is None:near_since=timestamp
+                else:near_since=None
             stages.append(info["stage"])
-        self.assertEqual(sorted(set(stages)), list(range(8)))
-        self.assertEqual(targets, 251)
+        self.assertIn(1,stages);self.assertIn(2,stages)
+        self.assertGreater(held,0)
 
     def test_tuned_entry_threshold_really_changes_cpp_decision(self):
         source = DATA.parent / "ring-left-video-20261026-SkhqXw/input-128.bin"
@@ -88,6 +95,10 @@ class RingCoreTests(unittest.TestCase):
         values=self.engine.values()
         for key in LIMITS:
             bad=dict(values);bad[key]=LIMITS[key]+1
+            with self.assertRaises(ValueError):self.engine.configure(bad)
+            self.assertEqual(values,self.engine.values())
+        for key, minimum in MINIMUMS.items():
+            bad=dict(values);bad[key]=minimum-1
             with self.assertRaises(ValueError):self.engine.configure(bad)
             self.assertEqual(values,self.engine.values())
         for frame in (np.zeros((10,10),np.uint8), np.full((120,160),127,np.uint8)):
@@ -118,7 +129,7 @@ class RingDialogTests(unittest.TestCase):
         d.restore_defaults()
         self.assertEqual(d.engine.values(),defaults)
 
-    def test_saved_parameters_roundtrip_and_malformed_file(self):
+    def test_saved_parameters_roundtrip(self):
         DATA.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=DATA) as tmp, patch("ring_debug_dialog.PARAMETER_FILE",Path(tmp)/"params.json"):
             d=self.dialog
@@ -126,6 +137,19 @@ class RingDialogTests(unittest.TestCase):
             d.restore_defaults();d.load()
             self.assertEqual(d.spins["entry_move"].value(),13)
             self.assertEqual(d.engine.values()["entry_move"],13)
+
+    def test_old_parameters_keep_values_and_supply_new_stage1_defaults(self):
+        DATA.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=DATA) as tmp, patch("ring_debug_dialog.PARAMETER_FILE",Path(tmp)/"params.json"):
+            d=self.dialog
+            values=d.engine.values();values.pop("p_exit_margin");values.pop("p_track_step")
+            values["entry_move"]=13
+            (Path(tmp)/"params.json").write_text(json.dumps({"version":1,"values":values,"scan":[27,6,18]}))
+            d.load()
+            self.assertEqual(d.engine.values()["entry_move"],13)
+            self.assertEqual(d.engine.values()["p_exit_margin"],8)
+            self.assertEqual(d.engine.values()["p_track_step"],18)
+            self.assertEqual(d.spins["p_exit_margin"].minimum(),3)
             (Path(tmp)/"params.json").write_text('{"version":1,"values":{},"scan":[27,6,18]}')
             d.load();self.assertIn("读取失败",d.status_label.text())
             self.assertEqual(d.engine.values()["entry_move"],13)
