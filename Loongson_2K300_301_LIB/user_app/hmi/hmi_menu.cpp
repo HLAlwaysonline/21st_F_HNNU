@@ -59,15 +59,15 @@ void Menu::key(Key key)
         if (confirming_)
         {
             confirming_ = false;
-            if (key == Key::Ok && cruise::selected_matches(snapshot_) && snapshot_.revision == confirm_revision_)
+            if (key == Key::Ok && cruise::profile_valid(snapshot_.current) && snapshot_.revision == confirm_revision_)
             { start_(snapshot_.revision); status_ = "START REQUESTED"; }
             else status_ = "START CANCELLED";
         }
         else if (key != Key::Ok) selected_ = (selected_ + direction + 5) % 5;
         else if (selected_ == 0)
         {
-            if (cruise::selected_matches(snapshot_)) { confirming_ = true; confirm_revision_ = snapshot_.revision; }
-            else status_ = "SAVE GEAR FIRST";
+            if (cruise::profile_valid(snapshot_.current)) { confirming_ = true; confirm_revision_ = snapshot_.revision; }
+            else status_ = "INVALID PARAMETERS";
         }
         else
         {

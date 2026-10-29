@@ -26,9 +26,10 @@ class CruiseGears:
         self.save_button.clicked.connect(lambda: self.request("save"))
         self.add_button.clicked.connect(lambda: self.request("add"))
         panel.gear_combo.activated.connect(lambda _index: self.request("select"))
-        panel.gear_combo.setToolTip("选档会加载该档参数；未标定档保留当前设定，保存后才能从屏幕启动。")
+        panel.gear_combo.setToolTip("仅选择保存目标，当前参数不变；点击保存才覆盖此档。启动巡航无需先保存档位。")
 
     def reset(self):
+        self.panel._cruise_after_sync = False
         self.supported = False
         self.revision = 0
         self.pending = ""
@@ -116,13 +117,13 @@ class CruiseGears:
         p._tuning_inflight = None
         p._tuning_deadline = 0.0
         p._draft_board = p._endpoint()
-        p.tuning_label.setText("已读回板端控制设定；核心参数修改后自动同步，保存到档位后可启动巡航。")
+        p.tuning_label.setText("已读回板端控制设定；核心参数修改后自动同步，启动巡航无需先保存档位。")
 
     def editable(self):
         p = self.panel
         return (self.supported and self.revision and p._ready and p._board_mode == 0
                 and not (p._armed or p._arming or p._disarming or p._esc_enabled or p._esc_deadline
-                         or self.pending or p._tuning_inflight is not None))
+                         or p._cruise_after_sync or self.pending or p._tuning_inflight is not None))
 
     def is_saved(self):
         return self.matches and self.values is not None and self.capture() == self.values
@@ -132,13 +133,13 @@ class CruiseGears:
         self.panel.gear_combo.setEnabled(enabled)
         self.save_button.setEnabled(enabled)
         self.add_button.setEnabled(enabled)
-        if self.supported and not self.is_saved() and not (self.panel._armed or self.panel._arming):
-            self.panel.cruise_start_button.setEnabled(False)
         if self.pending and self.pending != "get":
             p = self.panel
             for widget in (*p._tuning_spins, p.power_spin, p.cruise_pressure_check, p.cruise_pressure_duty_spin,
-                           p.speed_test_button, p.yaw_test_button, p.cruise_start_button):
+                           p.speed_test_button, p.yaw_test_button):
                 widget.setEnabled(False)
+            if self.pending != "update" and not p._cruise_after_sync:
+                p.cruise_start_button.setEnabled(False)
             for dialog in (p.speed_test_dialog, p.yaw_test_dialog):
                 if dialog is not None:
                     for widget in dialog.findChildren(type(p.turn_kp_spin)):
@@ -192,10 +193,11 @@ class CruiseGears:
         if line.startswith("GEAR_ERROR "):
             error = line.split(maxsplit=1)[1]
             self.pending = "error"
+            p._cruise_after_sync = False
             p._tuning_deadline = 0.0
             p._tuning_inflight = None
             p._save_failed = True
-            self.label.setText({"changed": "另一端已修改参数；本次未覆盖。重新选档读取，或确认草稿后再保存。",
+            self.label.setText({"changed": "另一端已修改参数；本次未覆盖。请核对草稿后重新同步或保存。",
                                 "busy": "请先停车并关闭负压，再保存或选档。",
                                 "persist": "板端持久保存未确认，未切换运行参数；请核对后重试。"}.get(error, "档位操作失败：" + error))
             return
@@ -218,9 +220,10 @@ class CruiseGears:
             p._drop_connection("板端档位响应非法，未应用参数")
             return
         previous_revision = self.revision
+        previous_values = self.values
         previous_selected, previous_flags = self.selected, self.flags
         operation = self.pending
-        conflict = (previous_revision and revision != previous_revision and operation == "get"
+        conflict = (previous_revision and revision != previous_revision and values != self.values and operation == "get"
                     and (p._tuning_dirty or self.values is not None and self.capture() != self.values))
         self.revision, self.selected, self.matches, self.flags = self._header
         self._header = None
@@ -235,14 +238,17 @@ class CruiseGears:
             p._tuning_known = True
             p._tuning_deadline = 0.0
             self.extra = list(values[12:])
-        elif operation in ("save", "select") or not previous_revision or (revision != previous_revision and not conflict and operation not in ("error", "add")):
+        elif operation == "save" or not previous_revision or (revision != previous_revision and not conflict and operation not in ("error", "add", "select") and values != previous_values):
             self.apply(values)
         if conflict:
             p.save_timer.stop()
             p._save_failed = True
-            self.label.setText("车机已修改档位；电脑草稿保留。重新选档读取，或确认草稿后再保存。")
+            p._board_tuning = values[:12]
+            p._tuning_dirty = p._tuning_values() != values[:12]
+            p._cruise_after_sync = False
+            self.label.setText("车机已修改参数；电脑草稿保留。请核对后重新同步或保存。")
         elif operation != "error" and not (p._save_failed and operation == "get"):
-            self.label.setText(f"当前 {self.selected} 档 · " + ("已保存，电脑与板端已确认" if self.is_saved() else "电脑或板端的当前设定尚未保存到此档"))
+            self.label.setText(f"保存目标：{self.selected} 档 · " + ("当前参数已存入此档" if self.is_saved() else "当前参数未存入此档；不影响巡航启动"))
         if self.matches:
             self.cached[str(self.selected)] = list(values)
         if not previous_revision or previous_selected != self.selected or previous_flags != self.flags or operation in ("save", "select", "add", "error"):

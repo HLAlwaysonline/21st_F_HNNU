@@ -69,9 +69,12 @@ class CruiseSettingsTests(unittest.TestCase):
         self.wait(lambda:self.panel._save_failed)
         self.assertEqual(self.board.tuning,old)
         self.assertTrue(self.panel._tuning_dirty)
-        self.assertFalse(self.panel.cruise_start_button.isEnabled())
+        self.assertTrue(self.panel.cruise_start_button.isEnabled())  # 启动按钮可重试同步，但不能使用未确认值行驶。
         self.assertIn("失败",self.panel.tuning_label.text())
         self.assertTrue(json.loads(self.path.read_text())["pending"])
+        self.panel.cruise_start_button.click()
+        self.wait(lambda:self.panel._save_failed and not self.panel._cruise_after_sync)
+        self.assertFalse(any(s.startswith("ARM") for s in self.board.lines))
         self.board.save_error=None;self.panel.tuning_save_button.click()
         self.wait(lambda:not self.panel._tuning_dirty)
 

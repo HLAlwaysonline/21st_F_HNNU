@@ -77,7 +77,7 @@ class CruiseGearsTests(unittest.TestCase):
     def test_full_profile_add_select_and_restart(self):
         p = self.panel
         self.assertEqual(p.gear_combo.count(), 5)
-        self.assertFalse(p.cruise_start_button.isEnabled())
+        self.assertTrue(p.cruise_start_button.isEnabled())  # 未标定档不限制合法参数启动。
         p.power_spin.setValue(1400)
         p.cruise_speed_spin.setValue(.42)
         p.cruise_pressure_check.setChecked(True)
@@ -113,7 +113,7 @@ class CruiseGearsTests(unittest.TestCase):
         self.request("save")
         p.gear_combo.setCurrentIndex(0)
         self.request("select")
-        self.assertEqual(p.gears.capture(), expected)
+        self.assertEqual(p.gears.capture(), expected_six)  # 已标定档也仅改变保存目标。
         p.gear_combo.setCurrentIndex(5)
         self.request("select")
         self.assertEqual(p.gears.capture(), expected_six)
@@ -151,9 +151,7 @@ class CruiseGearsTests(unittest.TestCase):
         self.assertTrue(p.gears.matches)
         # 留下仅电脑修改的手动PWM草稿，车机保存不能静默覆盖它。
         p.power_spin.setValue(999)
-        p._toggle_arm(True)
-        self.assertFalse(p._arming)
-        self.assertIn("保存", p.status_label.text())
+        self.assertTrue(p.cruise_start_button.isEnabled())
         revision = p.gears.revision
         os.kill(self.server.pid, signal.SIGUSR1)
         self.wait(lambda: p.gears.revision > revision and not p.gears.pending)
@@ -163,6 +161,56 @@ class CruiseGearsTests(unittest.TestCase):
         self.request("save")
         self.assertEqual(p.gears.values[12], 999)
         self.assertTrue(p.gears.matches)
+
+    def test_select_preserves_unsynced_draft_then_start_without_saving(self):
+        p = self.panel
+        self.request("save")
+        saved = p.gears.capture()
+        p.cruise_speed_spin.setValue(.56)
+        p.power_spin.setValue(1900)
+        p.cruise_pressure_duty_spin.setValue(7.5)
+        p.gear_combo.setCurrentIndex(1)
+        self.request("select")
+        self.assertEqual(p.cruise_speed_spin.value(), .56)
+        self.assertEqual(p.power_spin.value(), 1900)
+        self.assertEqual(p.cruise_pressure_duty_spin.value(), 7.5)
+        self.assertTrue(p._tuning_dirty)
+        self.assertFalse(p.gears.flags[1])
+        self.assertEqual(p.gears.cached["1"], list(saved))
+        p.cruise_start_button.click()
+        self.wait(lambda: p._armed)
+        self.assertEqual(p._requested_tuning[0], 560)
+        self.assertEqual(p._board_tuning[0], 560)
+        self.assertFalse(p.gears.flags[1])
+        self.assertFalse(p.gears.matches)
+        self.assertEqual(p.gears.cached["1"], list(saved))
+        p.disarm("test")
+        self.wait(lambda: not p._disarming and p._board_mode == 0)
+        self.request("save")
+        self.assertTrue(p.gears.flags[1])
+        self.assertEqual(p.gears.values[0], 560)
+        self.assertEqual(p.gears.values[12], 1900)
+
+    def test_invalid_parameters_and_cancel_pending_start(self):
+        p = self.panel
+        p.turn_e1_spin.setValue(30)
+        p.turn_e2_spin.setValue(20)
+        self.assertFalse(p.cruise_start_button.isEnabled())
+        p._toggle_arm(True)
+        self.assertFalse(p._arming or p._cruise_after_sync)
+        p.turn_e2_spin.setValue(40)
+        p.cruise_start_button.click()
+        self.assertTrue(p._cruise_after_sync)
+        p.cruise_start_button.click()
+        QTest.qWait(700)
+        self.assertFalse(p._armed or p._arming or p._cruise_after_sync)
+
+    def test_unsaved_start_with_valid_current_parameters(self):
+        p = self.panel
+        self.assertFalse(any(p.gears.flags))
+        p.cruise_start_button.click()
+        self.wait(lambda: p._armed)
+        self.assertFalse(any(p.gears.flags))
 
     def test_stale_write_refused_and_connection_kept(self):
         p = self.panel

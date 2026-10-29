@@ -312,7 +312,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     case teleop::CruiseAction::Arm:
                         if (request.use_saved)
                         {
-                            if (!selected_matches(profiles)) return "gear_unsaved";
+                            if (!profile_valid(profiles.current)) return "config";
                             if (request.settings_revision && request.settings_revision != profiles.revision) return "gear_changed";
                             return session.arm(now_ns(), saved_config.target_mps, saved_config.max_turn_mps,
                                 saved_config.turn.kp, saved_config.left_limit, saved_config.right_limit,

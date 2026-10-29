@@ -137,7 +137,7 @@ class ControlServer
                 if (local_start_ && local_start_() && !armed_ && !cruise_active_ && profiles_.read)
                 {
                     const auto p = profiles_.read();
-                    if (cruise::selected_matches(p))
+                    if (cruise::profile_valid(p.current))
                     {
                         const bool pressure = p.current.extra[1] != 0;
                         if (esc_.write && esc_.write(pressure, p.current.extra[2]))
@@ -489,12 +489,17 @@ class ControlServer
                 else outgoing_ += "TUNING_SAVED 1 " + cruise::settings_values(read_settings_()) + "\n";
                 return;
             }
-            if (read_settings_ && write_settings_ && line == "ARM_SAVED")
+            if (read_settings_ && write_settings_ && line.compare(0, 9, "ARM_SAVED") == 0)
             {
                 if (armed_ || cruise_active_) { outgoing_ += "TUNING_ERROR busy\n"; return; }
+                ControlRequest setting(CruiseAction::Arm); setting.use_saved = true;
+                std::istringstream input(line); std::string verb, revision, extra;
+                input >> verb;
+                if (verb != "ARM_SAVED" || (input >> revision &&
+                    (!profiles_.read || !parse_sequence(revision, setting.settings_revision) || (input >> extra))))
+                { outgoing_ += "TUNING_ERROR config\n"; return; }
                 neutral(true); // 只停止底盘，保留用户已开启的负压。
                 if (!camera_ready()) { neutral(); outgoing_ += "STOPPED camera_unavailable\n"; return; }
-                ControlRequest setting(CruiseAction::Arm); setting.use_saved = true;
                 start_cruise(setting, "SCHEDULE_ARMED 1 " + cruise::settings_values(read_settings_()) + "\n");
                 return;
             }

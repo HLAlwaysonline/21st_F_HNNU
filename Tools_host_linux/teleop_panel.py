@@ -59,6 +59,7 @@ class TeleopPanel(QGroupBox):
         self._esc_deadline = 0.0
         self._esc_test_active = False
         self._pending_cruise = ""
+        self._cruise_after_sync = False
         self._active_cruise = False
         self._active_speed_test = False
         self._active_yaw_test = False
@@ -284,7 +285,7 @@ class TeleopPanel(QGroupBox):
         self.save_timer.timeout.connect(self._save_tuning)
         self.gears = CruiseGears(self)
         gear_row = QHBoxLayout()
-        gear_row.addWidget(QLabel("巡航档位"))
+        gear_row.addWidget(QLabel("参数保存档位"))
         gear_row.addWidget(self.gear_combo)
         gear_row.addWidget(self.gears.save_button)
         gear_row.addWidget(self.gears.add_button)
@@ -448,7 +449,7 @@ class TeleopPanel(QGroupBox):
         self._refresh_controls()
 
     def start_yaw_test(self, values) -> None:
-        if (self._esc_test_active or self._esc_deadline or not self._ready or "_ANGLE" not in self._service or self._arming or self._disarming
+        if (self._cruise_after_sync or self._esc_test_active or self._esc_deadline or not self._ready or "_ANGLE" not in self._service or self._arming or self._disarming
                 or self._board_mode != 0 or self._armed or not self._tuning_known or self._tuning_dirty
                 or self._tuning_inflight is not None):
             self.yaw_test_dialog.status_label.setText("请连接支持角度保持测试的新版板端、停车并等待参数同步完成。")
@@ -467,7 +468,7 @@ class TeleopPanel(QGroupBox):
         self._refresh_controls()
 
     def start_speed_test(self, values) -> None:
-        if (self._esc_test_active or self._esc_deadline or not self._ready or "_GS_TEST" not in self._service or self._disarming or self._arming
+        if (self._cruise_after_sync or self._esc_test_active or self._esc_deadline or not self._ready or "_GS_TEST" not in self._service or self._disarming or self._arming
                 or self._active_cruise and self._armed or self._board_mode not in (0, 3)
                 or not self._tuning_known or not self._active_speed_test and self._tuning_dirty
                 or self._tuning_inflight is not None or self._armed and not self._active_speed_test):
@@ -579,6 +580,7 @@ class TeleopPanel(QGroupBox):
         parts = line.split()
         self._tuning_deadline = 0.0
         if parts[0] == "TUNING_ERROR":
+            self._cruise_after_sync = False
             self._tuning_inflight = None; self._save_failed = True
             detail = {"persist": "小车本地文件写入失败", "busy": "小车尚未停车", "config": "参数非法"}.get(
                 parts[1] if len(parts) == 2 else "", "板端拒绝保存")
@@ -668,13 +670,13 @@ class TeleopPanel(QGroupBox):
     def _refresh_controls(self) -> None:
         self._refresh_yaw_feedback()
         esc_editable = self._ready and self._esc_supported and self._esc_known and not self._esc_deadline
-        idle = not (self._armed or self._arming or self._disarming) and self._board_mode in (None, 0)
+        idle = not (self._armed or self._arming or self._disarming or self._cruise_after_sync) and self._board_mode in (None, 0)
         test_editable = esc_editable and idle and (not self._service or self._board_mode == 0)
         self.esc_test_dialog.enable_check.setEnabled(test_editable)
         self.esc_test_dialog.duty_spin.setEnabled(test_editable)
         self.esc_test_dialog.apply_button.setEnabled(test_editable and self._esc_test_active and self._esc_enabled)
         self.esc_test_dialog.stop_button.setEnabled(self._ready and self._esc_test_active and not self._disarming)
-        self.esc_test_button.setEnabled(not (self._armed or self._arming or self._disarming))
+        self.esc_test_button.setEnabled(not (self._armed or self._arming or self._disarming or self._cruise_after_sync))
         self.cruise_pressure_check.setEnabled(not self._esc_only and not self._disarming
             and (idle or self._active_cruise and self.cruise_pressure_check.isChecked()))
         self.cruise_pressure_duty_spin.setEnabled(self.cruise_pressure_check.isChecked()
@@ -710,16 +712,16 @@ class TeleopPanel(QGroupBox):
             not manual and self._service.startswith("CONTROL_AUTO_SPEED") and self._ready and not self._disarming
             and not (self._active_speed_test or self._active_yaw_test)
             and (wheels_available or self._armed or self._arming)
-            and (not self._uses_schedule() or self._armed or (self._tuning_known and not self._tuning_dirty
-                 and self._tuning_inflight is None and self._board_mode == 0)))
+            and (not self._uses_schedule() or self._armed or self._arming or
+                 self._valid_tuning(self._tuning_values()) and self._tuning_known and self._board_mode == 0))
         self.tuning_save_button.setEnabled(self._ready and self._uses_schedule() and self._board_mode == 0
             and not (self._armed or self._arming or self._disarming) and self._tuning_inflight is None)
-        self.speed_test_button.setEnabled(wheels_available and not self._esc_only and not (self._armed or self._arming or self._disarming))
-        self.yaw_test_button.setEnabled(wheels_available and not self._esc_only and not (self._armed or self._arming or self._disarming))
+        self.speed_test_button.setEnabled(wheels_available and not self._esc_only and not (self._armed or self._arming or self._disarming or self._cruise_after_sync))
+        self.yaw_test_button.setEnabled(wheels_available and not self._esc_only and not (self._armed or self._arming or self._disarming or self._cruise_after_sync))
         if self.yaw_test_dialog is not None:
             dialog = self.yaw_test_dialog
             dialog.apply_button.setEnabled(wheels_available and self._ready and "_ANGLE" in self._service
-                and not (self._arming or self._armed or self._disarming) and self._board_mode == 0
+                and not (self._arming or self._armed or self._disarming or self._cruise_after_sync) and self._board_mode == 0
                 and self._tuning_inflight is None
                 and self._tuning_known and not self._tuning_dirty)
             dialog.fixed_label.setText("板端已保存速度PID：" +
@@ -735,11 +737,12 @@ class TeleopPanel(QGroupBox):
                 dialog.status_label.setText("此板端版本不支持角度保持测试，请更新板端程序；启动禁用。")
         if self.speed_test_dialog is not None:
             self.speed_test_dialog.apply_button.setEnabled(wheels_available and self._ready and "_GS_TEST" in self._service
-                and not (self._arming or self._disarming) and self._board_mode in (0, 3)
+                and not (self._arming or self._disarming or self._cruise_after_sync) and self._board_mode in (0, 3)
                 and not (self._armed and not self._active_speed_test) and self._tuning_inflight is None
                 and self._tuning_known and (self._active_speed_test or not self._tuning_dirty))
             self.speed_test_dialog.motor_label.setText(self.motor_label.text())
-        self.cruise_start_button.setText("停止巡航" if self._active_cruise and (self._armed or self._arming)
+        self.cruise_start_button.setText("取消启动" if self._cruise_after_sync else
+                                         "停止巡航" if self._active_cruise and (self._armed or self._arming)
                                          else "启动巡航")
         values = ("已确认" if self._armed else "待应用") + (
             f"目标{self.cruise_speed_spin.value():.3f}m/s，转向速度差±{self.turn_speed_spin.value():.3f}m/s，KP{self.turn_kp_spin.value():g}，KD{self.turn_kd_spin.value():g}")
@@ -900,13 +903,13 @@ class TeleopPanel(QGroupBox):
             return
         if (self.mode_combo.currentIndex() == 1) != cruise or (cruise and not self._service.startswith("CONTROL_AUTO_SPEED")):
             return
-        if self._armed or self._arming:
+        if self._armed or self._arming or self._cruise_after_sync:
             self.disarm("遥控已停用")
             return
         if not self._ready or self._disarming:
             return
-        if cruise and self.gears.supported and not self.gears.is_saved():
-            self.status_label.setText("请先保存当前非视觉参数到档位，再启动巡航")
+        if cruise and self._uses_schedule() and not self._valid_tuning(self._tuning_values()):
+            self.status_label.setText("当前巡航参数不合理，请检查速度、PID、限幅与偏差阈值")
             return
         if self._esc_test_active or self._esc_deadline:
             self.status_label.setText("请先停止电调测试并等待板端确认，再启动车轮")
@@ -918,9 +921,15 @@ class TeleopPanel(QGroupBox):
             if not self._esc_known:
                 self.status_label.setText("请等待负压开启确认后再启动巡航")
                 return
-        if cruise and self._uses_schedule() and (not self._tuning_known or self._tuning_dirty
-                or self._tuning_inflight is not None or self._board_mode != 0):
-            self.tuning_label.setText("请先等待参数保存成功，不能用未确认参数启动。")
+        if cruise and self._uses_schedule() and (not self._tuning_known or self._board_mode != 0):
+            self.tuning_label.setText("请等待板端参数读回并确认已停车。")
+            return
+        if cruise and self._uses_schedule() and (self._tuning_dirty or self._tuning_inflight is not None or self.gears.pending):
+            self._cruise_after_sync = True
+            self._save_failed = False
+            self.save_timer.stop()
+            self.status_label.setText("正在同步当前参数，板端确认后启动巡航；不会保存到档位")
+            self._refresh_controls()
             return
         self._active_cruise = cruise
         self._active_speed_test = False
@@ -942,7 +951,7 @@ class TeleopPanel(QGroupBox):
                    f"ARM_MANUAL {left_limit} {right_limit}\n" if self._service else "ARM\n")
         if cruise and self._uses_schedule():
             self._requested_tuning = self._tuning_values()
-            request = "ARM_SAVED\n"
+            request = f"ARM_SAVED {self.gears.revision}\n" if self.gears.supported else "ARM_SAVED\n"
         if cruise and self._esc_supported:
             self._pending_cruise = request
             self._cruise_esc_target = (self.cruise_pressure_check.isChecked(),
@@ -956,6 +965,7 @@ class TeleopPanel(QGroupBox):
 
     def disarm(self, reason: str = "遥控已停用", force: bool = False) -> None:
         self._pending_cruise = ""
+        self._cruise_after_sync = False
         was_active = self._armed or self._arming or self._esc_test_active or (force and self._ready)
         self._esc_test_active = False
         if was_active:
@@ -1284,7 +1294,8 @@ class TeleopPanel(QGroupBox):
                       "period": "控制周期超限", "control_io": "控制设备读取失败",
                       "control_not_ready": "控制尚未就绪", "gyro_direction": "Z轴方向未确认",
                       "config": "控制参数非法", "pressure": "负压已关闭，预启动已取消",
-                      "gear_unsaved": "请先保存当前档位", "gear_changed": "确认后档位已变化，请重新确认"}.get(line[8:], line[8:])
+                      "gear_unsaved": "板端仍使用旧的档位启动规则，请更新板端程序",
+                      "gear_changed": "确认后参数或保存目标已变化，请重新确认"}.get(line[8:], line[8:])
             print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] 板端已停车：{detail}", flush=True)
             self._board_stop_text = f"板端已停车：{detail}；请检查后重新启用"
             self.status_label.setText(self._board_stop_text)
@@ -1312,6 +1323,17 @@ class TeleopPanel(QGroupBox):
         if self._deadline and now > self._deadline:
             self._drop_connection("遥控握手或停用确认超时，已断开")
             return
+        if self._cruise_after_sync:
+            if self._save_failed or not self._valid_tuning(self._tuning_values()):
+                self._cruise_after_sync = False
+                self.status_label.setText("参数未通过确认，已取消启动；请核对后重试")
+                self._refresh_controls()
+            elif not self.gears.pending and self._tuning_inflight is None:
+                if self._tuning_dirty:
+                    self._save_tuning()
+                else:
+                    self._cruise_after_sync = False
+                    self._toggle_arm(True)
         if self._ready and self._service:
             if self._motor_pending and now - self._motor_pending > 0.5:
                 self._motor_pending = 0.0

@@ -48,6 +48,13 @@ int main(int argc, char** argv)
         assert(!cruise::selected_matches(profiles));
         assert(!cruise::change_profiles(profiles, cruise::ProfileAction::Add, 0, 3, p));
         assert(profiles.gears.size() == 6 && !profiles.gears.back().calibrated);
+        auto edited = profiles.current;
+        edited.control.target_mps = .6;
+        assert(!cruise::change_profiles(profiles, cruise::ProfileAction::Update, 0, profiles.revision, edited));
+        assert(!cruise::change_profiles(profiles, cruise::ProfileAction::Select, 1, profiles.revision, p));
+        assert(profiles.current.control.target_mps == .6); // 选已标定档也不加载或覆盖当前参数。
+        assert(profiles.gears[0].values.control.target_mps == .45);
+        assert(!cruise::selected_matches(profiles));
         assert(!cruise::save_profiles(path + "/missing", profiles));
         const auto before = cruise::profiles_reply(profiles);
         { std::ofstream out(path); out << "CRUISE_GEARS 1 5 1 5\ntruncated\n"; }
@@ -72,14 +79,15 @@ int main(int argc, char** argv)
     {
         int started = 0;
         hmi::Menu menu(access, [&](std::uint64_t rev) { assert(rev == profiles.revision); ++started; });
-        menu.key(hmi::Key::Ok); menu.key(hmi::Key::Ok); assert(!started); // 未标定不能启动。
+        menu.key(hmi::Key::Ok); assert(!started);
+        menu.key(hmi::Key::Ok); assert(started == 1); // 未标定档也能以当前合法参数启动。
         auto values = profiles.current;
         assert(!access.write(cruise::ProfileAction::Save, 1, profiles.revision, values));
-        menu.key(hmi::Key::Ok); assert(!started);
-        menu.key(hmi::Key::Ok); assert(started == 1); // 二次确认。
+        menu.key(hmi::Key::Ok); assert(started == 1);
+        menu.key(hmi::Key::Ok); assert(started == 2); // 二次确认。
         menu.key(hmi::Key::Ok);
         assert(!access.write(cruise::ProfileAction::Save, 1, profiles.revision, values));
-        menu.key(hmi::Key::Ok); assert(started == 1); // 确认期间另一端改动，必须重新确认。
+        menu.key(hmi::Key::Ok); assert(started == 2); // 确认期间另一端改动，必须重新确认。
         menu.key(hmi::Key::Down); menu.key(hmi::Key::Down); menu.key(hmi::Key::Ok);
         assert(menu.page() == hmi::Page::Gears);
         menu.key(hmi::Key::Down); menu.key(hmi::Key::Ok);
@@ -109,8 +117,11 @@ int main(int argc, char** argv)
         case teleop::CruiseAction::Stop: session.stop(); return nullptr;
         case teleop::CruiseAction::Check: return session.fault(ns());
         case teleop::CruiseAction::Heartbeat: return session.heartbeat();
-        case teleop::CruiseAction::Arm: return session.arm(ns(), c.target_mps, c.max_turn_mps, c.turn.kp,
-            c.left_limit, c.right_limit, c.turn.kd, c.speed, c.schedule);
+        case teleop::CruiseAction::Arm:
+            if (request.settings_revision && request.settings_revision != profiles.revision) return "gear_changed";
+            if (!cruise::profile_valid(profiles.current)) return "config";
+            return session.arm(ns(), c.target_mps, c.max_turn_mps, c.turn.kp,
+                c.left_limit, c.right_limit, c.turn.kd, c.speed, c.schedule);
         default: return "test_unsupported";
         }
     };
@@ -140,7 +151,8 @@ int main(int argc, char** argv)
             {
                 const auto before = access.read();
                 auto values = before.current;
-                values.control.target_mps = .75; values.extra[0] = 777;
+                values.control.target_mps = before.current.control.target_mps == .75 ? .76 : .75;
+                values.extra[0] = 777;
                 assert(!access.write(cruise::ProfileAction::Save, 1, before.revision, values));
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -160,6 +172,11 @@ int main(int argc, char** argv)
         assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK ESC_LEAD GEARS");
         assert(line().find("ESC_PWM ") == 0);
         send_text("GET_GEARS\n"); assert(line().find("GEARS 1 ") == 0); assert(line().find("GEAR_VALUES 1 ") == 0);
+        send_text("ARM_SAVED 999\n");
+        auto stale_start = line();
+        if (stale_start.find("ESC_PWM ") == 0) stale_start = line(); // 停车同时回告负压已关闭。
+        assert(stale_start == "STOPPED gear_changed");
+        assert(session.motor_state(ns()).mode == cruise::MotorMode::Stopped);
         send_text("GEAR_SAVE 1 999 " + cruise::profile_values(profiles.current) + "\n");
         assert(line() == "GEAR_ERROR changed"); line(); line();
         send_text("SET_TUNING 300 bad\n"); assert(line() == "TUNING_ERROR revision_required");
@@ -167,7 +184,8 @@ int main(int argc, char** argv)
         assert(access.read().gears.size() == 6);
         close(fd);
         auto current = access.read();
-        assert(!access.write(cruise::ProfileAction::Save, current.selected, current.revision, current.current));
+        assert(!access.write(cruise::ProfileAction::Select, 3, current.revision, current.current));
+        assert(!cruise::selected_matches(access.read())); // 屏幕入口也不要求保存档位。
         local_start = true;
         for (int i = 0; i < 100 && session.motor_state(ns()).mode != cruise::MotorMode::Cruise; ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));

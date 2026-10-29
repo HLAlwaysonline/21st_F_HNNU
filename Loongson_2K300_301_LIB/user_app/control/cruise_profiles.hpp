@@ -20,7 +20,7 @@ struct Gear { bool calibrated = false; Profile values; };
 struct Profiles
 {
     std::uint64_t revision = 1;
-    std::size_t selected = 1; // 从1开始；未标定的槽位不能用作巡航参数。
+    std::size_t selected = 1; // 从1开始；仅指定保存目标，不决定当前巡航参数。
     Profile current;
     std::vector<Gear> gears = std::vector<Gear>(5);
 };

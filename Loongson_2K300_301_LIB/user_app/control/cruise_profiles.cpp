@@ -66,7 +66,6 @@ const char* change_profiles(Profiles& p, ProfileAction action, std::size_t id,
         if (action != ProfileAction::Update && (!id || id > p.gears.size())) return "id";
         if (action == ProfileAction::Select)
         {
-            if (p.gears[id - 1].calibrated) p.current = p.gears[id - 1].values;
             p.selected = id;
         }
         else
