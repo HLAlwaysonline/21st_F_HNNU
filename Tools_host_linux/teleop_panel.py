@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from esc_pwm_dialog import EscPwmDialog
 from speed_loop_dialog import SpeedLoopDialog
 from yaw_loop_dialog import YawLoopDialog
+from cruise_gears import CruiseGears
 
 DEFAULT_CONFIG_PATH = Path("/home/hl/05_AI/01_codex/03_Data/vision-host/cruise_params.json")
 
@@ -178,8 +179,7 @@ class TeleopPanel(QGroupBox):
         self.cruise_start_button.clicked.connect(lambda: self._toggle_arm(True))
         self.cruise_note = QLabel("巡航控制流程尚未接入；各档速度待标定。")
         self.cruise_note.setWordWrap(True)
-        for widget in (QLabel("速度档位"), self.gear_combo,
-                       QLabel("目标车速m/s"), self.cruise_speed_spin,
+        for widget in (QLabel("目标车速m/s"), self.cruise_speed_spin,
                        QLabel("转向速度差±m/s"), self.turn_speed_spin,
                        QLabel("小偏差P"), self.turn_kp_spin,
                        QLabel("转向KD"), self.turn_kd_spin,
@@ -281,6 +281,14 @@ class TeleopPanel(QGroupBox):
         self.save_timer = QTimer(self)
         self.save_timer.setSingleShot(True); self.save_timer.setInterval(500)
         self.save_timer.timeout.connect(self._save_tuning)
+        self.gears = CruiseGears(self)
+        gear_row = QHBoxLayout()
+        gear_row.addWidget(QLabel("巡航档位"))
+        gear_row.addWidget(self.gear_combo)
+        gear_row.addWidget(self.gears.save_button)
+        gear_row.addWidget(self.gears.add_button)
+        gear_row.addWidget(self.gears.label, 1)
+        layout.addLayout(gear_row)
         self._load_tuning_cache()
 
         drive_row = QHBoxLayout()
@@ -385,7 +393,8 @@ class TeleopPanel(QGroupBox):
         with QSignalBlocker(self.esc_test_dialog.duty_spin):
             self.esc_test_dialog.duty_spin.setRange(lower / 100, upper / 100)
             if enabled or first_status:
-                self.esc_test_dialog.duty_spin.setValue((duty if enabled else start) / 100)
+                if not self.gears.supported or enabled and self._esc_test_active:
+                    self.esc_test_dialog.duty_spin.setValue((duty if enabled else start) / 100)
         self.esc_test_dialog.status_label.setText(
             f"负压{'已开启' if enabled else '已关闭'} · 板端已设 {duty/100:.2f}% · {frequency} Hz · 高电平 {duty*100/frequency:.0f} μs"
             f" · 范围 {lower/100:g}%～{upper/100:g}%（本次运行）")
@@ -414,7 +423,9 @@ class TeleopPanel(QGroupBox):
     def open_speed_test(self) -> None:
         if self.speed_test_dialog is None:
             self.speed_test_dialog = SpeedLoopDialog(self)
-        else:
+            if self.gears.values:
+                self.gears.restore_dialog("speed")
+        elif not self.gears.supported and not self.gears.values:
             self.speed_test_dialog.target_spin.setValue(self._test_target_mps)
             for spin, source in zip(self.speed_test_dialog.pid_spins,
                     (self.speed_kp_spin, self.speed_ki_spin, self.speed_kd_spin)):
@@ -426,7 +437,9 @@ class TeleopPanel(QGroupBox):
     def open_yaw_test(self) -> None:
         if self.yaw_test_dialog is None:
             self.yaw_test_dialog = YawLoopDialog(self)
-        if not (self._armed or self._arming):
+            if self.gears.values:
+                self.gears.restore_dialog("angle")
+        if not self.gears.supported and not self.gears.values and not (self._armed or self._arming):
             self.yaw_test_dialog.kp_spin.setValue(self.turn_kp_spin.value())
             self.yaw_test_dialog.kd_spin.setValue(self.turn_kd_spin.value())
         self.yaw_test_dialog.show()
@@ -508,6 +521,7 @@ class TeleopPanel(QGroupBox):
                 self._test_target_mps = float(target)
             self._draft_board = str(saved.get("board", ""))
             self._tuning_dirty = bool(saved.get("pending", False))
+            self.gears.load_cache(saved)
             self.tuning_label.setText("已恢复上次参数；待同步到小车。" if self._tuning_dirty else "已恢复上次参数；连接后核对小车保存值。")
         except FileNotFoundError:
             pass
@@ -523,7 +537,8 @@ class TeleopPanel(QGroupBox):
             data = json.dumps(dict(version=1, values=values, board=self._draft_board,
                 host=self.host_edit.text().strip(), port=self.port_spin.value(),
                 manual_pwm=self.power_spin.value(), test_target_mps=self._test_target_mps,
-                pending=self._tuning_dirty), ensure_ascii=False).encode()
+                pending=self._tuning_dirty, gears=self.gears.cached,
+                selected_gear=self.gears.selected, gear_count=self.gear_combo.count()), ensure_ascii=False).encode()
             target = QSaveFile(str(self.config_path))
             if not target.open(QIODevice.WriteOnly) or target.write(data) != len(data) or not target.commit():
                 raise OSError(target.errorString())
@@ -535,7 +550,8 @@ class TeleopPanel(QGroupBox):
     def _schedule_tuning_save(self) -> None:
         if (self._ready and self._uses_schedule() and self._tuning_known and self._tuning_dirty
                 and self._board_mode == 0 and not (self._armed or self._arming or self._disarming)
-                and self._tuning_inflight is None and not self._save_failed and not self.save_timer.isActive()):
+                and self._tuning_inflight is None and not self._save_failed and not self.save_timer.isActive()
+                and not self.gears.pending):
             self.save_timer.start()
 
     def _retry_tuning_save(self) -> None:
@@ -551,7 +567,8 @@ class TeleopPanel(QGroupBox):
         if not self._valid_tuning(values):
             self.tuning_label.setText("参数非法：要求0≤小P≤大P、0≤E1<E2≤320，速度KP/KI不能同时为0；未保存到小车。")
             return
-        if self._write("SET_TUNING " + " ".join(map(str, values)) + "\n"):
+        if (self.gears.update_tuning(values) if self.gears.supported else
+                self._write("SET_TUNING " + " ".join(map(str, values)) + "\n")):
             self._tuning_inflight = values
             self._tuning_deadline = time.monotonic() + 5
             self.tuning_label.setText("正在保存到小车，等待板端落盘确认…")
@@ -676,7 +693,6 @@ class TeleopPanel(QGroupBox):
         self.arm_button.setText("停用 WASD" if self._armed or self._arming else "启用 WASD")
         for button in self.direction_buttons.values():
             button.setEnabled(manual and self._armed and not self._active_cruise and not (self._active_speed_test or self._active_yaw_test))
-        self.gear_combo.setEnabled(False)  # 不开放未标定的速度档位。
         editable = not self._esc_only and not manual and not (self._armed or self._arming or self._disarming)
         self.cruise_speed_spin.setEnabled(editable)
         self.turn_speed_spin.setEnabled(editable)
@@ -738,6 +754,7 @@ class TeleopPanel(QGroupBox):
         self.cruise_note.setText("只联调：两轮电机PWM=0；" + values if self._service.endswith("_CHECK")
             else "动力巡航：" + values + f"；{limits}；先架空验收" if self._service and not self._service.endswith("_CHECK")
             else "当前服务仅支持手动遥控；板端须以巡航模式启动。")
+        self.gears.refresh()
 
     def _clear_inputs(self) -> None:
         self._keys.clear()
@@ -757,6 +774,7 @@ class TeleopPanel(QGroupBox):
         self._rx.clear()
         self._ready = self._arming = self._armed = self._disarming = False
         self._service = ""
+        self.gears.reset()
         self._tuning_known = self._save_failed = False
         self._tuning_inflight = self._board_tuning = self._board_mode = None
         self._tuning_deadline = 0.0
@@ -777,6 +795,7 @@ class TeleopPanel(QGroupBox):
         self._refresh_controls()
 
     def _drop_connection(self, reason: str) -> None:
+        self.gears.reset()
         self._clear_esc()
         print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] {reason}", flush=True)
         if self._active_cruise and self._service.startswith("CONTROL_AUTO_SPEED"):
@@ -803,6 +822,7 @@ class TeleopPanel(QGroupBox):
         self._refresh_controls()
 
     def _disconnected(self) -> None:
+        self.gears.reset()
         self._clear_esc()
         if self._ready or self._deadline:
             print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] 遥控连接由对端或网络断开", flush=True)
@@ -831,7 +851,8 @@ class TeleopPanel(QGroupBox):
         if self.socket.state() != QAbstractSocket.ConnectedState:
             return False
         data = line.encode("ascii")
-        if self.socket.bytesToWrite() + len(data) > self.MAX_QUEUED_BYTES:
+        limit = 512 if line.startswith("GEAR_SAVE ") else self.MAX_QUEUED_BYTES
+        if self.socket.bytesToWrite() + len(data) > limit:
             self._drop_connection("遥控发送阻塞，已断开停车")
             return False
         if self.socket.write(data) != len(data):
@@ -881,6 +902,9 @@ class TeleopPanel(QGroupBox):
             self.disarm("遥控已停用")
             return
         if not self._ready or self._disarming:
+            return
+        if cruise and self.gears.supported and not self.gears.is_saved():
+            self.status_label.setText("请先保存当前非视觉参数到档位，再启动巡航")
             return
         if self._esc_test_active or self._esc_deadline:
             self.status_label.setText("请先停止电调测试并等待板端确认，再启动车轮")
@@ -989,7 +1013,7 @@ class TeleopPanel(QGroupBox):
         while b"\n" in self._rx:
             raw, _, rest = self._rx.partition(b"\n")
             self._rx = bytearray(rest)
-            if len(raw) > 128:
+            if len(raw) > (512 if raw.startswith((b"GEARS ", b"GEAR_VALUES ")) else 128):
                 self._drop_connection("遥控响应格式错误，已断开")
                 return
             try:
@@ -1016,12 +1040,13 @@ class TeleopPanel(QGroupBox):
             if re.fullmatch(r"VH2 READY [0-9]+ [0-9]+ CONTROL_PD(?:_CHECK)?", line):
                 self._drop_connection("板端仍是PWM巡航，请更新为编码器速度闭环版main")
                 return
-            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CONTROL_SPEED_PD|CONTROL_SPEED_PD_CHECK|CONTROL_AUTO_SPEED|CONTROL_AUTO_SPEED_CHECK|CONTROL_AUTO_SPEED_GS(?:_TEST(?:_YAW(?:_ANGLE)?)?)?(?:_CHECK)?))?( ESC(?:_ONLY|_LEAD)?)?", line)
+            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CONTROL_SPEED_PD|CONTROL_SPEED_PD_CHECK|CONTROL_AUTO_SPEED|CONTROL_AUTO_SPEED_CHECK|CONTROL_AUTO_SPEED_GS(?:_TEST(?:_YAW(?:_ANGLE)?)?)?(?:_CHECK)?))?( ESC(?:_ONLY|_LEAD)?)?( GEARS)?", line)
             if not match or not 1 <= int(match[1]) <= 10000 or not 100 <= int(match[2]) <= 300:
                 self._drop_connection("不是兼容的遥控服务，请检查板端程序和端口")
                 return
             self.power_spin.setMaximum(int(match[1]))
             self._service = match[3] or ""
+            self.gears.supported = bool(match[5])
             self._esc_only = match[4] == " ESC_ONLY"
             self._esc_lead = match[4] == " ESC_LEAD"
             if self._service:
@@ -1044,8 +1069,11 @@ class TeleopPanel(QGroupBox):
             if self._uses_schedule():
                 with QSignalBlocker(self.turn_kp_spin):
                     self.turn_kp_spin.setMinimum(0)
-                if self._write("GET_TUNING\n"):
+                if self._write("GET_GEARS\n" if self.gears.supported else "GET_TUNING\n"):
                     self._tuning_deadline = now + 5
+                    if self.gears.supported:
+                        self.gears.pending = "get"
+                        self.gears.deadline = now + 5
                     self.tuning_label.setText("正在读取板端保存的完整控制参数…")
             self.status_label.setText("遥控已连接 · 未启用，点击“启用 WASD”后按住 WASD 行驶"
                                       if self.mode_combo.currentIndex() == 0 else
@@ -1053,6 +1081,9 @@ class TeleopPanel(QGroupBox):
             if self._esc_only:
                 self.status_label.setText("已连接默认主程序 · 可开关负压和调整占空比 · 两轮电机禁用")
             self._refresh_controls()
+            return
+        if self.gears.supported and line.startswith(("GEARS ", "GEAR_VALUES ", "GEAR_ERROR ")):
+            self.gears.receive(line)
             return
         if self._esc_supported and line.startswith(("ESC_PWM ", "ESC_ERROR ")):
             self._receive_esc(line)
@@ -1248,7 +1279,8 @@ class TeleopPanel(QGroupBox):
                       "imu": "IMU无效或过期", "encoder": "编码器异常",
                       "period": "控制周期超限", "control_io": "控制设备读取失败",
                       "control_not_ready": "控制尚未就绪", "gyro_direction": "Z轴方向未确认",
-                      "config": "控制参数非法", "pressure": "负压已关闭，预启动已取消"}.get(line[8:], line[8:])
+                      "config": "控制参数非法", "pressure": "负压已关闭，预启动已取消",
+                      "gear_unsaved": "请先保存当前档位", "gear_changed": "确认后档位已变化，请重新确认"}.get(line[8:], line[8:])
             print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] 板端已停车：{detail}", flush=True)
             self.status_label.setText(f"板端已停车：{detail}；请检查后重新启用")
             if self.speed_test_dialog is not None:
@@ -1260,6 +1292,7 @@ class TeleopPanel(QGroupBox):
             self._drop_connection("板端遥控错误，已断开停车：" + line)
 
     def _tick(self) -> None:
+        self.gears.poll(time.monotonic())
         now = time.monotonic()
         gap = now - self._last_tick
         self._last_tick = now
