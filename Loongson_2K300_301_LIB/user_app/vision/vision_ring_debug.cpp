@@ -3,6 +3,7 @@
 #include <opencv2/imgproc.hpp>
 #include <cstring>
 #include <sstream>
+#include <iomanip>
 
 namespace vision {
 const std::array<const char*,20>& ring_tuning_keys() {
@@ -53,7 +54,8 @@ RingDebugFrame RingDebugProcessor::update(const cv::Mat& binary,const DebugConfi
         f.result.guidance.result.frame=frame;f.result.guidance.result.timestamp_ms=timestamp;
         f.reason="RIGHT_CLASSIFIED_NOT_ENABLED";
     }
-    else if(!f.result.active() || f.result.ring.status.stage==RingPatchStage::Discover) {
+    else if(!f.result.active() || f.result.ring.status.stage==RingPatchStage::Discover ||
+            f.result.ring.status.stage==RingPatchStage::Inside) {
         // 等待入口/初见分类使用主程序相同的边界处理和中线选择，不重复扫图。
         const auto lp=process_border(f.left,binary.size()),rp=process_border(f.right,binary.size());
         const auto lc=find_corner_candidates(calculate_border_turns(lp),true),
@@ -63,7 +65,10 @@ RingDebugFrame RingDebugProcessor::update(const cv::Mat& binary,const DebugConfi
         const auto road=make_road_trace(f.left,f.right,lp,rp,f.start,binary.cols,selected,top_y);
         f.result.guidance=select_guidance_path(binary,f.start,road,{},
             {f.left,lp,lc,lt},{f.right,rp,rc,rt},H,inverse,selected,frame,timestamp,top_y);
-        f.reason=std::string("NORMAL_55_")+f.result.guidance.reason;
+        const bool inside=f.result.ring.status.stage==RingPatchStage::Inside;
+        f.result.selection_reason=inside?"INSIDE_NORMAL_55":"NORMAL_55";
+        f.result.selected_boundary=RingSide::None;
+        f.reason=std::string(inside?"INSIDE_55_":"NORMAL_55_")+f.result.guidance.reason;
     }
     else f.reason=f.result.guidance.reason;
     return f;
@@ -84,7 +89,24 @@ std::string ring_debug_json(const RingDebugFrame& f,bool board) {
      <<",\"a_held\":"<<(p.a_held?"true":"false")
      <<",\"p_held\":"<<(p.p_held?"true":"false")<<",\"features\":{";
     for(int i=0;i<5;++i) {if(i)s<<',';s<<'"'<<labels[i]<<"\":["<<points[i].x<<','<<points[i].y<<']';}
-    s<<"}}";return s.str();
+    s<<"},\"selected_boundary\":\""<<(ring.selected_boundary==RingSide::Left?"Left":
+        ring.selected_boundary==RingSide::Right?"Right":"None")
+     <<"\",\"selection_reason\":\""<<ring.selection_reason<<'"'
+     <<",\"candidate_left_points\":"<<ring.candidate_left.center.size()
+     <<",\"candidate_right_points\":"<<ring.candidate_right.center.size()
+     <<",\"target_x\":"<<t.center_x2*.5;
+    if(!board) {
+        const auto points_json=[&](const char* name,const std::vector<cv::Point2f>& path) {
+            s<<",\""<<name<<"\":[";
+            for(std::size_t i=0;i<path.size();++i) {if(i)s<<',';s<<'['<<path[i].x<<','<<path[i].y<<']';}
+            s<<']';
+        };
+        s<<std::fixed<<std::setprecision(2);
+        points_json("candidate_left",ring.candidate_left.center);
+        points_json("candidate_right",ring.candidate_right.center);
+        points_json("center",ring.guidance.center);
+    }
+    s<<'}';return s.str();
 }
 void draw_ring_debug(cv::Mat& overlay,const RingDebugFrame& f) {
     for(int side=0;side<2;++side) {

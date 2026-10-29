@@ -22,8 +22,8 @@ SOURCES = [Path(__file__).with_name("ring_debug_native.cpp")] + [
         "vision_guidance", "vision_cross", "vision_lookahead",
     )
 ] + [APP / "control/cruise_control.cpp"]
-STAGES = ("普通道路 / 等待入口", "发现并判别左右环", "A-P补线", "V补线并扫外环",
-          "入环正常扫线", "内V出环补线", "V连左起扫点并离环")
+STAGES = ("普通道路 / 等待入口", "发现并判别左右环", "A/P入口择线", "入口择线并扫外环",
+          "入环正常扫线", "内V出口择线", "出口择线并离环")
 # key, caption, upper bound. Defaults are read directly from C++, never duplicated here.
 PARAMETERS = {
     1: (("a_drop", "A点边界突变量（像素）", 80),
@@ -126,7 +126,8 @@ class RingEngine:
             raise ValueError("仅接受板端160×120无损二值像素")
         binary = np.ascontiguousarray(binary)
         output = np.empty((120, 160, 3), dtype=np.uint8)
-        text = C.create_string_buffer(4096)
+        # Offline JSON includes both candidate paths and the selected center.
+        text = C.create_string_buffer(65536)
         if not self.lib.rd_frame(self.handle, binary.ctypes.data, binary.nbytes, timestamp_ms,
                                  output.ctypes.data, output.nbytes, text, len(text)):
             raise RuntimeError("C++环岛计算失败")

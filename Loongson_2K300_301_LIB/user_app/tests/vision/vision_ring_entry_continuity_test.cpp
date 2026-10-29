@@ -111,7 +111,10 @@ int main(int argc,char** argv) {
                 if(n==124)assert(cv::norm(ring.features.entry_v-cv::Point(78,47))<=1);
                 if(n==159)assert(cv::norm(ring.features.entry_v-cv::Point(123,87))<=2);
             } else assert(ring.patch.points.empty()); // 离场确认期间也不能输出旧V。
-            if(f.result.guidance.result.valid) {++valid;assert(f.result.guidance.result.target_y==55);}
+            if(f.result.guidance.result.valid) {++valid;const auto target=sample_ring_arc_target(image,f.result.guidance.center,H,100.0f);
+                assert(target.reason==RingArcReason::Ready);
+                assert(f.result.guidance.result.target_y==cvRound(target.point.y));
+                assert(f.result.guidance.result.center_x2==cvRound(target.point.x*2));}
         } else if(entry && !exit)exit=n;
         for(auto p:f.result.guidance.center) {
             const cv::Point q(cvRound(p.x),cvRound(p.y));
@@ -119,5 +122,5 @@ int main(int argc,char** argv) {
         }
     }
     assert(entry<=122 && patches>=38 && exit>=163 && exit<=166);
-    std::cout<<"PASS stage3 entry="<<entry<<" exit="<<exit<<" stage3="<<entry_frames<<" patch="<<patches<<" valid55="<<valid<<'\n';
+    std::cout<<"PASS stage3 entry="<<entry<<" exit="<<exit<<" stage3="<<entry_frames<<" patch="<<patches<<" valid100mm="<<valid<<'\n';
 }

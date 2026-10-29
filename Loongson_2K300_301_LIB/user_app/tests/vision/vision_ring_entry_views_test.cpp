@@ -8,7 +8,7 @@
 #include <vector>
 
 namespace {
-constexpr int kTop=25,kBottom=92,kTarget=55;
+constexpr int kTop=25,kBottom=92;
 constexpr unsigned kFrames=456,kFirstReference=121,kLastReference=159;
 // Two observed rows below the tip are required. Reserve one additional pixel for
 // warp/raster rounding: projected y<=89 keeps the two support rows inside row 92
@@ -93,10 +93,10 @@ void check_patch(const vision::RingDebugFrame& frame,Checks& checks,int sampling
     }
 }
 
-void check_center(const vision::GuidancePath& path,const cv::Mat& image,
+void check_center(const vision::GuidancePath& path,const cv::Mat& image,const cv::Mat& H,
     Checks& checks,int sampling,int yaw,unsigned n) {
     cv::Point previous;
-    bool have_previous=false,target_present=false;
+    bool have_previous=false;
     for(const auto p:path.center) {
         checks.require(inside(p),"stage3 center leaves the active ROI or is nonfinite",sampling,yaw,n);
         if(!inside(p)) {have_previous=false;continue;}
@@ -111,12 +111,19 @@ void check_center(const vision::GuidancePath& path,const cv::Mat& image,
             !vision::vehicle_occluded(line.pos().x,line.pos().y,image.size()),
             "stage3 center connection crosses black/unknown/vehicle pixels",sampling,yaw,n);
         previous=pixel;have_previous=true;
-        if(p.y==kTarget && std::abs(p.x-path.result.center_x2*.5f)<=.51f)target_present=true;
     }
     if(!path.result.valid)return;
-    checks.require(path.result.target_found && path.result.target_y==kTarget && target_present &&
+    const auto target=vision::sample_ring_arc_target(image,path.center,H,100.0f);
+    checks.require(target.reason==vision::RingArcReason::Ready && path.result.target_found &&
+        path.result.target_y==cvRound(target.point.y) &&
+        path.result.center_x2==cvRound(2*target.point.x) &&
         path.result.source!=vision::PathSource::None && path.result.source!=vision::PathSource::TrendPrediction,
-        "valid stage3 target must belong to the current visible center at row 55",sampling,yaw,n);
+        "valid stage3 target must follow the current visible center by 100 ground millimeters",sampling,yaw,n);
+    const cv::Point pixel(cvRound(path.result.center_x2*.5f),path.result.target_y);
+    for(int dx=-1;dx<=1;++dx)checks.require(
+        vision::road_pixel_at(image,pixel.x+dx,pixel.y)==vision::kRoadWhite &&
+        !vision::vehicle_occluded(pixel.x+dx,pixel.y,image.size()),
+        "valid stage3 target requires three visible white pixels",sampling,yaw,n);
 }
 
 std::vector<cv::Point2f> canonical_reference(const std::vector<cv::Mat>& images,
@@ -156,17 +163,17 @@ void check_views(const std::vector<cv::Mat>& images,const std::vector<cv::Point2
     const cv::Mat& H,const cv::Mat& inverse,Checks& checks) {
     std::cout<<"sampling,yaw,total_frames,source_reference_frames,reference_in_roi,reference_supported,"
         "support_projection_y_max,stage3_with_reference,reference_not_stage3,confirm_prefix_not_stage3,"
-        "reference_patches,reference_v_within4,reference_valid55,supported_patches,supported_v_within4,"
-        "supported_valid55,coverage_gap_max,"
-        "all_stage3_frames,all_stage3_patches,all_stage3_valid55,first_stage3,first_exit4,"
+        "reference_patches,reference_v_within4,reference_valid100mm,supported_patches,supported_v_within4,"
+        "supported_valid100mm,coverage_gap_max,"
+        "all_stage3_frames,all_stage3_patches,all_stage3_valid100mm,first_stage3,first_exit4,"
         "last_valid_v_x,last_valid_v_y\n";
     for(int sampling:{cv::INTER_NEAREST,cv::INTER_LINEAR})for(int yaw:{0,-5,5,-10,10,-15,15}) {
         vision::RingDebugProcessor processor;
         const auto transform=yaw_transform(H,inverse,yaw);
         std::vector<cv::Point2f> projected;
         cv::perspectiveTransform(reference,projected,transform);
-        unsigned visible=0,in_stage3=0,not_stage3=0,patches=0,near_reference=0,valid55=0,gap=0,max_gap=0;
-        unsigned supported=0,supported_patches=0,supported_near=0,supported_valid55=0,confirm_prefix=0;
+        unsigned visible=0,in_stage3=0,not_stage3=0,patches=0,near_reference=0,valid100mm=0,gap=0,max_gap=0;
+        unsigned supported=0,supported_patches=0,supported_near=0,supported_valid100mm=0,confirm_prefix=0;
         unsigned all_second=0,all_patches=0,all_valid=0;
         unsigned first_second=0,first_exit=0;
         cv::Point last_valid_v(-1,-1);
@@ -198,7 +205,7 @@ void check_views(const std::vector<cv::Mat>& images,const std::vector<cv::Point2
             if(second) {
                 ++all_second;all_patches+=!ring.patch.points.empty();all_valid+=f.result.guidance.result.valid;
                 check_patch(f,checks,sampling,yaw,n);
-                check_center(f.result.guidance,image,checks,sampling,yaw,n);
+                check_center(f.result.guidance,image,H,checks,sampling,yaw,n);
             }
             if(n<kFirstReference || n>kLastReference || reference[n-1].x<0 || !inside(projected[n-1])) {
                 gap=0;continue;
@@ -239,8 +246,8 @@ void check_views(const std::vector<cv::Mat>& images,const std::vector<cv::Point2
                     if(distance<=4)gap=0;
                     else ++gap;
                 } else ++gap;
-                valid55+=f.result.guidance.result.valid;
-                supported_valid55+=has_support && f.result.guidance.result.valid;
+                valid100mm+=f.result.guidance.result.valid;
+                supported_valid100mm+=has_support && f.result.guidance.result.valid;
             } else {
                 ++not_stage3;++gap;
                 if(n<=kConfirmPrefixEnd)++confirm_prefix;
@@ -251,8 +258,8 @@ void check_views(const std::vector<cv::Mat>& images,const std::vector<cv::Point2
         }
         std::cout<<(sampling==cv::INTER_NEAREST?"nearest":"linear")<<','<<yaw<<','<<images.size()<<','
             <<kLastReference-kFirstReference+1<<','<<visible<<','<<supported<<','<<kSupportProjectionYMax<<','
-            <<in_stage3<<','<<not_stage3<<','<<confirm_prefix<<','<<patches<<','<<near_reference<<','<<valid55<<','
-            <<supported_patches<<','<<supported_near<<','<<supported_valid55<<','<<max_gap<<','
+            <<in_stage3<<','<<not_stage3<<','<<confirm_prefix<<','<<patches<<','<<near_reference<<','<<valid100mm<<','
+            <<supported_patches<<','<<supported_near<<','<<supported_valid100mm<<','<<max_gap<<','
             <<all_second<<','<<all_patches<<','<<all_valid<<','<<first_second<<','<<first_exit<<','
             <<last_valid_v.x<<','<<last_valid_v.y<<'\n';
         checks.require(visible>0,"no projected reference remains in the active ROI",sampling,yaw,kFirstReference);

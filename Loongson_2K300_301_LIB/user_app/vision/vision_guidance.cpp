@@ -289,7 +289,9 @@ GuidancePath paired_path(const cv::Mat& binary, const StartLine& start, const Ro
     return output;
 }
 
-BorderTrace trusted_segment(const GuidanceBorder& border, cv::Size size)
+}
+
+BorderTrace select_guidance_border(const GuidanceBorder& border, cv::Size size)
 {
     BorderTrace segment;
     auto count = observed_border_size(border.raw);
@@ -334,7 +336,6 @@ BorderTrace trusted_segment(const GuidanceBorder& border, cv::Size size)
     return segment;
 }
 
-}
 GuidancePath make_normal_guidance(const cv::Mat& binary, const StartLine& start,
                          const BorderTrace& segment, bool left_side,
                          const cv::Mat& H, const cv::Mat& inverse,
@@ -618,7 +619,7 @@ GuidancePath select_guidance_path(
     if (H.type() != CV_64FC1 || H.size() != cv::Size(3, 3) || !cv::checkRange(H) ||
         inverse.type() != CV_64FC1 || inverse.size() != cv::Size(3, 3) || !cv::checkRange(inverse))
         return fallback();
-    const auto l = trusted_segment(left, binary.size()), r = trusted_segment(right, binary.size());
+    const auto l = select_guidance_border(left, binary.size()), r = select_guidance_border(right, binary.size());
     const auto reaches_target = [&](const BorderTrace& segment, int target_y) {
         const int visible_near = std::min(start.y, image_y(kVehicleTopY,binary.rows) - 1);
         if (segment.points.size() < 3 ||

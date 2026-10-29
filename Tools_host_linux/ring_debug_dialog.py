@@ -19,12 +19,12 @@ from mjpeg_stream import MjpegStream
 from ring_debug_core import PARAMETERS, STAGES, PARAMETER_FILE, MINIMUMS, LIMITS
 
 RULES = {
-    1: "发现环岛并锁定左右种类；右环暂只分类，后续补线尚未启用。",
-    2: "A→实时P补线；A先消失时沿用最后可靠坐标，P靠近有效下沿后交接。",
-    3: "右起扫点与(159,92)每帧取中点M，M→V补线；从V向左扫外环，直到V离场。",
-    4: "V离场后正常扫线进入环岛；检测到本帧内V后进入5。",
-    5: "本帧内V→左边缘固定点(0,30)补线，直到同一内V离场。",
-    6: "识别与入口同形的当前V，连接到本帧左边界起扫点；同一V可靠离场后回0，不再查P。",
+    1: "发现环岛并锁定左右种类；右环暂只分类，后续路径尚未启用。",
+    2: "A/P识别入口；按角点截取两侧边界，当前选择右边界候选。绿色A-P只辅助观察特征。",
+    3: "从当前V向左扫外环，右源中线连接本帧起扫中点；沿连续中线100毫米取目标，直到V可靠离场。",
+    4: "V离场后恢复正常扫线及55行目标；检测到本帧内V后进入5。",
+    5: "本帧内V确认出口阶段；选择左边界候选。绿色内V至(0,30)线只辅助观察特征。",
+    6: "选择实测右边界中线，随出口先左引导再直行；当前V可靠离场后回0，不再查P。",
 }
 
 
@@ -33,7 +33,7 @@ class RingDebugDialog(QDialog):
 
     def __init__(self, canvas_class, parent=None, debug_port=8091, image_port=8081):
         super().__init__(parent)
-        self.setWindowTitle("环岛六阶段调试（左环补线）")
+        self.setWindowTitle("环岛六阶段调试（左环择线）")
         self.setWindowFlag(Qt.Window, True)
         self.resize(1200, 780)
         self.debug_port, self.image_port = debug_port, image_port
@@ -64,7 +64,7 @@ class RingDebugDialog(QDialog):
 
         layout = QVBoxLayout(self)
         note = QLabel("环岛扫线、状态、中线和偏差全部由板端计算，电脑只显示与调阈值。\n"
-                      "普通道路使用55行中线，环内按六阶段补线；低速巡航由本窗口单独启停，关闭或断连即停。")
+                      "普通道路使用55行中线，环内按六阶段选线；低速巡航由本窗口单独启停，关闭或断连即停。")
         note.setWordWrap(True)
         layout.addWidget(note)
         source = QHBoxLayout()
@@ -407,7 +407,10 @@ class RingDebugDialog(QDialog):
             side = {"left":"左环", "right":"右环（后续补线未启用）", "none":"未判别"}[info["side"]]
             self.stage_label.setText(f"当前板端阶段：{info['stage']} · {STAGES[info['stage']]} · {side}")
             target = f"有效，偏差{info['deviation']:+.1f}像素，目标原图y={info['target_y']}" if info["valid"] else "无效"
-            self.result_label.setText(f"板端中线{info['center_points']}点 · 补线{info['patch_points']}点 · 外环扫线{info['outer_points']}点\n目标：{target}\n判断：{info['reason']}")
+            choice = {"Left": "左边界", "Right": "右边界", "None": "正常中线"}.get(info.get("selected_boundary"), "未提供")
+            self.result_label.setText(f"板端中线{info['center_points']}点 · 特征辅助线{info['patch_points']}点 · 外环扫线{info['outer_points']}点\n"
+                f"左候选{info.get('candidate_left_points', 0)}点 / 右候选{info.get('candidate_right_points', 0)}点 · 选择：{choice}\n"
+                f"目标：{target}\n判断：{info['reason']}")
             held = "A沿用最后可靠坐标；" if info.get("a_held") else ""
             if info["p_held"]:held += "P沿用最后可靠坐标；"
             points = info["features"] if info["stage"]!=6 else {"出环V":info["features"]["OV"]}

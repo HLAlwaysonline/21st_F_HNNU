@@ -22,6 +22,9 @@ struct GuidancePath
     std::size_t direction_prefix_size = 0; // EDGE_MEETING连接前的可靠中线；连接段不参与方向拟合。
 };
 
+// 按角点截取本帧可信边界：首上角跳过近段，下角/未分类角截断远段。
+BorderTrace select_guidance_border(const GuidanceBorder& border, cv::Size image_size);
+
 enum class RingArcReason { BadInput, Blocked, TooShort, Ready };
 struct RingArcTarget
 {

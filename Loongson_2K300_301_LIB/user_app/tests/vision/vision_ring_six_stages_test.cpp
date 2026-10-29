@@ -34,7 +34,7 @@ void white_pixel(const cv::Mat& image,cv::Point pixel,bool neighbours=false) {
         assert(!vehicle_occluded(p.x,p.y,image.size()));
     }
 }
-void check_guidance(const cv::Mat& image,const GuidancePath& path,RingPatchStage stage,
+void check_guidance(const cv::Mat& image,const GuidancePath& path,const cv::Mat& H,RingPatchStage stage,
     unsigned frame,std::uint64_t time) {
     checked_frame=frame;
     assert(path.path_source!=PathSource::TrendPrediction);
@@ -59,8 +59,17 @@ void check_guidance(const cv::Mat& image,const GuidancePath& path,RingPatchStage
     if(!path.result.valid)return;
     const auto& target=path.result;
     assert(target.frame==frame && target.timestamp_ms==time);
-    assert(target.target_found && target.target_y==55 && target.source!=PathSource::None);
+    assert(target.target_found && target.source!=PathSource::None);
     const double tx=target.center_x2*.5;
+    if(stage==RingPatchStage::InitialEntry) {
+        const auto sampled=sample_ring_arc_target(image,path.center,H,100.0f);
+        assert(sampled.reason==RingArcReason::Ready);
+        assert(target.target_y==cvRound(sampled.point.y));
+        assert(target.center_x2==cvRound(2*sampled.point.x));
+        white_pixel(image,{cvRound(tx),target.target_y},true);
+        return;
+    }
+    assert(target.target_y==55);
     white_pixel(image,{cvRound(tx),55},true);
     bool on_current_center=false;
     for(std::size_t i=0;i<path.center.size();++i) {
@@ -203,7 +212,7 @@ int main(int argc,char** argv) {
         if(stage)assert(ring.status.side==RingSide::Left);
         if(ring.patch.reason==RingPatchReason::Ready)++patch_count[stage];
         if(f.result.guidance.result.valid)++valid[stage];
-        if(stage>=1)check_guidance(image,f.result.guidance,ring.status.stage,n,time);
+        if(stage>=1)check_guidance(image,f.result.guidance,H,ring.status.stage,n,time);
         if(stage==1 || stage==4)assert(ring.patch.points.empty());
         if(stage==4)assert(ring.reason==RingFrameReason::Ordinary);
         if(stage==2 && ring.reason==RingFrameReason::Ready)
@@ -252,7 +261,7 @@ int main(int argc,char** argv) {
     assert(first[6]>=337 && first[6]<=339);
     for(unsigned stage=1;stage<=6;++stage)assert(count[stage]>0);
     std::cout<<"PASS six stages; complete 456 raw frames; current V leaves before final exit; current pixels/targets immutable\n";
-    std::cout<<"stage,first,frames,patches,valid55\n";
+    std::cout<<"stage,first,frames,patches,valid_targets\n";
     for(unsigned stage=0;stage<=6;++stage)
         std::cout<<stage<<','<<first[stage]<<','<<count[stage]<<','<<patch_count[stage]<<','<<valid[stage]<<'\n';
 }

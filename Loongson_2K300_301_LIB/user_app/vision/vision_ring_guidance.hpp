@@ -10,6 +10,9 @@ struct RingGuidanceFrame
 {
     RingPatchFrame ring;
     GuidancePath guidance;
+    GuidancePath candidate_left, candidate_right;
+    RingSide selected_boundary=RingSide::None;
+    const char* selection_reason="NORMAL_55";
     bool active() const
     { return ring.status.side!=RingSide::None && ring.status.stage!=RingPatchStage::Normal; }
 };
@@ -34,7 +37,7 @@ private:
     RingPatchMachine machine_;
 };
 
-// 绿：补边；青：V向左扫出的外环；红：中线/可靠前缀；蓝点：实际取得的55行前瞻。
+// 绿：特征补边；青：V向左扫出的外环；暗紫/橙：左右候选；红：所选中线；蓝：实际目标。
 void draw_ring_guidance(cv::Mat& image, const RingGuidanceFrame& frame);
 }
 #endif

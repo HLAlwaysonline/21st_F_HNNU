@@ -16,7 +16,7 @@ struct RingDebugFrame {
     RingGuidanceFrame result;
     std::string reason;
 };
-// 独立调试支路只扫一次边界；普通道路/分类阶段复用正常中线，环岛阶段使用补线。
+// 独立调试支路只扫一次边界；普通道路/分类/环内阶段复用正常中线，其余阶段按状态选择边界候选。
 class RingDebugProcessor {
 public:
     void reset() { guidance_.reset(); }

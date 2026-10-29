@@ -37,6 +37,7 @@ struct RingPatchFrame {
     RingFrameReason reason=RingFrameReason::BadInput;
     cv::Point blocked{-1,-1};
     bool transitioned=false;
+    bool v_departing=false; // 本帧V缺失，且已具备位移与ROI边缘离场证据；非普通漏检。
     RingSide follow_boundary=RingSide::None;
 };
 class RingPatchMachine {

@@ -552,6 +552,7 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
             (last_v_.x<=step*scale || last_v_.x>=binary.cols-1-step*scale ||
              last_v_.y<=top+step*scale || last_v_.y>=start.y-step*scale);
     };
+    frame.v_departing=departed();
     bool event=false;
     switch(stage) {
     case RingPatchStage::Discover: event=status_.side==RingSide::Left && identified(ap);break;
@@ -566,6 +567,7 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
     const bool change=!frame.transitioned && (stage==RingPatchStage::Discover?event:
         confirm(event,status_.side,static_cast<unsigned>(stage)));
     if(change) {
+        frame.v_departing=false;
         const auto next=stage==RingPatchStage::Leaving?RingPatchStage::Normal:
             static_cast<RingPatchStage>(static_cast<unsigned>(stage)+1);
         advance(next);frame.transitioned=true;
