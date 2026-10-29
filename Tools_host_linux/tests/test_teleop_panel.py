@@ -582,6 +582,22 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertTrue(self.panel.arm_button.isEnabled())
         self.assertFalse(self.board.drives())
 
+    def test_cruise_stop_reason_survives_motor_polling(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_AUTO_SPEED_CHECK\n"
+        self.panel.mode_combo.setCurrentIndex(1)
+        self.connect()
+        for reason, detail in (("control_not_ready", "控制尚未就绪"), ("period", "控制周期超限"),
+                               ("vision", "视觉无效或过期")):
+            with self.subTest(reason=reason):
+                self.panel.cruise_start_button.click()
+                self.wait_for(lambda: self.panel._armed)
+                self.assertNotIn("已停车", self.panel.status_label.text())
+                self.board.send(f"STOPPED {reason}\n")
+                self.wait_for(lambda: not self.panel._armed)
+                QTest.qWait(250)  # 至少经过两次MOTOR mode=0回读。
+                self.assertIn(detail, self.panel.status_label.text())
+                self.assertFalse(self.panel._armed)
+
     def test_cancel_pending_cruise_ignores_late_arm_and_never_sends_heartbeat(self):
         self.board.banner = b"VH2 READY 2500 300 CONTROL_AUTO_SPEED_CHECK\n"
         self.board.send_arm = self.board.send_disarm = False

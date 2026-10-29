@@ -80,6 +80,7 @@ class TeleopPanel(QGroupBox):
         self._motor_pending_at = 0.0
         self._motor_seq = 0
         self._motor_text = "板端PWM：左 — / 右 —（未连接）"
+        self._board_stop_text = ""
         self._rx = bytearray()
         self._keys: set[str] = set()
         self._mouse_keys: set[str] = set()
@@ -775,6 +776,7 @@ class TeleopPanel(QGroupBox):
         self._ready = self._arming = self._armed = self._disarming = False
         self._service = ""
         self.gears.reset()
+        self._board_stop_text = ""
         self._tuning_known = self._save_failed = False
         self._tuning_inflight = self._board_tuning = self._board_mode = None
         self._tuning_deadline = 0.0
@@ -928,6 +930,7 @@ class TeleopPanel(QGroupBox):
             return
         self._clear_inputs()
         self._arming = True
+        self._board_stop_text = ""
         self._deadline = time.monotonic() + self.HANDSHAKE_SECONDS
         self._requested_speed = (round(self.cruise_speed_spin.value() * 1000), round(self.turn_speed_spin.value() * 1000),
                                int(round(self.turn_kp_spin.value() * 100)),
@@ -1181,13 +1184,14 @@ class TeleopPanel(QGroupBox):
             self._motor_pending = 0.0
             if self._service.startswith("CONTROL_AUTO_SPEED") and not (self._arming or self._disarming):
                 if mode == 2:
+                    self._board_stop_text = ""
                     self._active_cruise = self._armed = True
                     with QSignalBlocker(self.mode_combo):
                         self.mode_combo.setCurrentIndex(1)
                     self.status_label.setText("板端自主巡航中；上位机仅观察，网络延迟不参与控制")
                 elif self._active_cruise:
                     self._armed = False
-                    self.status_label.setText("板端已停止巡航；恢复有效数据后需手动启动")
+                    self.status_label.setText(self._board_stop_text or "板端已停止巡航（尚未收到具体原因）；恢复有效数据后需手动启动")
                 elif self._active_speed_test and mode == 0:
                     self._active_speed_test = self._armed = False
                     self.speed_test_dialog.status_label.setText("板端速度环测试已停止；重新启动才输出。")
@@ -1282,7 +1286,8 @@ class TeleopPanel(QGroupBox):
                       "config": "控制参数非法", "pressure": "负压已关闭，预启动已取消",
                       "gear_unsaved": "请先保存当前档位", "gear_changed": "确认后档位已变化，请重新确认"}.get(line[8:], line[8:])
             print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] 板端已停车：{detail}", flush=True)
-            self.status_label.setText(f"板端已停车：{detail}；请检查后重新启用")
+            self._board_stop_text = f"板端已停车：{detail}；请检查后重新启用"
+            self.status_label.setText(self._board_stop_text)
             if self.speed_test_dialog is not None:
                 self.speed_test_dialog.status_label.setText(self.status_label.text())
             if self.yaw_test_dialog is not None:
