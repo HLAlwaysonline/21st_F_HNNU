@@ -173,7 +173,7 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
 
 void draw_ring_guidance(cv::Mat& image, const RingGuidanceFrame& frame)
 {
-    if (!frame.active() || image.empty() || image.type()!=CV_8UC3) return;
+    if (image.empty() || image.type()!=CV_8UC3) return;
     const auto draw=[&](const std::vector<cv::Point2f>& points,cv::Scalar color) {
         std::vector<cv::Point> pixels;
         for (auto p:points) pixels.emplace_back(cvRound(p.x),cvRound(p.y));

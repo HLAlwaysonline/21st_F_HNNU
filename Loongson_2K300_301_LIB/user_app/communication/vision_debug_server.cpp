@@ -56,8 +56,8 @@ bool send_line(int fd, const std::string& value)
 } // namespace
 //========视觉诊断和参数调试服务器=========
 DebugServer::DebugServer(std::atomic<bool>& app_running, std::string config_path,
-                         std::function<cruise::MotorState()> motor_read)
-    : config_path_(std::move(config_path)), motor_read_(std::move(motor_read)),
+                         std::function<cruise::MotorState()> motor_read,cruise::RingDriveCommand ring_drive)
+    : config_path_(std::move(config_path)), motor_read_(std::move(motor_read)),ring_drive_(std::move(ring_drive)),
       app_running_(app_running), config_(camera_debug_config())
 {
     if (config_path_.empty())
@@ -178,12 +178,31 @@ void DebugServer::publish(const ElementDiagnostic& result,
 
 DebugServer::RingRequest DebugServer::ring_request() {
     std::lock_guard<std::mutex> lock(mutex_);
-    if(ring_.active && monotonic_ms()>=ring_until_ms_) {ring_.active=false;ring_result_.clear();}
+    if(ring_.active && monotonic_ms()>=ring_until_ms_) {
+        if(ring_drive_)ring_drive_(cruise::RingDriveAction::Close);
+        ring_.active=ring_driving_=false;ring_result_.clear();ring_control_path_={};
+    }
     return ring_;
 }
 void DebugServer::close_ring() {
     std::lock_guard<std::mutex> lock(mutex_);
-    ring_.active=false;ring_result_.clear();
+    if(ring_.active && ring_drive_)ring_drive_(cruise::RingDriveAction::Close);
+    ring_.active=ring_driving_=false;ring_result_.clear();ring_control_path_={};ring_drive_reason_="stopped";
+}
+VisionResult DebugServer::ring_path(const RingDebugFrame& frame,unsigned revision) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    VisionResult path;path.ring_debug=true;
+    if(ring_.active && ring_.revision==revision && monotonic_ms()<ring_until_ms_)
+        path=frame.result.guidance.result;
+    path.ring_debug=true;ring_control_path_=path;return path;
+}
+std::string DebugServer::ring_drive_json() const {
+    const auto motor=motor_read_?motor_read_():cruise::MotorState{};
+    std::ostringstream s;s<<"{\"supported\":"<<(ring_drive_?"true":"false")
+        <<",\"running\":"<<(motor.ring_cruise?"true":"false")
+        <<",\"powered\":"<<(motor.powered?"true":"false")
+        <<",\"speed_mps\":"<<cruise::kRingCruiseMps<<",\"reason\":\""<<ring_drive_reason_
+        <<"\",\"left_pwm\":"<<motor.left_pwm<<",\"right_pwm\":"<<motor.right_pwm<<'}';return s.str();
 }
 void DebugServer::publish_ring(const RingDebugFrame& frame,unsigned revision) {
     auto data=ring_debug_json(frame);
@@ -192,21 +211,21 @@ void DebugServer::publish_ring(const RingDebugFrame& frame,unsigned revision) {
     data.pop_back();
     ring_result_="RING 2 "+data+",\"revision\":"+std::to_string(revision)+",\"values\":"+
         ring_tuning_json(ring_.tuning)+",\"scan\":["+std::to_string(ring_.config.bottom_skip)+','+
-        std::to_string(ring_.config.min_width)+','+std::to_string(ring_.config.max_shift)+"]}\n";
+        std::to_string(ring_.config.min_width)+','+std::to_string(ring_.config.max_shift)+"],\"drive\":"+ring_drive_json()+"}\n";
 }
 // 调用者持锁；配置确认只代表已接收，RING结果的revision才代表采集线程实际应用。
 std::string DebugServer::ring_config_line() const {
     return "RING_CONFIG 2 {\"revision\":"+std::to_string(ring_.revision)+",\"values\":"+
         ring_tuning_json(ring_.tuning)+",\"defaults\":"+ring_tuning_json(RingPatchTuning{})+
         ",\"scan\":["+std::to_string(ring_.config.bottom_skip)+','+std::to_string(ring_.config.min_width)+','+
-        std::to_string(ring_.config.max_shift)+"]}\n";
+        std::to_string(ring_.config.max_shift)+"],\"drive\":"+ring_drive_json()+"}\n";
 }
 bool DebugServer::ring_command(int client,const std::string& line) {
     if(line=="RING_CLOSE") {close_ring();return send_line(client,"RING_CLOSED 2\n");}
-    // 仅改变视觉支路，不发底盘命令；自动巡航依赖普通视觉，不允许在其运行中切走。
+    ring_request(); // 网络线程也回收过期所有权，不依赖摄像头继续采集。
     if(motor_read_) {
-        const auto mode=motor_read_().mode;
-        if(mode!=cruise::MotorMode::Stopped && mode!=cruise::MotorMode::Manual) {
+        const auto motor=motor_read_();const auto mode=motor.mode;
+        if(!motor.ring_cruise && mode!=cruise::MotorMode::Stopped && mode!=cruise::MotorMode::Manual) {
             close_ring();return send_line(client,"ERR ring_autonomous\n");
         }
     }
@@ -214,13 +233,40 @@ bool DebugServer::ring_command(int client,const std::string& line) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if(line=="RING_OPEN") {
-            ring_.active=true;++ring_.revision;ring_.config=config_;ring_.tuning={};ring_result_.clear();
-            ring_until_ms_=monotonic_ms()+2000;reply=ring_config_line();
+            if(ring_drive_ && ring_.active)ring_drive_(cruise::RingDriveAction::Close);
+            const char* error=ring_drive_?ring_drive_(cruise::RingDriveAction::Open):nullptr;
+            ring_driving_=false;ring_drive_reason_="stopped";
+            if(error)reply=std::string("ERR ")+error+'\n';
+            else {
+                ring_.active=true;++ring_.revision;ring_.config=config_;ring_.tuning={};ring_result_.clear();ring_control_path_={};
+                ring_until_ms_=monotonic_ms()+2000;reply=ring_config_line();
+            }
         } else if(!ring_.active || monotonic_ms()>=ring_until_ms_) {
-            ring_.active=false;ring_result_.clear();reply="ERR ring_inactive\n";
+            ring_.active=false;ring_result_.clear();ring_control_path_={};reply="ERR ring_inactive\n";
+        } else if(line=="RING_CRUISE 1" || line=="RING_CRUISE 0") {
+            const bool start=line=="RING_CRUISE 1";
+            const auto now=monotonic_ms();
+            const bool current=ring_control_path_.valid && ring_control_path_.target_found &&
+                ring_control_path_.source!=PathSource::TrendPrediction && ring_control_path_.timestamp_ms<=now &&
+                now-ring_control_path_.timestamp_ms<=100;
+            const char* error=!ring_drive_?"unsupported":start && !current?"vision":
+                ring_drive_(start?cruise::RingDriveAction::Start:cruise::RingDriveAction::Stop);
+            if(error && ring_driving_ && ring_drive_)ring_drive_(cruise::RingDriveAction::Stop);
+            ring_driving_=start && !error;ring_drive_reason_=error?error:start?"running":"stopped";
+            ring_until_ms_=monotonic_ms()+2000;
+            reply="RING_DRIVE 1 "+ring_drive_json()+'\n';
         } else if(line=="RING_GET") {
             ring_until_ms_=monotonic_ms()+2000;
+            if(ring_driving_) {
+                if(const char* error=ring_drive_(cruise::RingDriveAction::Keep)) {
+                    ring_drive_(cruise::RingDriveAction::Stop);ring_driving_=false;ring_drive_reason_=error;
+                }
+            }
             reply=ring_result_.empty()?"RING_WAIT 2\n":ring_result_;
+            if(!ring_result_.empty()) {
+                const auto pos=reply.rfind(",\"drive\":");
+                reply.erase(pos);reply+=",\"drive\":"+ring_drive_json()+"}\n";
+            }
         } else if(line.compare(0,11,"RING_SET 2 ")==0) {
             auto candidate=ring_;
             std::istringstream in(line.substr(11));std::string extra;bool valid=true;
@@ -238,8 +284,9 @@ bool DebugServer::ring_command(int client,const std::string& line) {
             }
             if(in>>extra) valid=false;
             if(!valid) reply="ERR ring_range\n";
+            else if(ring_driving_) reply="ERR ring_running\n";
             else {
-                ring_=candidate;++ring_.revision;ring_result_.clear();ring_until_ms_=monotonic_ms()+2000;
+                ring_=candidate;++ring_.revision;ring_result_.clear();ring_control_path_={};ring_until_ms_=monotonic_ms()+2000;
                 reply=ring_config_line();
             }
         } else if(line.compare(0,9,"RING_SET ")==0) reply="ERR ring_version\n";
@@ -393,6 +440,7 @@ void DebugServer::serve()
                     continue;
                 }
             }
+            ring_request();
             if (client < 0) continue;
             if (sockets[1].revents & (POLLERR | POLLHUP | POLLNVAL))
             {

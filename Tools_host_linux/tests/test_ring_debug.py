@@ -94,11 +94,16 @@ class BoardHandler(__import__("socketserver").StreamRequestHandler):
                 if self.server.old:
                     self.wfile.write(b"ERR syntax\n");continue
                 self.server.revision+=1
-                reply=f"RING_CONFIG {self.server.protocol} "+json.dumps({"revision":self.server.revision,"values":self.server.values,"defaults":self.server.defaults,"scan":self.server.scan})
+                reply=f"RING_CONFIG {self.server.protocol} "+json.dumps({"revision":self.server.revision,"values":self.server.values,"defaults":self.server.defaults,"scan":self.server.scan,"drive":self.server.result.get("drive")})
             elif command.startswith("RING_SET 2 "):
                 values=list(map(int,command.split()[2:]));self.server.scan=values[:3]
                 self.server.values=dict(zip(LIMITS,values[3:]));self.server.revision+=1
-                reply="RING_CONFIG 2 "+json.dumps({"revision":self.server.revision,"values":self.server.values,"defaults":self.server.defaults,"scan":self.server.scan})
+                reply="RING_CONFIG 2 "+json.dumps({"revision":self.server.revision,"values":self.server.values,"defaults":self.server.defaults,"scan":self.server.scan,"drive":self.server.result.get("drive")})
+            elif command.startswith("RING_CRUISE "):
+                drive=self.server.result["drive"]
+                drive["running"]=command=="RING_CRUISE 1"
+                drive["reason"]="running" if drive["running"] else "stopped"
+                reply="RING_DRIVE 1 "+json.dumps(drive)
             elif command=="RING_GET":
                 reply="RING 2 "+json.dumps(dict(self.server.result,revision=self.server.revision,values=self.server.values,scan=self.server.scan))
             else:reply="RING_CLOSED 2"
@@ -122,7 +127,9 @@ class RingDialogTests(unittest.TestCase):
         self.server.result={"source":"board","stage":2,"side":"left","frame":1234,"timestamp_ms":987654,
             "valid":True,"deviation":17.5,"target_y":55,"center_points":23,"patch_points":18,
             "outer_points":0,"reason":"BOARD_TEST","a_held":True,"p_held":False,
-            "features":{"A":[11,29],"P":[34,49],"V":[-1,-1],"IV":[-1,-1],"OV":[-1,-1]}}
+            "features":{"A":[11,29],"P":[34,49],"V":[-1,-1],"IV":[-1,-1],"OV":[-1,-1]},
+            "drive":{"supported":True,"running":False,"powered":True,"speed_mps":0.6,
+                     "reason":"stopped","left_pwm":0,"right_pwm":0}}
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
         self.dialog=RingDebugDialog(FrameCanvas,debug_port=self.server.server_address[1])
         self.dialog.show();QTest.qWait(10)
@@ -147,7 +154,7 @@ class RingDialogTests(unittest.TestCase):
             self.connect()
             d=self.dialog
             self.assertEqual(d.tabs.count(),6)
-            self.assertEqual(d.last_info,self.server.result|{"revision":1,"values":self.server.values,"scan":self.server.scan})
+            self.assertEqual(d.last_info,self.server.result|{"revision":1,"values":self.server.values,"scan":self.server.scan,"drive":self.server.result.get("drive")})
             self.assertIn("17.5",d.result_label.text());self.assertIn("1234",d.status_label.text())
             self.assertIn("A沿用",d.feature_label.text());self.assertEqual(d.spins["p_exit_margin"].value(),8)
             self.assertFalse(hasattr(d,"engine"))
@@ -241,5 +248,55 @@ class RingDialogTests(unittest.TestCase):
                     self.assertFalse(host.board_debug_dialog._initial_state)
             finally:host.close()
 
+
+    def test_ring_cruise_explicit_start_stop_and_no_auto_resume(self):
+        self.connect();d=self.dialog
+        self.assertNotIn("RING_CRUISE 1",self.server.commands)
+        self.wait_for(lambda:d.cruise_start.isEnabled())
+        d.start_cruise();self.wait_for(lambda:d._drive["running"])
+        self.assertFalse(d.apply_button.isEnabled())
+        self.assertIn("RING_CRUISE 1",self.server.commands)
+        d.stop_cruise();self.wait_for(lambda:not d._drive["running"])
+        self.assertIn("RING_CRUISE 0",self.server.commands)
+        starts=self.server.commands.count("RING_CRUISE 1")
+        self.server.result["valid"]=False;QTest.qWait(150)
+        self.assertFalse(d.cruise_start.isEnabled())
+        self.server.result["valid"]=True;QTest.qWait(150)
+        self.assertEqual(self.server.commands.count("RING_CRUISE 1"),starts)
+
+    def test_old_main_cannot_start_ring_cruise(self):
+        self.server.result.pop("drive");self.connect()
+        self.assertFalse(self.dialog.cruise_start.isEnabled())
+        self.assertIn("更新",self.dialog.cruise_status.text())
+        self.assertNotIn("RING_CRUISE 1",self.server.commands)
+
+    def test_hide_releases_running_ring_cruise(self):
+        self.connect();d=self.dialog
+        self.wait_for(lambda:d.cruise_start.isEnabled())
+        d.start_cruise();self.wait_for(lambda:d._drive["running"])
+        d.hide();QTest.qWait(100)
+        self.assertIn("RING_CLOSE",self.server.commands)
+        self.assertIsNone(d._drive)
+        d.show();QTest.qWait(100)
+        self.assertEqual(self.server.commands.count("RING_CRUISE 1"),1)
+
+    def test_space_stops_cruise_and_minimize_closes_owner(self):
+        from PySide6.QtCore import Qt
+        self.connect();d=self.dialog
+        self.wait_for(lambda:d.cruise_start.isEnabled())
+        d.start_cruise();self.wait_for(lambda:d._drive["running"])
+        d.activateWindow();d.setFocus();QTest.qWait(20)
+        QTest.keyClick(d,Qt.Key_Space)
+        self.wait_for(lambda:not d._drive["running"])
+        self.assertIn("RING_CRUISE 0",self.server.commands)
+        d.showMinimized();QTest.qWait(100)
+        self.assertIn("RING_CLOSE",self.server.commands)
+        self.assertIsNone(d._drive)
+
+    def test_check_mode_disables_powered_start(self):
+        self.server.result["drive"]["powered"]=False
+        self.connect()
+        self.assertFalse(self.dialog.cruise_start.isEnabled())
+        self.assertIn("无动力",self.dialog.cruise_status.text())
 
 if __name__ == "__main__":unittest.main()

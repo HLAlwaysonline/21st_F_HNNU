@@ -22,7 +22,8 @@ namespace vision
 bool stream_gray_http(void (*on_frame)(),
     const std::function<void(const VisionResult&)>& on_result,
     const std::function<cruise::MotorState()>& motor_read,
-    const std::function<void(const cv::Mat&)>& binary_preview)
+    const std::function<void(const cv::Mat&)>& binary_preview,
+    const cruise::RingDriveCommand& ring_drive)
     {
         try
         {
@@ -36,7 +37,7 @@ bool stream_gray_http(void (*on_frame)(),
                 << " driver_reported=" << camera.get_camera_width() << 'x' << camera.get_camera_height()
                 << '@' << camera.get_camera_fps() << " stream_target_fps=" << kStreamFps << '\n';
             lq_http_image_server raw_server(8080), debug_stream(8081);
-            DebugServer debug_control(ls_system_running, "", motor_read);
+            DebugServer debug_control(ls_system_running, "", motor_read,ring_drive);
             debug_control.publish_camera(0, kCameraFps, camera.get_camera_fps(), true);
             if (!raw_server.is_running() || !debug_stream.is_running() || !debug_control.start())
             {
@@ -123,9 +124,8 @@ bool stream_gray_http(void (*on_frame)(),
                 {
                     const auto result=ring_debug.update(binary,config,ring_request.tuning,ground_H,
                         ground_inverse,frame_number+1,timestamp_ms,roi.y);
-                    // 调试结果仅回传显示，不接管车辆循迹；遥控/速度闭环接口保持原样。
-                    VisionResult unavailable;unavailable.frame=frame_number+1;unavailable.timestamp_ms=timestamp_ms;
-                    if(on_result)on_result(unavailable);
+                    // 同一板端每帧结果供环岛独立低速巡航；运行层核验来源/启停所有权。
+                    if(on_result)on_result(debug_control.ring_path(result,ring_request.revision));
                     if(stream_cadence.due(timestamp_ns))
                     {
                         debug_control.publish_ring(result,ring_request.revision);

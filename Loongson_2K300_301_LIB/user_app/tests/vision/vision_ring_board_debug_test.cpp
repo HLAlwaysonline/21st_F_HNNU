@@ -57,8 +57,8 @@ int main() {
     cv::Mat road(120,160,CV_8UC1,cv::Scalar(0));road(cv::Rect(30,25,101,68)).setTo(255);
     const auto saved=road.clone();
     auto result=processor.update(road,request.config,request.tuning,H,inverse,123,45678,25);
-    assert(!result.result.active() && result.result.guidance.center.empty()); // 不偷偷运行普通寻线。
-    assert(!result.result.guidance.result.valid);
+    assert(!result.result.active() && !result.result.guidance.center.empty());
+    assert(result.result.guidance.result.valid && result.result.guidance.result.target_y==55);
     assert(cv::norm(road,saved,cv::NORM_INF)==0);
     server.publish_ring(result,request.revision);
     send_text(fd,"RING_GET");const auto state=line(fd);

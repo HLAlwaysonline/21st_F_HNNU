@@ -9,7 +9,7 @@
 #include <cstddef>
 #include <opencv2/core.hpp>
 
-namespace cruise { struct MotorState; }
+namespace cruise { struct MotorState; enum class RingDriveAction; }
 
 namespace vision
 {
@@ -244,6 +244,7 @@ namespace vision
             std::uint64_t frame = 0;
             std::uint64_t timestamp_ms = 0; // steady_clock 单调时间
             bool valid = false;
+            bool ring_debug = false; // 来自板端环岛调试支路，供独立低速巡航核验来源。
             bool target_found = false;   // 选中路径是否覆盖合法前瞻，预测须同时检查source。
             bool left_visible = false;   // 实测前瞻左边界未碰边；十字推断边界不标可见
             bool right_visible = false;  // 实测前瞻右边界未碰边；十字推断边界不标可见
@@ -281,7 +282,8 @@ namespace vision
     bool stream_gray_http(void (*on_frame)() = nullptr,
         const std::function<void(const VisionResult&)>& on_result = {},
         const std::function<cruise::MotorState()>& motor_read = {},
-        const std::function<void(const cv::Mat&)>& binary_preview = {});
+        const std::function<void(const cv::Mat&)>& binary_preview = {},
+        const std::function<const char*(cruise::RingDriveAction)>& ring_drive = {});
 }
 
 #endif

@@ -1,4 +1,5 @@
 #include "vision_ring_debug.hpp"
+#include "vision_lookahead.hpp"
 #include <opencv2/imgproc.hpp>
 #include <cstring>
 #include <sstream>
@@ -52,13 +53,19 @@ RingDebugFrame RingDebugProcessor::update(const cv::Mat& binary,const DebugConfi
         f.result.guidance.result.frame=frame;f.result.guidance.result.timestamp_ms=timestamp;
         f.reason="RIGHT_CLASSIFIED_NOT_ENABLED";
     }
-    else if(f.result.active()) f.reason=f.result.guidance.reason;
-    else {
-        const auto ap=locate_ring_ap(binary,f.start,f.left,f.right,RingSide::Left,top_y,tuning);
-        f.result.ring.features=ap.features;
-        f.result.guidance.result.frame=frame;f.result.guidance.result.timestamp_ms=timestamp;
-        f.reason=std::string("WAIT_LEFT_")+ring_ap_reason_name(ap.reason);
+    else if(!f.result.active() || f.result.ring.status.stage==RingPatchStage::Discover) {
+        // 等待入口/初见分类使用主程序相同的边界处理和中线选择，不重复扫图。
+        const auto lp=process_border(f.left,binary.size()),rp=process_border(f.right,binary.size());
+        const auto lc=find_corner_candidates(calculate_border_turns(lp),true),
+            rc=find_corner_candidates(calculate_border_turns(rp),false);
+        const auto lt=classify_corners(lp,lc),rt=classify_corners(rp,rc);
+        auto selected=config;selected.lookahead=f.start.y-kLookaheadNearY;
+        const auto road=make_road_trace(f.left,f.right,lp,rp,f.start,binary.cols,selected,top_y);
+        f.result.guidance=select_guidance_path(binary,f.start,road,{},
+            {f.left,lp,lc,lt},{f.right,rp,rc,rt},H,inverse,selected,frame,timestamp,top_y);
+        f.reason=std::string("NORMAL_55_")+f.result.guidance.reason;
     }
+    else f.reason=f.result.guidance.reason;
     return f;
 }
 std::string ring_debug_json(const RingDebugFrame& f,bool board) {

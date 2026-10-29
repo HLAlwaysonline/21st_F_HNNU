@@ -10,6 +10,9 @@
 
 namespace cruise
 {
+constexpr double kRingCruiseMps = 0.6;
+enum class RingDriveAction { Open, Start, Keep, Stop, Close };
+using RingDriveCommand = std::function<const char*(RingDriveAction)>;
 struct PidGains
 {
     double kp, ki, kd;
@@ -50,6 +53,7 @@ struct Input
     double left_mps = 0.0;
     double right_mps = 0.0;
     bool vision_predicted = false; // 可参与缓降期转向，但不能刷新最后可靠视觉帧时间。
+    bool ring_vision = false; // 环岛调试独立视觉来源，禁止混用普通巡航的旧帧。
 };
 
 enum class Status { Ready, BadConfig, UnknownDirection, BadVision, BadImu, BadEncoder, BadPeriod, VisionGrace };
@@ -87,6 +91,7 @@ struct MotorState
     int left_limit = 5000, right_limit = 5000;
     MotorMode mode = MotorMode::Stopped;
     bool powered = false;
+    bool ring_cruise = false; // mode仍为Cruise，单独标记环岛窗口所有权。
     std::uint64_t age_ms = 0;
     double left_target_mps = 0.0, right_target_mps = 0.0;
     double left_mps = 0.0, right_mps = 0.0;
@@ -151,7 +156,8 @@ public:
           max_pwm_(config.max_pwm), left_limit_(config.left_limit), right_limit_(config.right_limit) {}
     const char* arm(std::uint64_t now, double target_mps = 0.30, double max_turn_mps = 0.30, double turn_kp = 3.0,
                     int left_limit = 5000, int right_limit = 5000, double turn_kd = 0.0,
-                    PidGains speed = {2000.0, 4000.0, 0.0}, TurnSchedule schedule = {});
+                    PidGains speed = {2000.0, 4000.0, 0.0}, TurnSchedule schedule = {}, bool ring = false);
+    const char* ring_heartbeat(std::uint64_t now);
     bool configure(const Config& config); // 仅停车时更新；不启用输出。
     // 停显后等待新一拍按原周期约束完成的采样；等待释放控制器锁，不启用电机。
     bool wait_for_control_sample(std::uint64_t after_ns, std::chrono::milliseconds timeout);
@@ -178,6 +184,8 @@ private:
     bool manual_ = false;
     bool speed_test_ = false;
     bool yaw_test_ = false;
+    bool ring_ = false;
+    std::uint64_t ring_keep_ns_ = 0;
     std::function<void(int, int)> write_;
     void write_pwm(int left, int right); // 调用者持锁；同时更新回传值和实际写入。
     int max_pwm_, left_limit_, right_limit_;

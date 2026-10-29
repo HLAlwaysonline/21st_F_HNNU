@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 from PySide6.QtCore import QIODevice, QSaveFile, Qt, QTimer, Signal
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget,
@@ -48,6 +49,8 @@ class RingDebugDialog(QDialog):
         self._apply_queued = False
         self._sent_at = self._connected_at = 0.0
         self._revision = 0
+        self._drive = None
+        self._drive_pending = None
         self._input = bytearray()
         self.stream = MjpegStream()
         self.socket = QTcpSocket(self)
@@ -61,7 +64,7 @@ class RingDebugDialog(QDialog):
 
         layout = QVBoxLayout(self)
         note = QLabel("环岛扫线、状态、中线和偏差全部由板端计算，电脑只显示与调阈值。\n"
-                      "连接后板端暂停普通/十字视觉，关闭或断开后恢复；环岛调试结果不接管动力。")
+                      "普通道路使用55行中线，环内按六阶段补线；低速巡航由本窗口单独启停，关闭或断连即停。")
         note.setWordWrap(True)
         layout.addWidget(note)
         source = QHBoxLayout()
@@ -78,6 +81,20 @@ class RingDebugDialog(QDialog):
         self.status_label = QLabel("未连接")
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
+        drive_box = QGroupBox("环岛独立巡航 · 固定目标0.6米/秒")
+        drive_layout = QHBoxLayout(drive_box)
+        self.cruise_start = QPushButton("启动0.6米/秒巡航")
+        self.cruise_stop = QPushButton("停止环岛巡航（空格 / Esc）")
+        self.cruise_status = QLabel("等待板端能力确认；连接不自动启动")
+        self.cruise_status.setWordWrap(True)
+        self.cruise_start.clicked.connect(self.start_cruise)
+        self.cruise_stop.clicked.connect(self.stop_cruise)
+        for widget in (self.cruise_start,self.cruise_stop,self.cruise_status):drive_layout.addWidget(widget)
+        layout.addWidget(drive_box)
+        for key in ("Space", "Escape"):
+            shortcut = QShortcut(QKeySequence(key),self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(self.stop_cruise)
 
         splitter = QSplitter(Qt.Horizontal)
         splitter.setChildrenCollapsible(False)
@@ -166,6 +183,55 @@ class RingDebugDialog(QDialog):
         self._ready = ready
         for widget in (self.apply_button, self.reset_button, self.save_button, self.load_button, self.tabs, *self.scan_spins):
             widget.setEnabled(ready)
+        self._drive_controls()
+
+    def _drive_controls(self):
+        drive = self._drive or {}
+        running = drive.get("running",False)
+        self.cruise_start.setEnabled(bool(self._ready and drive.get("supported") and drive.get("powered")
+            and not running and not self._pending and not self._drive_pending and self.last_info
+            and self.last_info["valid"] and time.monotonic()-self.last_frame_at<1.5
+            and not self.apply_button.text().startswith("有修改")))
+        self.cruise_stop.setEnabled(self._ready)
+        self.apply_button.setEnabled(self._ready and not running and not self._drive_pending)
+        self.reset_button.setEnabled(self._ready and not running and not self._drive_pending)
+
+    def _drive_state(self, drive):
+        if drive is None:
+            self._drive = None
+            self.cruise_status.setText("当前main无环岛巡航接口，请更新板端main")
+        else:
+            if not isinstance(drive,dict) or any(type(drive[k]) is not bool for k in ("supported","running","powered")):
+                raise ValueError("巡航状态无效")
+            if type(drive["speed_mps"]) not in (int,float) or drive["speed_mps"]!=0.6 or not isinstance(drive["reason"],str):
+                raise ValueError("环岛巡航速度或原因无效")
+            if any(type(drive[k]) is not int for k in ("left_pwm","right_pwm")):
+                raise ValueError("环岛PWM状态无效")
+            self._drive = drive
+            reason={"vision":"中线无效，已停车", "vision_source":"等待新环岛视觉帧", "disarmed":"已停车",
+                    "busy":"请先停止手动/普通巡航", "drive_disabled":"当前main为只联调模式",
+                    "control_not_ready":"等待控制采样", "running":"运行中", "stopped":"已停车",
+                    "unsupported":"main未启用环岛巡航"}.get(drive["reason"],drive["reason"])
+            mode="运行中" if drive["running"] else reason
+            if not drive["supported"]:mode="当前main未启用环岛巡航"
+            elif not drive["powered"]:mode="当前main无动力，使用 --cruise -1 启动板端"
+            self.cruise_status.setText(f"板端：{mode} · PWM {drive['left_pwm']}/{drive['right_pwm']}")
+        self._drive_controls()
+
+    def start_cruise(self):
+        self._drive_controls()
+        if not self.cruise_start.isEnabled():return
+        self._drive_pending="start"
+        self._send("RING_CRUISE 1")
+        self.cruise_status.setText("启动请求已发出，等待板端确认")
+        self._drive_controls()
+
+    def stop_cruise(self):
+        if self.socket.state()!=QAbstractSocket.ConnectedState:return
+        self._apply_queued=False;self._drive_pending="stop"
+        self._send("RING_CRUISE 0")  # 停车不等待正在回读的图像/参数。
+        self.socket.flush();self.cruise_status.setText("停车请求已发送，等待板端确认")
+        self._drive_controls()
 
     def _set_values(self, values):
         for key, spin in self.spins.items():
@@ -174,6 +240,7 @@ class RingDebugDialog(QDialog):
     def _dirty(self, *_):
         if hasattr(self, "apply_button"):
             self.apply_button.setText("有修改：应用到板端并从0重新识别")
+            self._drive_controls()
 
     def _send(self, line):
         self.socket.write((line + "\n").encode("ascii"))
@@ -181,7 +248,7 @@ class RingDebugDialog(QDialog):
         self._sent_at = time.monotonic()
 
     def apply(self):
-        if not self._ready:
+        if not self._ready or self._drive_pending or self._drive and self._drive["running"]:
             return False
         if self._pending:
             self._apply_queued = True
@@ -239,6 +306,8 @@ class RingDebugDialog(QDialog):
         self._input.clear()
         self._pending = False
         self._apply_queued = False
+        self._drive = None;self._drive_pending=None
+        self.cruise_status.setText("已断开，环岛巡航停止；重新连接不自动启动")
         self._set_ready(False)
         self.applied = None
         self.last_frame = -1
@@ -298,12 +367,16 @@ class RingDebugDialog(QDialog):
             self._revision = data["revision"]
             self._set_values(data["values"])
             for spin,value in zip(self.scan_spins, scan):spin.setValue(value)
+            self._drive_state(data.get("drive"))
             self._set_ready(True)
             self.apply_button.setText("应用到板端并从0重新识别")
             self.stream.start(f"http://{self._host}:{self.image_port}/stream")
             self.status_label.setText("板端已接收环岛模式/阈值，等待实际计算新帧。")
         elif line == "RING_WAIT 2":
             self.status_label.setText("板端环岛模式已开启，等待采集线程计算。")
+        elif line.startswith("RING_DRIVE 1 "):
+            self._drive_pending=None
+            self._drive_state(json.loads(line[13:]))
         elif line.startswith("RING 2 "):
             info = json.loads(line[7:])
             if info["source"] != "board" or type(info["stage"]) is not int or not 0<=info["stage"]<=6:
@@ -325,6 +398,7 @@ class RingDebugDialog(QDialog):
             if info["frame"] != self.last_frame:
                 self.last_frame = info["frame"];self.last_frame_at = time.monotonic()
             self.last_info = info
+            self._drive_state(info.get("drive"))
             self.applied = info["values"]
             self.applied_scan = info["scan"]
             side = {"left":"左环", "right":"右环（后续补线未启用）", "none":"未判别"}[info["side"]]
@@ -356,9 +430,11 @@ class RingDebugDialog(QDialog):
                 self.sequence=sequence;self.last_image_at=now
                 self.last_overlay=image;self.canvas.set_frame(image)
         if self.last_info is not None and now-self.last_frame_at>1.5:
+            if self._drive and self._drive["running"]:self.stop_cruise()
             self._clear_result("板端帧超过1.5秒未更新")
         elif self.last_overlay is not None and now-self.last_image_at>1.5:
             self.last_overlay=None;self.canvas.set_frame(None)
+        self._drive_controls()
 
     def save(self):
         if not self._ready or self.applied is None:
@@ -403,3 +479,7 @@ class RingDebugDialog(QDialog):
     def hideEvent(self, event):
         self.stop()
         super().hideEvent(event)
+
+    def changeEvent(self, event):
+        if self.isMinimized():self.stop()
+        super().changeEvent(event)

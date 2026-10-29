@@ -13,7 +13,7 @@
 
 namespace vision
 {
-// 只提供视觉诊断和参数调试，不包含电机命令。TCP 8091，文本行协议。
+// TCP 8091视觉调试；环岛低速启停只转交运行层，复用现有电机门控。
 class DebugServer
     {
     public:
@@ -23,7 +23,8 @@ class DebugServer
             int requested = 0, actual_x1000 = 0, state = 0; // 0就绪、1等待、2完成、3失败
         };
         explicit DebugServer(std::atomic<bool>& app_running, std::string config_path = "",
-                             std::function<cruise::MotorState()> motor_read = {});
+                             std::function<cruise::MotorState()> motor_read = {},
+                             cruise::RingDriveCommand ring_drive = {});
         ~DebugServer();
         bool start();
         DebugConfig config() const;
@@ -37,6 +38,7 @@ class DebugServer
         };
         RingRequest ring_request();
         void publish_ring(const RingDebugFrame& frame,unsigned revision);
+        VisionResult ring_path(const RingDebugFrame& frame,unsigned revision);
     void publish(const ElementDiagnostic& result, const VisionResult& path,
                  const DebugConfig& applied);
 
@@ -48,8 +50,12 @@ class DebugServer
         bool ring_command(int client,const std::string& line);
         void close_ring();
         std::string ring_config_line() const;
+        std::string ring_drive_json() const;
         std::string config_path_;
         const std::function<cruise::MotorState()> motor_read_;
+        const cruise::RingDriveCommand ring_drive_;
+        bool ring_driving_=false;
+        const char* ring_drive_reason_="stopped";
         CameraStatus camera_;
         std::atomic<bool>& app_running_;
         std::atomic<bool> stop_{false};
@@ -61,6 +67,7 @@ class DebugServer
         RingRequest ring_;
         std::uint64_t ring_until_ms_=0;
         std::string ring_result_;
+        VisionResult ring_control_path_; // 当前会话/参数版本的逐帧结果，独立于限频画面。
     ElementDiagnostic latest_;
     VisionResult latest_path_;
         BoardSystemMonitor system_monitor_;
