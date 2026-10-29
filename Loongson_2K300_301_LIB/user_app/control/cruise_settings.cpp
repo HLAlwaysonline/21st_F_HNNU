@@ -65,7 +65,11 @@ bool load_settings(const std::string& path, Config& config)
 bool save_settings(const std::string& path, const Config& config)
 {
     if (path.empty() || !config.schedule.enabled || !valid_config(config)) return false;
-    const auto data = "CRUISE_TUNING 1 " + settings_values(config) + "\n";
+    return save_text(path, "CRUISE_TUNING 1 " + settings_values(config) + "\n");
+}
+bool save_text(const std::string& path, const std::string& data)
+{
+    if (path.empty()) return false;
     const auto temp = path + ".tmp";
     const int fd = open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) return false;

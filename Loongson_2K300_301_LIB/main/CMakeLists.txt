@@ -32,7 +32,7 @@ aux_source_directory(${PROJECT_SOURCE_DIR}/../libraries/common/src SRC)
 aux_source_directory(${PROJECT_SOURCE_DIR}/../libraries/drv/src SRC)
 aux_source_directory(${PROJECT_SOURCE_DIR}/../example/src SRC)
 # 本车程序按功能组织；每个模块的头文件与实现放在同一目录。
-foreach(USER_APP_MODULE runtime vision control hardware communication system)
+foreach(USER_APP_MODULE runtime vision control hardware communication system hmi)
     aux_source_directory(${PROJECT_SOURCE_DIR}/../user_app/${USER_APP_MODULE} SRC)
 endforeach()
 
@@ -51,6 +51,7 @@ include_directories(
     ${PROJECT_SOURCE_DIR}/../user_app/hardware
     ${PROJECT_SOURCE_DIR}/../user_app/communication
     ${PROJECT_SOURCE_DIR}/../user_app/system
+    ${PROJECT_SOURCE_DIR}/../user_app/hmi
 )
 
 # 查找 pkgconfig 工具（必须，用于解析 .pc 文件）

@@ -13,5 +13,7 @@ bool parse_settings(std::istream& input, Config& config);
 std::string settings_path(); // 可执行程序同目录的cruise_params.conf，与工作目录无关。
 bool load_settings(const std::string& path, Config& config); // 不存在保留默认；损坏/读取失败返回false。
 bool save_settings(const std::string& path, const Config& config);
+// 配置共用的临时文件、同步、原子替换；调用方负责串行写同一个路径。
+bool save_text(const std::string& path, const std::string& data);
 }
 #endif

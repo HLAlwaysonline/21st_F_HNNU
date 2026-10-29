@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include "cruise_control.hpp"
+#include "cruise_profiles.hpp"
 
 namespace teleop
 {
@@ -25,6 +26,7 @@ struct ControlRequest
     int yaw100 = 0;
     int angle100 = 0, angle_kp100 = 100, rate_limit100 = 2000;
     bool use_saved = false; // 新协议启动只采用板端已保存的完整参数。
+    std::uint64_t settings_revision = 0; // 车机二次确认的版本，0为现有上位机入口。
 };
 using CruiseCommand = std::function<const char*(const ControlRequest&)>;
 using MotorRead = std::function<cruise::MotorState()>;
@@ -43,7 +45,8 @@ struct EscPwmControl
 int open_control_listener(); // 成功返回监听fd，由调用者关闭；先占端口，再初始化电机。
 bool run_cruise_server(int listener, std::atomic<bool>& running,
     const std::atomic<std::int64_t>& camera_frame, CruiseCommand command, bool drive, MotorRead read_motor,
-    SettingsRead read_settings = {}, SettingsWrite write_settings = {}, EscPwmControl esc = {});
+    SettingsRead read_settings = {}, SettingsWrite write_settings = {}, EscPwmControl esc = {},
+    cruise::ProfileAccess profiles = {}, std::function<bool()> local_start = {});
 }
 
 #endif

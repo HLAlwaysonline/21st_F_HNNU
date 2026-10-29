@@ -121,10 +121,11 @@ class ControlServer
                     const std::atomic<std::int64_t>& camera_frame,
                     std::function<void(int, int)> output, CruiseCommand cruise = {}, bool drive = false,
                     MotorRead read_motor = {}, SettingsRead read_settings = {}, SettingsWrite write_settings = {},
-                    EscPwmControl esc = {})
+                    EscPwmControl esc = {}, cruise::ProfileAccess profiles = {}, std::function<bool()> local_start = {})
             : listener_(listener), running_(running), camera_frame_(camera_frame),
             output_(std::move(output)), cruise_(std::move(cruise)), drive_(drive), read_motor_(std::move(read_motor)),
-            read_settings_(std::move(read_settings)), write_settings_(std::move(write_settings)), esc_(std::move(esc)) {}
+            read_settings_(std::move(read_settings)), write_settings_(std::move(write_settings)), esc_(std::move(esc)),
+            profiles_(std::move(profiles)), local_start_(std::move(local_start)) {}
 
         ~ControlServer() { neutral(); disconnect(); }
 
@@ -133,7 +134,22 @@ class ControlServer
             if (output_) output_(0, 0);
             while (running_.load())
             {
+                if (local_start_ && local_start_() && !armed_ && !cruise_active_ && profiles_.read)
+                {
+                    const auto p = profiles_.read();
+                    if (cruise::selected_matches(p))
+                    {
+                        const bool pressure = p.current.extra[1] != 0;
+                        if (esc_.write && esc_.write(pressure, p.current.extra[2]))
+                        {
+                            ControlRequest request(CruiseAction::Arm); request.use_saved = true;
+                            request.settings_revision = p.revision;
+                            start_cruise(request, "SCHEDULE_ARMED 1 " + cruise::settings_values(p.current.control) + "\n");
+                        }
+                    }
+                }
                 check_watchdogs();
+                if (client_ < 0) outgoing_.clear(); // 车机本地启动没有观察连接，不积压回复。
                 pollfd sockets[2] = {{listener_, POLLIN, 0},
                     {client_, static_cast<short>(POLLIN | (outgoing_.empty() ? 0 : POLLOUT)), 0}};
                 const int result = poll(sockets, 2, 20);
@@ -296,6 +312,8 @@ class ControlServer
                     (drive_ ? " CONTROL_AUTO_SPEED\n" : " CONTROL_AUTO_SPEED_CHECK\n")) : "\n");
             if (esc_.read && esc_.write)
                 outgoing_.insert(outgoing_.size() - 1, cruise_ ? " ESC_LEAD" : !output_ ? " ESC_ONLY" : " ESC");
+            if (profiles_.read && profiles_.write)
+                outgoing_.insert(outgoing_.find('\n'), " GEARS");
             last_sequence_ = 0;
             if (!cruise_active_) neutral();
             else if (esc_.read && esc_.write) outgoing_ += esc_status();
@@ -329,6 +347,35 @@ class ControlServer
 
         void command(const std::string& line)
         {
+            if (profiles_.read && profiles_.write && (line == "GET_GEARS" ||
+                line.compare(0, 5, "GEAR_") == 0 || line.compare(0, 14, "SET_TUNING_REV") == 0))
+            {
+                if (line == "GET_GEARS") { outgoing_ += cruise::profiles_reply(profiles_.read()); return; }
+                std::istringstream input(line);
+                std::string verb, token, extra;
+                std::uint64_t revision = 0, id = 0;
+                input >> verb;
+                auto snapshot = profiles_.read();
+                auto profile = snapshot.current;
+                auto action = cruise::ProfileAction::Update;
+                bool valid = true;
+                if (verb == "GEAR_SAVE" || verb == "GEAR_SELECT")
+                {
+                    valid = bool(input >> token) && parse_sequence(token, id);
+                    action = verb == "GEAR_SAVE" ? cruise::ProfileAction::Save : cruise::ProfileAction::Select;
+                }
+                else if (verb == "GEAR_ADD") action = cruise::ProfileAction::Add;
+                else if (verb != "SET_TUNING_REV") valid = false;
+                valid = valid && bool(input >> token) && parse_sequence(token, revision);
+                if (valid && action == cruise::ProfileAction::Save) valid = cruise::parse_profile(input, profile);
+                else if (valid && action == cruise::ProfileAction::Update) valid = cruise::parse_settings(input, profile.control);
+                else if (valid) valid = !(input >> extra);
+                const char* error = !valid ? "config" : armed_ || cruise_active_ ? "busy" :
+                    profiles_.write(action, static_cast<std::size_t>(id), revision, profile);
+                if (error) outgoing_ += std::string("GEAR_ERROR ") + error + "\n";
+                outgoing_ += cruise::profiles_reply(profiles_.read());
+                return;
+            }
             if (line == "GET_ESC" || line.compare(0, 7, "SET_ESC") == 0)
             {
                 if (!esc_.read || !esc_.write) { outgoing_ += "ESC_ERROR unsupported\n"; return; }
@@ -430,6 +477,7 @@ class ControlServer
             }
             if (read_settings_ && write_settings_ && line.compare(0, 10, "SET_TUNING") == 0)
             {
+                if (profiles_.read) { outgoing_ += "TUNING_ERROR revision_required\n"; return; }
                 if (armed_ || cruise_active_) { outgoing_ += "TUNING_ERROR busy\n"; return; }
                 std::istringstream input(line); std::string verb;
                 input >> verb;
@@ -626,6 +674,8 @@ class ControlServer
         SettingsRead read_settings_;
         SettingsWrite write_settings_;
         EscPwmControl esc_;
+        cruise::ProfileAccess profiles_;
+        std::function<bool()> local_start_;
         bool pressure_wait_ = false;
         std::int64_t pressure_ready_ms_ = 0;
         ControlRequest pending_cruise_{CruiseAction::Arm};
@@ -653,11 +703,12 @@ using car::MotorOutput;
 int open_control_listener() { return make_listener(kPort); }
 bool run_cruise_server(int listener, std::atomic<bool>& running,
     const std::atomic<std::int64_t>& camera_frame, CruiseCommand command, bool drive, MotorRead read_motor,
-    SettingsRead read_settings, SettingsWrite write_settings, EscPwmControl esc)
+    SettingsRead read_settings, SettingsWrite write_settings, EscPwmControl esc,
+    cruise::ProfileAccess profiles, std::function<bool()> local_start)
 {
     if (!command || listener < 0) return false;
     ControlServer server(listener, running, camera_frame, [](int, int) {}, std::move(command), drive, std::move(read_motor),
-                         std::move(read_settings), std::move(write_settings), std::move(esc));
+                         std::move(read_settings), std::move(write_settings), std::move(esc), std::move(profiles), std::move(local_start));
     server.run();
     const bool ok = !running.load();
     running.store(false);

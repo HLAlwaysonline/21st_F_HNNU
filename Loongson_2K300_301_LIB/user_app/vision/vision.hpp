@@ -280,7 +280,8 @@ namespace vision
     // 路径回调在每帧识别后调用，包括无效结果；接收方只复制数据，不能阻塞控制线程。
     bool stream_gray_http(void (*on_frame)() = nullptr,
         const std::function<void(const VisionResult&)>& on_result = {},
-        const std::function<cruise::MotorState()>& motor_read = {});
+        const std::function<cruise::MotorState()>& motor_read = {},
+        const std::function<void(const cv::Mat&)>& binary_preview = {});
 }
 
 #endif

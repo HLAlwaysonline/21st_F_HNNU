@@ -1,6 +1,8 @@
 #include "cruise.hpp"
 #include "cruise_control.hpp"
 #include "cruise_settings.hpp"
+#include "cruise_profiles.hpp"
+#include "hmi.hpp"
 #include "teleop.hpp"
 #include "vofa.hpp"
 #include "motor_output.hpp"
@@ -49,11 +51,22 @@ bool run_with_vision(bool drive, int gyro_z_sign)
     config.gyro_z_sign = gyro_z_sign;
     config.schedule.enabled = true;
     const auto config_path = settings_path();
-    if (config_path.empty() || !load_settings(config_path, config))
+    const auto profiles_path = config_path + ".gears";
+    const bool has_profiles = access(profiles_path.c_str(), F_OK) == 0;
+    if (config_path.empty() || (!has_profiles && !load_settings(config_path, config)))
     {
         std::cerr << "[巡航] 控制参数文件损坏或读取失败，未初始化电机：" << config_path << '\n';
         return false;
     }
+    Profiles profiles;
+    profiles.current.control = config;
+    for (auto& gear : profiles.gears) gear.values = profiles.current;
+    if (!load_profiles(profiles_path, profiles))
+    {
+        std::cerr << "[巡航] 档位文件损坏或读取失败，未初始化电机：" << profiles_path << '\n';
+        return false;
+    }
+    config = profiles.current.control;
     if (!valid_config(config) || (drive && gyro_z_sign == 0))
     {
         std::cerr << "[巡航] 参数非法或未确认Z轴方向，未初始化电机。\n";
@@ -111,7 +124,25 @@ bool run_with_vision(bool drive, int gyro_z_sign)
         std::cout << "[VOFA] TCP " << vofa::kPort << "，JustFloat 8通道，只读观察，周期请求5ms。\n";
     else
         std::cerr << "[VOFA] 8092监听失败，请检查端口；现有控制入口继续运行。\n";
-    Config saved_config = config; // 仅网络线程访问；控制线程经session获得参数。
+    // 两个调参界面共用事务锁；磁盘写入仅允许停车时执行，控制线程不获取此锁。
+    std::mutex settings_mutex;
+    const ProfileAccess profile_access{
+        [&] { std::lock_guard<std::mutex> lock(settings_mutex); return profiles; },
+        [&](ProfileAction action, std::size_t id, std::uint64_t revision, const Profile& values) -> const char* {
+            std::lock_guard<std::mutex> lock(settings_mutex);
+            if (session.motor_state(now_ns()).mode != MotorMode::Stopped || esc.enabled()) return "busy";
+            auto candidate = profiles;
+            if (const char* error = change_profiles(candidate, action, id, revision, values)) return error;
+            if (!session.configure(candidate.current.control)) return "busy";
+            if (!save_profiles(profiles_path, candidate))
+            { session.configure(profiles.current.control); return "persist"; }
+            profiles = std::move(candidate);
+            return nullptr;
+        }};
+    std::atomic<std::uint64_t> screen_start{0};
+    hmi::Screen screen(profile_access, [&] { return session.motor_state(now_ns()); },
+        [&](std::uint64_t revision) { screen_start.store(revision); });
+    const bool screen_ready = screen.open();
     std::cout << "[巡航] 本地参数文件：" << config_path << "；启动仅恢复参数，不恢复行驶。\n";
     std::atomic<std::int64_t> camera_frame_ms{0};
     vision::VisionResult latest_path;
@@ -170,6 +201,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
     bool vision_ok = false;
     try
     {
+        if (screen_ready) screen.run();
         worker = std::thread([&] {
             try
             {
@@ -254,13 +286,29 @@ bool run_with_vision(bool drive, int gyro_z_sign)
             try
             {
                 const auto command = [&](const teleop::ControlRequest& request) -> const char* {
+                    std::lock_guard<std::mutex> lock(settings_mutex);
+                    const auto& saved_config = profiles.current.control;
+                    const bool starting = request.action == teleop::CruiseAction::Arm ||
+                        request.action == teleop::CruiseAction::ArmManual || request.action == teleop::CruiseAction::SpeedTest ||
+                        request.action == teleop::CruiseAction::YawTest || request.action == teleop::CruiseAction::AngleTest;
+                    // 黑屏完成后才交给现有控制器；析构器在成功/拒绝时均解除临时停显标志。
+                    struct DisplayGate
+                    {
+                        hmi::Screen& screen; bool starting;
+                        ~DisplayGate() { if (starting) screen.release(); }
+                    } display_gate{screen, starting};
+                    if (starting) screen.pause();
                     switch (request.action)
                     {
                     case teleop::CruiseAction::Arm:
                         if (request.use_saved)
+                        {
+                            if (!selected_matches(profiles)) return "gear_unsaved";
+                            if (request.settings_revision && request.settings_revision != profiles.revision) return "gear_changed";
                             return session.arm(now_ns(), saved_config.target_mps, saved_config.max_turn_mps,
                                 saved_config.turn.kp, saved_config.left_limit, saved_config.right_limit,
                                 saved_config.turn.kd, saved_config.speed, saved_config.schedule);
+                        }
                         return session.arm(now_ns(), request.speed_mmps / 1000.0, request.turn_mmps / 1000.0,
                             request.kp100 / 100.0, request.left_limit, request.right_limit, request.kd1000 / 1000.0, request.speed_gains);
                     case teleop::CruiseAction::ArmManual: return session.arm_manual(request.left_limit, request.right_limit);
@@ -276,21 +324,20 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                             request.angle_kp100 / 100.0, request.rate_limit100 / 100.0, saved_config);
                     case teleop::CruiseAction::Heartbeat: return session.heartbeat();
                     case teleop::CruiseAction::Check: return session.fault(now_ns());
-                    case teleop::CruiseAction::Stop: session.stop(); return nullptr;
+                    case teleop::CruiseAction::Stop: session.stop(); screen.release(); return nullptr;
                     }
                     return "command";
                 };
                 std::cout << "[巡航] TCP 8090等待上位机；初始PWM=0。\n" << std::flush;
                 if (!teleop::run_cruise_server(listener.fd, ls_system_running, camera_frame_ms, command, drive,
-                    [&] { return session.motor_state(now_ns()); }, [&] { return saved_config; },
-                    [&](const Config& updated) -> const char* {
-                        // 已由协议确认停车；磁盘同步在网络线程进行，不占用控制器互斥锁。
-                        if (!save_settings(config_path, updated)) return "persist";
-                        if (!session.configure(updated)) return "busy";
-                        saved_config = updated;
-                        return nullptr;
-                    }, {[&] { return teleop::EscPwmState{esc.enabled(), esc.duty()}; },
-                        [&](bool enabled, unsigned duty) { return esc.set_output(enabled, duty); }}))
+                    [&] { return session.motor_state(now_ns()); }, [&] { return profile_access.read().current.control; },
+                    [](const Config&) -> const char* { return "revision_required"; },
+                    {[&] { std::lock_guard<std::mutex> lock(settings_mutex);
+                            return teleop::EscPwmState{esc.enabled(), esc.duty()}; },
+                        [&](bool enabled, unsigned duty) { std::lock_guard<std::mutex> lock(settings_mutex);
+                            return esc.set_output(enabled, duty); }}, profile_access,
+                    [&] { const auto requested = screen_start.exchange(0);
+                          return requested && requested == profile_access.read().revision; }))
                     network_ok.store(false);
             }
             catch (const std::exception& error)
@@ -302,7 +349,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
             ls_system_running.store(false);
         });
         vision_ok = vision::stream_gray_http(nullptr, publish_path,
-            [&] { return session.motor_state(now_ns()); });
+            [&] { return session.motor_state(now_ns()); },
+            [&](const cv::Mat& binary) { if (screen_ready) screen.offer_frame(binary); });
     }
     catch (const std::exception& error)
     {
@@ -311,6 +359,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
     }
     ls_system_running.store(false);
     session.stop();
+    screen.stop();
     if (worker.joinable()) worker.join();
     if (network.joinable()) network.join();
     motors.set(0, 0);

@@ -63,6 +63,13 @@ constexpr int kCameraHeight = 120;
 constexpr int kCameraFps = 90;
 constexpr int kStreamFps = 30;
 
+// 与自主开发工程相同的TFT1.8和三按键，已由用户确认接线相同。
+constexpr char kDisplayDevice[] = "/dev/LQ_TFT_1.8";
+constexpr int kDisplayWidth = 132, kDisplayHeight = 162;
+constexpr unsigned kDisplayMapBytes = 3 * 16384;
+constexpr int kButtonUpGpio = 44, kButtonDownGpio = 45, kButtonOkGpio = 80;
+constexpr int kButtonPollMs = 20, kButtonDebounceMs = 30, kButtonLongMs = 800;
+
 }
 
 #endif

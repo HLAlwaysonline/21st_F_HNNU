@@ -21,7 +21,8 @@ namespace vision
 //========通过 HTTP 流式传输旋转后的灰度图像=========
 bool stream_gray_http(void (*on_frame)(),
     const std::function<void(const VisionResult&)>& on_result,
-    const std::function<cruise::MotorState()>& motor_read)
+    const std::function<cruise::MotorState()>& motor_read,
+    const std::function<void(const cv::Mat&)>& binary_preview)
     {
         try
         {
@@ -117,6 +118,7 @@ bool stream_gray_http(void (*on_frame)(),
                 cv::Mat binary;
                 const auto roi = processing_roi(upright.size(), config);
                 const double threshold = threshold_frame(upright, config, binary);
+                if (binary_preview) binary_preview(binary); // 只读显示；不改变识别输入/结果。
                 if(ring_request.active)
                 {
                     const auto result=ring_debug.update(binary,config,ring_request.tuning,ground_H,
