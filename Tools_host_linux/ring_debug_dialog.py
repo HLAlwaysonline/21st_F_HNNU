@@ -189,7 +189,7 @@ class RingDebugDialog(QDialog):
         drive = self._drive or {}
         running = drive.get("running",False)
         self.cruise_start.setEnabled(bool(self._ready and drive.get("supported") and drive.get("powered")
-            and not running and not self._pending and not self._drive_pending and self.last_info
+            and not running and not self._drive_pending and self.last_info
             and self.last_info["valid"] and time.monotonic()-self.last_frame_at<1.5
             and not self.apply_button.text().startswith("有修改")))
         self.cruise_stop.setEnabled(self._ready)
@@ -222,8 +222,11 @@ class RingDebugDialog(QDialog):
         self._drive_controls()
         if not self.cruise_start.isEnabled():return
         self._drive_pending="start"
-        self._send("RING_CRUISE 1")
-        self.cruise_status.setText("启动请求已发出，等待板端确认")
+        if self._pending:
+            self.cruise_status.setText("已记录启动，等待当前回读完成后核对并发送")
+        else:
+            self._send("RING_CRUISE 1")
+            self.cruise_status.setText("启动请求已发出，等待板端确认")
         self._drive_controls()
 
     def stop_cruise(self):
@@ -419,7 +422,12 @@ class RingDebugDialog(QDialog):
             self.stop();self.status_label.setText("板端环岛回复超时，已断开；请检查板端main和网络。")
             return
         if self._ready and not self._pending:
-            if self._apply_queued:
+            if self._drive_pending=="start":
+                self._drive_pending=None
+                self.start_cruise()  # 查询完成后再核对当前有效中线，失效即取消，不自动重试。
+                if self._drive_pending is None:
+                    self.cruise_status.setText("启动已取消：当前启动条件不满足，请核对后重新点击")
+            elif self._apply_queued:
                 self.apply()
             else:
                 self._send("RING_GET")

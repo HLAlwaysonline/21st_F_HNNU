@@ -299,4 +299,48 @@ class RingDialogTests(unittest.TestCase):
         self.assertFalse(self.dialog.cruise_start.isEnabled())
         self.assertIn("无动力",self.dialog.cruise_status.text())
 
+    def test_telemetry_poll_keeps_start_button_stable_and_click_is_queued(self):
+        self.connect();d=self.dialog
+        self.wait_for(lambda:d.cruise_start.isEnabled())
+        d.timer.stop()
+        self.wait_for(lambda:not d._pending)
+        # 本帧始终有效，真实TCP的GET等待不能让按钮按100ms周期变灰。
+        for _ in range(5):
+            d.poll();self.assertTrue(d._pending)
+            self.assertTrue(d.cruise_start.isEnabled(),"telemetry GET must not disable the start button")
+            self.wait_for(lambda:not d._pending)
+        d.poll();self.assertTrue(d._pending)
+        d.cruise_start.click()
+        self.assertEqual(d._drive_pending,"start")
+        self.assertFalse(d.cruise_start.isEnabled())
+        self.wait_for(lambda:not d._pending)
+        d.poll()
+        self.wait_for(lambda:d._drive["running"])
+        self.assertEqual(self.server.commands.count("RING_CRUISE 1"),1)
+
+    def test_queued_start_is_cancelled_if_current_target_becomes_invalid(self):
+        self.connect();d=self.dialog;d.timer.stop()
+        self.wait_for(lambda:not d._pending)
+        d.poll();d.cruise_start.click()
+        self.assertEqual(d._drive_pending,"start")
+        self.wait_for(lambda:not d._pending)
+        # 启动发出前收到无效目标；恢复后也不能复活这次排队请求。
+        data=dict(self.server.result,valid=False,revision=self.server.revision,
+                  values=self.server.values,scan=self.server.scan)
+        d._line("RING 2 "+json.dumps(data));d.poll()
+        self.assertIsNone(d._drive_pending)
+        self.assertIn("取消",d.cruise_status.text())
+        data["valid"]=True;d._line("RING 2 "+json.dumps(data));d.poll();QTest.qWait(30)
+        self.assertNotIn("RING_CRUISE 1",self.server.commands)
+
+    def test_stop_cancels_start_queued_behind_query(self):
+        self.connect();d=self.dialog;d.timer.stop()
+        self.wait_for(lambda:not d._pending)
+        d.poll();d.cruise_start.click();self.assertEqual(d._drive_pending,"start")
+        d.stop_cruise()
+        self.wait_for(lambda:d._drive_pending is None)
+        d.poll();QTest.qWait(30)
+        self.assertIn("RING_CRUISE 0",self.server.commands)
+        self.assertNotIn("RING_CRUISE 1",self.server.commands)
+
 if __name__ == "__main__":unittest.main()
