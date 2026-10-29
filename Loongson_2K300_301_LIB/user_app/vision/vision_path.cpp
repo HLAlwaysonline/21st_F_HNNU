@@ -273,12 +273,14 @@ CornerType classify_corner(
             const double fx = std::sin(radians);
             const double fy = -std::cos(radians);
 
-            constexpr double kCos45 = 0.7071067811865476;
+            // 斜入下角允许偏离图像向上55度；上角仍保持45度。
+            constexpr double kLowerCos55 = 0.5735764363510462;
+            constexpr double kUpperCos45 = 0.7071067811865476;
 
-            if ((ux * fx + uy * fy) / near_length > kCos45)
+            if ((ux * fx + uy * fy) / near_length > kLowerCos55)
                 return CornerType::Lower;
 
-            if ((vx * fx + vy * fy) / far_length > kCos45)
+            if ((vx * fx + vy * fy) / far_length > kUpperCos45)
                 return CornerType::Upper;
 
             return CornerType::Unknown;

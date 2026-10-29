@@ -191,5 +191,31 @@ int main()
     assert(batch_types[1] == CornerType::Invalid);
 
     assert(classify_corners(lower_shape, {}, 1).empty());
+    // 斜入下角只放宽到55度；80度转折检测、上角45度及十字入口仍独立核验。
+    const auto angled_corner = [](double near_deg, double far_deg) {
+        const double radians = 3.14159265358979323846 / 180.0;
+        const cv::Point2f near(3 * std::sin(near_deg * radians),
+                               -3 * std::cos(near_deg * radians));
+        const cv::Point2f far(3 * std::sin(far_deg * radians),
+                              -3 * std::cos(far_deg * radians));
+        const cv::Point2f a(20, 29), b = a + near, c = b + near;
+        return std::vector<cv::Point2f>{a, b, c, c + far};
+    };
+    for (float sign : {-1.0f, 1.0f})
+    {
+        const auto slanted = angled_corner(sign * 50, -sign * 50);
+        const auto candidates = find_corner_candidates(
+            calculate_border_turns(slanted, 1), sign > 0);
+        assert(candidates.size() == 1);
+        assert(classify_corner(slanted, candidates.front(), 1) == CornerType::Lower);
+        assert(classify_corner(angled_corner(sign * 54.9, -sign * 70), corner_probe, 1)
+            == CornerType::Lower);
+        assert(classify_corner(angled_corner(sign * 55.1, -sign * 70), corner_probe, 1)
+            == CornerType::Unknown);
+        assert(classify_corner(angled_corner(sign * 90, -sign * 50), corner_probe, 1)
+            == CornerType::Unknown);
+        assert(classify_corner(angled_corner(sign * 90, -sign * 40), corner_probe, 1)
+            == CornerType::Upper);
+    }
     std::cout << "PASS: path, turns and corner candidates\n";
 }

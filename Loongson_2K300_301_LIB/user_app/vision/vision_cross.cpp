@@ -23,6 +23,14 @@ float line_x(cv::Point2f lower, cv::Point2f upper, int y)
 {
     return lower.x + (lower.y - y) / (lower.y - upper.y) * (upper.x - lower.x);
 }
+cv::Point2f strict_lower_corner(const std::vector<cv::Point2f>& path, cv::Point2f corner)
+{
+    // 输入已通过55度分类；先恢复原45度入口证据，新增候选另行完整核验。
+    const auto point = std::find(path.begin(), path.end(), corner);
+    if (point == path.end() || point - path.begin() < 6) return {-1,-1};
+    const auto direction = *(point - 2) - *(point - 6);
+    return -direction.y / cv::norm(direction) > 0.7071067811865476 ? corner : cv::Point2f(-1,-1);
+}
 cv::Point2f far_corner(const BorderTrace& border, bool left_side, cv::Size size,
                        std::vector<cv::Point2f>* ahead = nullptr)
 {
@@ -281,7 +289,23 @@ CrossStraightPath CrossTracker::update(const cv::Mat& binary, const StartLine& s
     cv::Point2f lc, cv::Point2f rc, const DebugConfig& config, RingPhase phase,
     std::uint64_t frame, std::uint64_t timestamp, int top_y)
 {
+    const auto relaxed_lc = lc, relaxed_rc = rc;
+    lc = strict_lower_corner(left, lc);
+    rc = strict_lower_corner(right, rc);
     auto result = recover_cross_straight(binary, start, left, right, lc, rc, config, phase, top_y);
+    if (result.reason == CrossReason::NoCorners &&
+        inside(relaxed_lc, binary) && inside(relaxed_rc, binary))
+    {
+        // 55度候选必须完整核验；缺上角/穿黑/歧义不能新增等待或覆盖原输出。
+        auto relaxed = recover_cross_straight(binary, start, left, right,
+            relaxed_lc, relaxed_rc, config, phase, top_y);
+        const bool same_exit = phase_ == CrossPhase::Normal ||
+            (cv::norm(relaxed.corners.upper_left - upper_left_) <= 64 * image_scale(binary.cols) &&
+             cv::norm(relaxed.corners.upper_right - upper_right_) <= 64 * image_scale(binary.cols) &&
+             relaxed.corners.upper_left.y >= upper_left_.y - 8 * image_scale(binary.cols) &&
+             relaxed.corners.upper_right.y >= upper_right_.y - 8 * image_scale(binary.cols));
+        if (relaxed.reason == CrossReason::Ready && same_exit) result = std::move(relaxed);
+    }
     const bool discontinuity = frame_ &&
         (frame <= frame_ || timestamp <= timestamp_ || timestamp - timestamp_ > 500);
     if (frame != frame_ + 1) exit_frames_ = 0;
