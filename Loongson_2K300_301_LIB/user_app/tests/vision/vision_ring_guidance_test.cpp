@@ -11,6 +11,7 @@ int main(int argc,char** argv)
     using namespace vision;
     assert(argc==2 || argc==3);
     const auto config=camera_debug_config();
+    const RingPatchTuning tuning;
     const auto H=make_ground_homography({{67.245f,62.945f},{88.815f,62.285f},
         {92.115f,74.235f},{64.70f,75.575f}},200,125,{160,120});
     cv::Mat inverse;assert(cv::invert(H,inverse));
@@ -60,7 +61,7 @@ int main(int argc,char** argv)
             assert(static_cast<unsigned>(stage)==(static_cast<unsigned>(previous)+1)%8);
             if(previous==RingPatchStage::FirstSeen)
             {
-                assert(last_p.y>=seed.y-8 && near_since);
+                assert(last_p.y>=seed.y-tuning.p_exit_margin && near_since);
                 assert(timestamp-near_since>=80);
             }
             ++entered[static_cast<unsigned>(stage)];previous=stage;
@@ -72,7 +73,7 @@ int main(int argc,char** argv)
             { assert(points.a==last_a);++held; }
             else if(points.a.x>=0)last_a=points.a;
             last_p=points.p;
-            if(last_p.y>=seed.y-8)
+            if(last_p.y>=seed.y-tuning.p_exit_margin)
             { if(!near_since)near_since=timestamp; }
             else near_since=0;
         }

@@ -68,7 +68,7 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     else if (ring.follow_boundary==RingSide::Left) r={};
     const auto lp=process_border(l,binary.size()),rp=process_border(r,binary.size());
     const bool finite_turn=patched && stage==RingPatchStage::ExitApproach;
-    const bool finite_patch=finite_turn || (patched && stage==RingPatchStage::FirstSeen);
+    const bool finite_patch=finite_turn || (patched && (stage==RingPatchStage::FirstSeen || stage==RingPatchStage::InitialEntry));
     const auto lc=finite_patch?std::vector<BorderTurn>{}:find_corner_candidates(calculate_border_turns(lp),true);
     const auto rc=finite_patch?std::vector<BorderTurn>{}:find_corner_candidates(calculate_border_turns(rp),false);
     const auto lt=classify_corners(lp,lc),rt=classify_corners(rp,rc);

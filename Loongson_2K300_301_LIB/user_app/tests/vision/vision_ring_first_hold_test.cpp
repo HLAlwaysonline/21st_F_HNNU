@@ -47,7 +47,9 @@ int main() {
         assert(returned.features.a_held && returned.features.a==a); // 本阶段不把新角点重新认成A。
         feed(machine,scene(false,72,mirror),240);
         assert(feed(machine,scene(false,83,mirror),320).status.stage==RingPatchStage::FirstSeen);
-        const auto near=scene(false,84,mirror);
+        auto near=scene(false,84);
+        cv::rectangle(near,{0,25},{94,42},cv::Scalar(0),cv::FILLED);
+        if(mirror)cv::flip(near,near,1);
         assert(feed(machine,near,400).status.stage==RingPatchStage::FirstSeen);
         assert(feed(machine,near,480).status.stage==RingPatchStage::InitialEntry);
 

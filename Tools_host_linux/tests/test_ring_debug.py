@@ -32,6 +32,7 @@ class RingCoreTests(unittest.TestCase):
         frames = np.fromfile(source, np.uint8).reshape(-1,120,160)
         self.assertEqual(len(frames),456)
         stages, held, last_a, last_p, near_since = [], 0, None, None, None
+        near_y=92-self.engine.values()["p_exit_margin"]
         for number, frame in enumerate(frames):
             frame = frame.copy(); frame[:25] = 0; frame[93:] = 0
             saved = frame.copy()
@@ -42,7 +43,7 @@ class RingCoreTests(unittest.TestCase):
             if stages and info["stage"] != stages[-1]:
                 self.assertEqual(info["stage"],(stages[-1]+1)%8)
                 if stages[-1] == 1:
-                    self.assertGreaterEqual(last_p[1],84)
+                    self.assertGreaterEqual(last_p[1],near_y)
                     self.assertIsNotNone(near_since)
                     self.assertGreaterEqual(timestamp-near_since,80)
             if info["stage"] == 1:
@@ -51,7 +52,7 @@ class RingCoreTests(unittest.TestCase):
                     self.assertEqual(a,last_a);held+=1
                 elif a[0]>=0:last_a=a
                 last_p=info["features"]["P"]
-                if last_p[1]>=84:
+                if last_p[1]>=near_y:
                     if near_since is None:near_since=timestamp
                 else:near_since=None
             stages.append(info["stage"])

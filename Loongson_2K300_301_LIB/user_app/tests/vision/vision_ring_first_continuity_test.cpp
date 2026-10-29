@@ -40,7 +40,7 @@ int main(int argc,char** argv) {
             assert(path.result.target_y==55);
         }
     }
-    assert(frames==456 && first==134 && held>0 && with_patch==with_points && with_points==first);
+    assert(frames==456 && first==117 && held>0 && with_patch==with_points && with_points==first);
     std::cout<<"PASS: first="<<first<<" current AP="<<with_points<<" patch="<<with_patch<<" target="<<valid<<'\n';
     RingPatchFeatures p;p.a={38,84};p.p={42,84};
     const StartLine seed{true,92,0,130};

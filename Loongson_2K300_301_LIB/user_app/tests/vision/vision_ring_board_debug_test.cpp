@@ -35,7 +35,7 @@ int main() {
     });
     assert(server.start());int fd=connect_debug();
     send_text(fd,"RING_OPEN");const auto opened=line(fd);
-    assert(opened.find("RING_CONFIG 1 ")==0 && opened.find("\"p_exit_margin\":8")!=std::string::npos);
+    assert(opened.find("RING_CONFIG 1 ")==0 && opened.find("\"p_exit_margin\":18")!=std::string::npos);
     const auto request=server.ring_request();assert(request.active);
     const auto normal=server.config();
     RingDebugProcessor processor;
