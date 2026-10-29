@@ -21,8 +21,8 @@ int main() {
     assert(l.status().stage==RingPatchStage::Discover && !l.start(RingSide::Right));
     assert(!l.advance(RingPatchStage::InitialEntry));
     assert(!l.advance(RingPatchStage::Normal));
-    const cv::Point2f near[]={{-1,-1},{35,80},{144.5f,92},{-1,-1},{70,65},{110,55}};
-    const cv::Point2f far[]={{-1,-1},{60,40},{70,45},{-1,-1},{0,30},{60,40}};
+    const cv::Point2f near[]={{-1,-1},{35,80},{144.5f,92},{-1,-1},{70,65},{30,92}};
+    const cv::Point2f far[]={{-1,-1},{60,40},{70,45},{-1,-1},{0,30},{110,55}};
     for(unsigned step=1;step<=6;++step) {
         const auto lp=make_ring_patch(l.status(),f,start,{160,120},25);
         const auto rp=make_ring_patch(r.status(),mirror,right_start,{160,120},25);
@@ -53,6 +53,8 @@ int main() {
     for(cv::Point invalid:{cv::Point(50,24),cv::Point(50,93),cv::Point(160,50)}) {
         auto bad=f;bad.p=invalid;
         assert(make_ring_patch(stage(RingPatchStage::FirstSeen),bad,start,{160,120},25).reason==RingPatchReason::MissingFeature);
+        assert(make_ring_patch(stage(RingPatchStage::Leaving),bad,start,{160,120},25).reason==RingPatchReason::Ready);
+        bad.outer_v=invalid;
         assert(make_ring_patch(stage(RingPatchStage::Leaving),bad,start,{160,120},25).reason==RingPatchReason::MissingFeature);
     }
     auto missing=f;missing.entry_v={-1,-1}; // P或IV不能替代入环V。
@@ -69,7 +71,7 @@ int main() {
         if(s==RingPatchStage::FirstSeen)horizontal.p.y=horizontal.a.y;
         if(s==RingPatchStage::InitialEntry)horizontal.entry_v.y=start.y;
         if(s==RingPatchStage::InnerExit)horizontal.inner_v.y=30;
-        if(s==RingPatchStage::Leaving)horizontal.p.y=horizontal.outer_v.y;
+        if(s==RingPatchStage::Leaving)horizontal.outer_v.y=start.y;
         const auto line=make_ring_patch(stage(s),horizontal,start,{160,120},25);
         assert(line.reason==RingPatchReason::Ready && line.points.size()>1);
         for(const auto p:line.points)assert(p.y==line.points.front().y);
@@ -78,5 +80,5 @@ int main() {
     assert(make_ring_patch({static_cast<RingPatchStage>(7),RingSide::Left},f,start,{160,120},25).points.empty());
     assert(make_ring_patch(stage(RingPatchStage::FirstSeen),f,{}, {160,120},25).points.empty());
     assert(make_ring_patch(stage(RingPatchStage::FirstSeen),f,start,{160,120},92).points.empty());
-    std::cout<<"PASS: six sequential stages, AP/entry-V/inner-V/outer-V-P geometry, mirror, half-pixel midpoint and finite horizontal patches\n";
+    std::cout<<"PASS: six sequential stages, AP/entry-V/inner-V/left-seed/exit-V geometry, mirror, half-pixel midpoint and finite horizontal patches\n";
 }

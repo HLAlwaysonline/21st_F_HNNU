@@ -23,7 +23,7 @@ SOURCES = [Path(__file__).with_name("ring_debug_native.cpp")] + [
     )
 ] + [APP / "control/cruise_control.cpp"]
 STAGES = ("普通道路 / 等待入口", "发现并判别左右环", "A-P补线", "V补线并扫外环",
-          "入环正常扫线", "内V出环补线", "外V-P补线并离环")
+          "入环正常扫线", "内V出环补线", "V连左起扫点并离环")
 # key, caption, upper bound. Defaults are read directly from C++, never duplicated here.
 PARAMETERS = {
     1: (("a_drop", "A点边界突变量（像素）", 80),
@@ -37,9 +37,9 @@ PARAMETERS = {
     4: (("inner_v_prominence", "内V最小突出量（像素）", 80),),
     5: (("inner_move", "内V离场前最小位移（像素）", 80),
         ("inner_track_step", "同一内V每帧允许追踪位移（像素）", 80)),
-    6: (("outer_move", "外V离场前最小位移（像素）", 80),
-        ("outer_track_step", "同一外V每帧允许追踪位移（像素）", 80),
-        ("exit_p_track_step", "出环P每帧允许追踪位移（像素）", 80)),
+    6: (("outer_move", "出环V离场前最小位移（像素）", 80),
+        ("outer_track_step", "同一出环V每帧允许追踪位移（像素）", 80),
+        ("exit_p_track_step", "旧P参数（仅兼容v2，不生效）", 80)),
 }
 for _stage in PARAMETERS:
     PARAMETERS[_stage] = ((f"confirm_{_stage}", "转段确认时间（毫秒）" if _stage != 1

@@ -205,13 +205,15 @@ class RingDialogTests(unittest.TestCase):
         self.assertIsNone(self.dialog.last_info);self.assertFalse(self.dialog._ready)
         self.assertFalse(any(c.startswith("RING_SET") for c in self.server.commands))
 
-    def test_right_classification_and_held_p_are_shown_as_board_results(self):
+    def test_right_classification_and_exit_v_are_shown_as_board_results(self):
         self.server.result.update(stage=1,side="right",valid=False,a_held=False,reason="RIGHT_CLASSIFIED_NOT_ENABLED")
         self.connect();d=self.dialog
         self.assertIn("右环（后续补线未启用）",d.stage_label.text())
-        self.server.result.update(stage=6,side="left",p_held=True,outer_points=17)
+        self.server.result.update(stage=6,side="left",p_held=False,outer_points=17)
         self.wait_for(lambda:d.last_info is not None and d.last_info["stage"]==6)
-        self.assertIn("P沿用",d.feature_label.text());self.assertIn("外环扫线17点",d.result_label.text())
+        self.assertIn("出环V",d.feature_label.text());self.assertNotIn("P=",d.feature_label.text())
+        self.assertIn("外环扫线17点",d.result_label.text())
+        self.assertTrue(d.spins["exit_p_track_step"].isHidden())
 
     def test_close_releases_mode_and_stops_polling(self):
         self.connect();d=self.dialog

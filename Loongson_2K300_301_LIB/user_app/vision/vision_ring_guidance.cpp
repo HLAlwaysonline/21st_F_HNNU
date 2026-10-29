@@ -119,9 +119,7 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
             if(observed_border_size(ring.outer_trace)<2)
             { guidance.reason="RING_OUTER_MISSING"; return output; }
         }
-        else if ((stage==RingPatchStage::FirstSeen ||
-            (stage==RingPatchStage::Leaving && !ring.features.p_held && near==ring.features.p)) &&
-            near.y!=start.y)
+        else if (stage==RingPatchStage::FirstSeen && near.y!=start.y)
         {
             const auto count=observed_border_size(original);
             const auto end=original.points.begin()+count;
@@ -130,7 +128,7 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
             {
                 if(stage==RingPatchStage::FirstSeen && !ring.features.a_held)
                 { guidance.reason="RING_ANCHOR_MISSING"; return output; }
-                // A或P不在本帧轮廓上时只使用有限段，不强造起扫点到旧坐标的连接。
+                // A不在本帧轮廓上时只使用有限段，不强造起扫点到旧坐标的连接。
             }
             else inferred.points.assign(original.points.begin(),anchor);
         }

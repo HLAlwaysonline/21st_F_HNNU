@@ -73,7 +73,7 @@ int main(int argc,char** argv)
     // F118有真实P但没有V，不允许靠P替代所需V。
     assert(detect(frame(118),machine.status()).reason==RingAPReason::NoV);
     for(auto stage:{RingPatchStage::Normal,RingPatchStage::Discover,RingPatchStage::FirstSeen,
-                   RingPatchStage::Inside,RingPatchStage::InnerExit,RingPatchStage::Leaving})
+                   RingPatchStage::Inside,RingPatchStage::InnerExit})
         assert(detect(image,{stage,RingSide::Left}).reason==RingAPReason::BadInput);
     assert(detect(image,{RingPatchStage::InitialEntry,RingSide::None}).reason==RingAPReason::BadInput);
     auto bad=l;bad.points[1].x+=5;

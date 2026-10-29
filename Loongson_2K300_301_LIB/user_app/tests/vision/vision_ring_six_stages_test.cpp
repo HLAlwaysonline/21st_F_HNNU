@@ -93,14 +93,13 @@ cv::Mat straight() {
 }
 cv::Mat outlet(int v_y) {
     auto image=straight();
-    // 当前右边界凹V；凸P属于连着左画框的黑支路，允许先于V离场。
-    std::vector<cv::Point> notch{{110,v_y},{159,v_y-20},{159,v_y+20}};
-    cv::fillConvexPoly(image,notch,cv::Scalar(0));
-    cv::ellipse(image,{0,60},{60,12},0,0,360,cv::Scalar(0),cv::FILLED);
+    // 与入口相同的左连黑支路下尖端，不再使用右边界凹V或P。
+    const std::vector<cv::Point> branch{{0,v_y-28},{68,v_y-6},{70,v_y},{67,v_y},{0,v_y-18}};
+    cv::fillConvexPoly(image,branch,cv::Scalar(0));
     image.rowRange(0,25).setTo(0);image.rowRange(93,120).setTo(0);
     return image;
 }
-void leaving_guards(const cv::Mat& real390,const cv::Mat& real410) {
+void leaving_guards(const cv::Mat& real390) {
     RingPatchMachine machine;enter_leaving(machine);
     // 尚未观察到本阶段外V时，即使长期没有角点也不能结束。
     for(unsigned time:{1u,81u,161u}) {
@@ -109,28 +108,21 @@ void leaving_guards(const cv::Mat& real390,const cv::Mat& real410) {
     }
     auto actual=feed(machine,real390,200);
     assert(actual.status.stage==RingPatchStage::Leaving && actual.reason==RingFrameReason::Ready);
-    assert(actual.features.outer_v.x>=0 && actual.features.p.x>=0 && !actual.features.p_held);
-    const auto last_p=actual.features.p;
-    auto no_p=real390.clone();
-    // 保留上方凹V的两臂，只移除它下方左侧的凸P；不复用旧轮廓。
-    cv::rectangle(no_p,{0,actual.features.outer_v.y+6},{80,80},cv::Scalar(255),cv::FILLED);
-    auto held=feed(machine,no_p,232);
-    assert(held.status.stage==RingPatchStage::Leaving && held.features.outer_v.x>=0);
-    assert(held.features.p_held && held.features.p==last_p);
-    finite_patch(held.patch,held.features.p,held.features.outer_v);
-    const auto missing=feed(machine,straight(),264);
+    assert(actual.features.outer_v==cv::Point(59,50) && actual.features.p.x<0 && !actual.features.p_held);
+    finite_patch(actual.patch,{16,92},actual.features.outer_v);
+    const auto missing=feed(machine,straight(),232);
     assert(missing.status.stage==RingPatchStage::Leaving && missing.features.outer_v.x<0);
-    assert(missing.patch.points.empty()); // 外V漏检时不画旧V。
-    actual=feed(machine,real410,296);
-    assert(actual.status.stage==RingPatchStage::Leaving && actual.features.outer_v.x>=0);
-    assert(actual.features.p.x>=0 && !actual.features.p_held);
-    auto unknown=real410.clone();unknown(cv::Rect(0,25,160,68)).setTo(kRoadInvalid);
+    assert(missing.patch.points.empty()); // 漏检时不画旧V，未到边缘不能结束。
+    actual=feed(machine,real390,264);
+    assert(actual.status.stage==RingPatchStage::Leaving && actual.features.outer_v==cv::Point(59,50));
+    assert(actual.features.p.x<0 && !actual.features.p_held);
+    auto unknown=real390.clone();unknown(cv::Rect(0,25,160,68)).setTo(kRoadInvalid);
     for(unsigned time:{328u,408u,488u}) {
         const auto f=feed(machine,unknown,time);
         assert(f.status.stage==RingPatchStage::Leaving && f.patch.points.empty());
         assert(f.reason==RingFrameReason::BadInput);
     }
-    assert(feed(machine,real410,520).features.outer_v.x>=0);
+    assert(feed(machine,real390,520).features.outer_v.x>=0);
     // 长断流后不能把旧的可见/移动证据接到新一轮缺失上。
     for(unsigned time:{1200u,1280u,1360u})
         assert(feed(machine,straight(),time).status.stage==RingPatchStage::Leaving);
@@ -191,8 +183,8 @@ int main(int argc,char** argv) {
     const auto H=make_ground_homography({{67.245f,62.945f},{88.815f,62.285f},
         {92.115f,74.235f},{64.70f,75.575f}},200,125,{160,120});
     cv::Mat inverse;assert(cv::invert(H,inverse));
-    leaving_guards(images[389],images[409]);
-    std::cout<<"PASS directed exit P freeze/current V/short loss/Unknown/gap guards\n"<<std::flush;
+    leaving_guards(images[389]);
+    std::cout<<"PASS directed left seed/current entry-shaped V/short loss/Unknown/gap guards\n"<<std::flush;
     RingDebugProcessor processor;
     std::array<unsigned,7> first{},count{},patch_count{},valid{};
     unsigned previous=0;
@@ -202,7 +194,7 @@ int main(int argc,char** argv) {
         const auto time=1+static_cast<std::uint64_t>(std::llround((n-1)*1000./30));
         const auto f=processor.update(image,camera_debug_config(),{},H,inverse,n,time,25);
         const auto& ring=f.result.ring;const auto stage=stage_number(ring.status.stage);
-        assert(stage<=6 && stage>=previous && stage<=previous+1);
+        assert(stage<=6 && ((previous==6 && stage==0) || (stage>=previous && stage<=previous+1)));
         if(stage!=previous) {
             if(stage==6)assert(inner_missing_since && time-inner_missing_since>=80);
             first[stage]=n;previous=stage;
@@ -242,20 +234,24 @@ int main(int argc,char** argv) {
             assert(ring.features.inner_v.x<0 && ring.patch.points.empty());
             if(!inner_missing_since)inner_missing_since=time;
         }
-        if(n>=370) {
-            assert(stage==6 && ring.features.outer_v.x>=0 && ring.features.p.x>=0);
-            assert(!ring.features.p_held && ring.reason==RingFrameReason::Ready);
-            finite_patch(ring.patch,ring.features.p,ring.features.outer_v);
+        if(stage==6) {
+            assert(ring.features.p.x<0 && !ring.features.p_held);
+            if(n>=353 && n<=417) {
+                assert(ring.features.outer_v.x>=0 && ring.reason==RingFrameReason::Ready);
+                finite_patch(ring.patch,{float(f.start.left_x),float(f.start.y)},ring.features.outer_v);
+            } else assert(ring.features.outer_v.x<0 && ring.patch.points.empty());
         }
+        if(n==388)assert(ring.features.outer_v==cv::Point(57,49));
+        if(n>=421)assert(stage==0);
         assert(cv::norm(image,saved,cv::NORM_INF)==0);
     }
-    assert(previous==6 && first[1]>0 && first[2]>first[1]);
+    assert(previous==0 && first[0]==421 && first[1]>0 && first[2]>first[1]);
     assert(first[3]>=121 && first[3]<=122 && patch_count[3]==39);
     assert(first[4]>=163 && first[4]<=166 && count[4]>50);
     assert(first[5]>=233 && first[5]<=237);
     assert(first[6]>=337 && first[6]<=339);
     for(unsigned stage=1;stage<=6;++stage)assert(count[stage]>0);
-    std::cout<<"PASS six stages; complete 456 raw frames; no invented final exit; current pixels/targets immutable\n";
+    std::cout<<"PASS six stages; complete 456 raw frames; current V leaves before final exit; current pixels/targets immutable\n";
     std::cout<<"stage,first,frames,patches,valid55\n";
     for(unsigned stage=0;stage<=6;++stage)
         std::cout<<stage<<','<<first[stage]<<','<<count[stage]<<','<<patch_count[stage]<<','<<valid[stage]<<'\n';

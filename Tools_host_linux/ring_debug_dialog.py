@@ -23,7 +23,7 @@ RULES = {
     3: "右起扫点与(159,92)每帧取中点M，M→V补线；从V向左扫外环，直到V离场。",
     4: "V离场后正常扫线进入环岛；检测到本帧内V后进入5。",
     5: "本帧内V→左边缘固定点(0,30)补线，直到同一内V离场。",
-    6: "外V→P补线；P先消失时沿用最后可靠坐标，同一外V再次离场后回0。",
+    6: "识别与入口同形的当前V，连接到本帧左边界起扫点；同一V可靠离场后回0，不再查P。",
 }
 
 
@@ -95,7 +95,7 @@ class RingDebugDialog(QDialog):
         self.feature_label.setWordWrap(True)
         image_layout.addWidget(self.feature_label)
         legend = QLabel("紫：左实测边界　青：右实测边界　绿：补线　红：中线　蓝：有效目标\n"
-                        "黄点 A/P/IV/OV/IB/OB/X：入口/黑岛/内V/外V/内断裂/外断裂/出口。A*为沿用坐标；P实时。")
+                        "黄点 A/P/V/IV/OV：入口/黑岛/入环V/内V/出环V。A*为沿用坐标；第六阶段不使用P。")
         legend.setWordWrap(True)
         image_layout.addWidget(legend)
         splitter.addWidget(image)
@@ -124,9 +124,12 @@ class RingDebugDialog(QDialog):
             form = QFormLayout()
             form.setRowWrapPolicy(QFormLayout.WrapLongRows)
             for key, caption, maximum in parameters:
-                spin = QSpinBox(); spin.setRange(MINIMUMS.get(key,1), maximum)
+                spin = QSpinBox(page); spin.setRange(MINIMUMS.get(key,1), maximum)
                 spin.valueChanged.connect(self._dirty)
-                form.addRow(caption, spin)
+                if key == "exit_p_track_step":
+                    spin.hide()  # 保持v2参数顺序/旧文件兼容；不再提供无效的P调节项。
+                else:
+                    form.addRow(caption, spin)
                 self.spins[key] = spin
             rows.addLayout(form)
             rows.addStretch(1)
@@ -330,7 +333,8 @@ class RingDebugDialog(QDialog):
             self.result_label.setText(f"板端中线{info['center_points']}点 · 补线{info['patch_points']}点 · 外环扫线{info['outer_points']}点\n目标：{target}\n判断：{info['reason']}")
             held = "A沿用最后可靠坐标；" if info.get("a_held") else ""
             if info["p_held"]:held += "P沿用最后可靠坐标；"
-            self.feature_label.setText(held + "  ".join(f"{k}={tuple(p) if p[0]>=0 else '未找到'}" for k,p in info["features"].items()))
+            points = info["features"] if info["stage"]!=6 else {"出环V":info["features"]["OV"]}
+            self.feature_label.setText(held + "  ".join(f"{k}={tuple(p) if p[0]>=0 else '未找到'}" for k,p in points.items()))
             self.status_label.setText(f"板端帧 {info['frame']} · 板端时间{info['timestamp_ms']}毫秒 · 阈值版本{info['revision']} · 普通/十字视觉暂停")
         elif line != "RING_CLOSED 2":
             raise ValueError("不支持的板端环岛协议，请更新main")

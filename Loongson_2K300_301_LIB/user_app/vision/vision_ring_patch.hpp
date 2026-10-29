@@ -14,11 +14,12 @@ struct RingPatchTuning {
     int p_exit_margin=18,p_track_step=18;
     int entry_move=6,entry_track_step=12;
     int inner_v_prominence=3,inner_move=4,inner_track_step=12;
-    int outer_move=4,outer_track_step=12,exit_p_track_step=18;
+    int outer_move=4,outer_track_step=12;
+    int exit_p_track_step=18; // RING v2旧参数占位；阶段6不再查P，不参与计算。
 };
 struct RingPatchFeatures {
     cv::Point a{-1,-1},p{-1,-1};
-    bool a_held=false,p_held=false; // 仅阶段2冻结A，阶段6冻结本阶段最后可靠P。
+    bool a_held=false,p_held=false; // 阶段2冻结A；p_held保留v2字段，始终false。
     cv::Point entry_v{-1,-1},inner_v{-1,-1},outer_v{-1,-1};
 };
 enum class RingPatchReason : std::uint8_t {NoPatch,Ready,MissingFeature,BadInput};
@@ -49,13 +50,13 @@ public:
     void reset();
 private:
     RingPatchStatus status_;
-    bool timed_=false,confirming_=false,first_a_held_=false,v_moved_=false,exit_seen_=false;
+    bool timed_=false,confirming_=false,first_a_held_=false,v_moved_=false;
     std::uint64_t last_ms_=0,confirm_ms_=0;
     RingSide confirming_side_=RingSide::None;
     cv::Point first_a_{-1,-1},first_p_{-1,-1};
-    cv::Point last_v_{-1,-1},initial_v_{-1,-1},exit_p_{-1,-1};
+    cv::Point last_v_{-1,-1},initial_v_{-1,-1};
 };
-// 2:A-P；3:动态中点M-入环V；5:内V-(0,30)；6:外V-P/P*。不改图像。
+// 2:A-P；3:动态中点M-入环V；5:内V-(0,30)；6:本帧左起扫点-出环V。不改图像。
 RingPatch make_ring_patch(const RingPatchStatus& status,const RingPatchFeatures& features,
     const StartLine& start,cv::Size image_size,int top_y);
 enum class RingAPReason : std::uint8_t {BadInput,NoA,NoP,OuterMissing,OuterCurved,PatchBlocked,Ready,NoV};
@@ -69,7 +70,7 @@ RingAPResult locate_ring_ap(const cv::Mat& binary,const StartLine& start,
 // 无时序的几何候选；后半内/外V身份由先出现/离场/重现序列确认。
 RingPatchFeatures locate_ring_landmarks(const cv::Mat& binary,const StartLine& start,
     const BorderTrace& left,const BorderTrace& right,RingSide side,int top_y);
-// 历史V只限制阶段3搜索窗，缺点不输出旧V。
+// 阶段3/6共用入口形状V检查；历史V只限制搜索窗，缺点不输出旧V。
 RingAPResult locate_ring_entry(const cv::Mat& binary,const StartLine& start,
     const BorderTrace& left,const BorderTrace& right,const RingPatchStatus& status,int top_y,
     const RingPatchTuning& tuning={},cv::Point previous_v={-1,-1});
