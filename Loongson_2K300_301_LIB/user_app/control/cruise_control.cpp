@@ -368,6 +368,14 @@ bool RemoteSession::configure(const Config& config)
     write_pwm(0, 0);
     return true;
 }
+bool RemoteSession::wait_for_control_sample(std::uint64_t after_ns, std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(mutex_);
+    const bool notified = sample_ready_.wait_for(lock, timeout, [&] {
+        return fatal_ || (latest_period_ok_ && updated_ns_ > after_ns && input_.imu_ns > after_ns);
+    });
+    return notified && !fatal_;
+}
 const char* RemoteSession::arm_manual(int left_limit, int right_limit)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -501,6 +509,7 @@ void RemoteSession::fail(const char* reason)
     armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = false;
     controller_.reset();
     write_pwm(0, 0);
+    sample_ready_.notify_all();
 }
 Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok)
 {
@@ -524,6 +533,8 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
     }
     if (!manual_) write_pwm(permitted_ ? output.left_pwm : 0, permitted_ ? output.right_pwm : 0);
     latest_ = output; input_ = input; updated_ns_ = now;
+    latest_period_ok_ = period_ok && output.status != Status::BadPeriod;
+    sample_ready_.notify_all();
     return output;
 }
 } // 巡航命名空间结束

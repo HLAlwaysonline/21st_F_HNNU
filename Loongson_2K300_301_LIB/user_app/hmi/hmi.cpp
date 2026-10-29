@@ -172,7 +172,7 @@ void Screen::run()
                     wants_image_.store(image);
                     std::lock_guard<std::mutex> lock(display_mutex_);
                     if (!paused_.load() && motor_().mode == cruise::MotorMode::Stopped &&
-                        (now >= next_display || lines != previous) && now >= retry)
+                        (!device_->pixels || lines != previous || (image && now >= next_display)) && now >= retry)
                     {
                         if (!device_->open_display())
                         {

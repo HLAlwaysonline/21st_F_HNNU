@@ -2,6 +2,8 @@
 #define USER_APP_CRUISE_CONTROL_HPP
 
 #include <cstdint>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <utility>
@@ -151,6 +153,8 @@ public:
                     int left_limit = 5000, int right_limit = 5000, double turn_kd = 0.0,
                     PidGains speed = {2000.0, 4000.0, 0.0}, TurnSchedule schedule = {});
     bool configure(const Config& config); // 仅停车时更新；不启用输出。
+    // 停显后等待新一拍按原周期约束完成的采样；等待释放控制器锁，不启用电机。
+    bool wait_for_control_sample(std::uint64_t after_ns, std::chrono::milliseconds timeout);
     const char* arm_manual(int left_limit, int right_limit);
     const char* speed_test(std::uint64_t now, double target_mps, PidGains speed);
     const char* yaw_test(std::uint64_t now, double target_dps, double kp, double kd, const Config& saved);
@@ -167,6 +171,8 @@ private:
     const char* start_turn_test(std::uint64_t now, double target, double kp, double kd,
                                const Config& saved, double angle_kp, double rate_limit);
     std::mutex mutex_;
+    std::condition_variable sample_ready_;
+    bool latest_period_ok_ = false;
     Controller controller_;
     bool drive_, armed_ = false, permitted_ = false;
     bool manual_ = false;

@@ -297,7 +297,16 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                         hmi::Screen& screen; bool starting;
                         ~DisplayGate() { if (starting) screen.release(); }
                     } display_gate{screen, starting};
-                    if (starting) screen.pause();
+                    if (starting)
+                    {
+                        // 先停掉可能耗时的屏幕I/O，再等待停显之后实际读取的新控制采样。
+                        // 不sleep猜延迟，不放宽20ms保护；此处仅等待，不启用电机。
+                        session.stop();
+                        screen.pause();
+                        if (!session.wait_for_control_sample(now_ns(), std::chrono::milliseconds(200)))
+                            return "control_not_ready";
+                        if (!ls_system_running.load()) return "control_not_ready";
+                    }
                     switch (request.action)
                     {
                     case teleop::CruiseAction::Arm:
