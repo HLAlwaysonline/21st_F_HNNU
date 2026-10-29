@@ -285,7 +285,7 @@ class TeleopPanel(QGroupBox):
         self.save_timer.timeout.connect(self._save_tuning)
         self.gears = CruiseGears(self)
         gear_row = QHBoxLayout()
-        gear_row.addWidget(QLabel("参数保存档位"))
+        gear_row.addWidget(QLabel("参数档位"))
         gear_row.addWidget(self.gear_combo)
         gear_row.addWidget(self.gears.save_button)
         gear_row.addWidget(self.gears.add_button)

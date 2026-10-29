@@ -52,9 +52,10 @@ int main(int argc, char** argv)
         edited.control.target_mps = .6;
         assert(!cruise::change_profiles(profiles, cruise::ProfileAction::Update, 0, profiles.revision, edited));
         assert(!cruise::change_profiles(profiles, cruise::ProfileAction::Select, 1, profiles.revision, p));
-        assert(profiles.current.control.target_mps == .6); // 选已标定档也不加载或覆盖当前参数。
+        assert(profiles.current.control.target_mps == .45); // 选已标定档完整恢复存档。
+        assert(cruise::profile_values(profiles.current) == cruise::profile_values(p));
         assert(profiles.gears[0].values.control.target_mps == .45);
-        assert(!cruise::selected_matches(profiles));
+        assert(cruise::selected_matches(profiles));
         assert(!cruise::save_profiles(path + "/missing", profiles));
         const auto before = cruise::profiles_reply(profiles);
         { std::ofstream out(path); out << "CRUISE_GEARS 1 5 1 5\ntruncated\n"; }

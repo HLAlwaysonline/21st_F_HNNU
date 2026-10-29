@@ -20,7 +20,7 @@ struct Gear { bool calibrated = false; Profile values; };
 struct Profiles
 {
     std::uint64_t revision = 1;
-    std::size_t selected = 1; // 从1开始；仅指定保存目标，不决定当前巡航参数。
+    std::size_t selected = 1; // 从1开始；选中已标定档时加载参数，启动不要求已存档。
     Profile current;
     std::vector<Gear> gears = std::vector<Gear>(5);
 };

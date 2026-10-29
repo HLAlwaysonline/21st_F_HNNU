@@ -107,14 +107,22 @@ class CruiseGearsTests(unittest.TestCase):
         self.request("select")
         self.assertEqual(p.gears.selected, 6)
         self.assertFalse(p.gears.matches)
-        p.power_spin.setValue(1800)
-        p.yaw_test_dialog.target_spin.setValue(90)
+        # 各字段均与1档不同，检查核心、负压、手动和两个测试窗口一起恢复。
+        second = (560, 400, 400, 4500, 4400, 25, 2500, 4500, 2, 500, 600, 2100,
+                  1800, 0, 750, 350, 2600, 4600, 4, 9000, 450, 6, 150, 4000, 800)
+        p.gears.apply(second)
         expected_six = p.gears.capture()
+        self.assertEqual(expected_six, second)
         self.request("save")
         p.gear_combo.setCurrentIndex(0)
         self.request("select")
-        self.assertEqual(p.gears.capture(), expected_six)  # 已标定档也仅改变保存目标。
+        self.assertEqual(p.gears.capture(), expected)  # 已标定档完整恢复所有25项设定。
+        self.assertFalse(p._armed or p._arming)
         p.gear_combo.setCurrentIndex(5)
+        self.request("select")
+        self.assertEqual(p.gears.capture(), expected_six)
+        # 即使板端参数未变，重新选择当前档也必须清除电脑未保存修改。
+        p.power_spin.setValue(1999)
         self.request("select")
         self.assertEqual(p.gears.capture(), expected_six)
         p.open_yaw_test(); p.open_speed_test()

@@ -26,7 +26,7 @@ class CruiseGears:
         self.save_button.clicked.connect(lambda: self.request("save"))
         self.add_button.clicked.connect(lambda: self.request("add"))
         panel.gear_combo.activated.connect(lambda _index: self.request("select"))
-        panel.gear_combo.setToolTip("仅选择保存目标，当前参数不变；点击保存才覆盖此档。启动巡航无需先保存档位。")
+        panel.gear_combo.setToolTip("选择已标定档位会恢复该档全部非视觉参数；待标定档保留当前参数。点击保存才覆盖此档，启动无需先保存。")
 
     def reset(self):
         self.panel._cruise_after_sync = False
@@ -238,7 +238,9 @@ class CruiseGears:
             p._tuning_known = True
             p._tuning_deadline = 0.0
             self.extra = list(values[12:])
-        elif operation == "save" or not previous_revision or (revision != previous_revision and not conflict and operation not in ("error", "add", "select") and values != previous_values):
+        elif (operation == "save" or operation == "select" and self.flags[self.selected - 1]
+              or not previous_revision or (revision != previous_revision and not conflict
+                  and operation not in ("error", "add", "select") and values != previous_values)):
             self.apply(values)
         if conflict:
             p.save_timer.stop()
@@ -248,7 +250,8 @@ class CruiseGears:
             p._cruise_after_sync = False
             self.label.setText("车机已修改参数；电脑草稿保留。请核对后重新同步或保存。")
         elif operation != "error" and not (p._save_failed and operation == "get"):
-            self.label.setText(f"保存目标：{self.selected} 档 · " + ("当前参数已存入此档" if self.is_saved() else "当前参数未存入此档；不影响巡航启动"))
+            self.label.setText(f"当前 {self.selected} 档 · " + ("参数已恢复或保存，电脑与板端已确认" if self.is_saved() else
+                "待标定，保留当前参数；不影响巡航启动" if not self.flags[self.selected - 1] else "当前修改尚未存入此档；不影响巡航启动"))
         if self.matches:
             self.cached[str(self.selected)] = list(values)
         if not previous_revision or previous_selected != self.selected or previous_flags != self.flags or operation in ("save", "select", "add", "error"):
