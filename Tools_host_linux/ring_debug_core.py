@@ -22,31 +22,24 @@ SOURCES = [Path(__file__).with_name("ring_debug_native.cpp")] + [
         "vision_guidance", "vision_cross", "vision_lookahead",
     )
 ] + [APP / "control/cruise_control.cpp"]
-STAGES = ("普通道路 / 等待入口", "首次发现环岛", "初步入环", "第一次到出口",
-          "准备入环", "环内行驶", "出弯过渡", "第二次到出口 / 出环")
+STAGES = ("普通道路 / 等待入口", "发现并判别左右环", "A-P补线", "V补线并扫外环",
+          "入环正常扫线", "内V出环补线", "外V-P补线并离环")
 # key, caption, upper bound. Defaults are read directly from C++, never duplicated here.
 PARAMETERS = {
     1: (("a_drop", "A点边界突变量（像素）", 80),
         ("p_prominence", "P点突出量（像素）", 80),
         ("island_width", "封闭黑岛最小宽度（像素）", 120),
-        ("outer_tolerance", "外侧直线允许误差（像素，阶段2共用）", 40),
-        ("p_exit_margin", "P近端交接余量（像素）", 30),
+        ("outer_tolerance", "外侧直线允许误差（像素）", 40)),
+    2: (("p_exit_margin", "P近端交接余量（像素）", 30),
         ("p_track_step", "同一P每帧允许追踪位移（像素）", 80)),
-    2: (("entry_move", "内V离场前最小位移（像素）", 80),),
-    3: (("first_exit_move", "外V向下移动量（像素）", 80),),
-    4: (("turn_move", "外V近移量（像素）", 80),
-        ("turn_near", "外V距起扫行最大距离（像素）", 90),
-        ("turn_frame", "外侧起点靠画框距离（像素）", 80),
-        ("turn_recover", "外侧起点离开画框距离（像素）", 80),
-        ("turn_inner", "内边界距起扫行最大距离（像素）", 90),
-        ("turn_arc_mm", "中线前瞻弧长（毫米）", 1000)),
-    5: (("inside_move", "外V向下移动量（像素）", 80),),
-    6: (("exit_near", "断裂点距起扫行最大距离（像素）", 90),
-        ("exit_recover", "外侧起点离开画框距离（像素）", 80),
-        ("outlet_support", "左上出口白区支持边长（像素）", 30),
-        ("exit_arc_mm", "补线中线前瞻弧长（毫米）", 1000)),
-    7: (("leave_clear_ms", "内V消失持续时间（毫秒）", 5000),
-        ("leave_reach", "双边恢复最小向上长度（像素）", 90)),
+    3: (("entry_move", "V离场前最小位移（像素）", 80),
+        ("entry_track_step", "同一V每帧允许追踪位移（像素）", 80)),
+    4: (("inner_v_prominence", "内V最小突出量（像素）", 80),),
+    5: (("inner_move", "内V离场前最小位移（像素）", 80),
+        ("inner_track_step", "同一内V每帧允许追踪位移（像素）", 80)),
+    6: (("outer_move", "外V离场前最小位移（像素）", 80),
+        ("outer_track_step", "同一外V每帧允许追踪位移（像素）", 80),
+        ("exit_p_track_step", "出环P每帧允许追踪位移（像素）", 80)),
 }
 for _stage in PARAMETERS:
     PARAMETERS[_stage] = ((f"confirm_{_stage}", "转段确认时间（毫秒）" if _stage != 1

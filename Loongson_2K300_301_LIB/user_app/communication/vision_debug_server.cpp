@@ -190,19 +190,19 @@ void DebugServer::publish_ring(const RingDebugFrame& frame,unsigned revision) {
     std::lock_guard<std::mutex> lock(mutex_);
     if(!ring_.active || ring_.revision!=revision) return;
     data.pop_back();
-    ring_result_="RING 1 "+data+",\"revision\":"+std::to_string(revision)+",\"values\":"+
+    ring_result_="RING 2 "+data+",\"revision\":"+std::to_string(revision)+",\"values\":"+
         ring_tuning_json(ring_.tuning)+",\"scan\":["+std::to_string(ring_.config.bottom_skip)+','+
         std::to_string(ring_.config.min_width)+','+std::to_string(ring_.config.max_shift)+"]}\n";
 }
 // 调用者持锁；配置确认只代表已接收，RING结果的revision才代表采集线程实际应用。
 std::string DebugServer::ring_config_line() const {
-    return "RING_CONFIG 1 {\"revision\":"+std::to_string(ring_.revision)+",\"values\":"+
+    return "RING_CONFIG 2 {\"revision\":"+std::to_string(ring_.revision)+",\"values\":"+
         ring_tuning_json(ring_.tuning)+",\"defaults\":"+ring_tuning_json(RingPatchTuning{})+
         ",\"scan\":["+std::to_string(ring_.config.bottom_skip)+','+std::to_string(ring_.config.min_width)+','+
         std::to_string(ring_.config.max_shift)+"]}\n";
 }
 bool DebugServer::ring_command(int client,const std::string& line) {
-    if(line=="RING_CLOSE") {close_ring();return send_line(client,"RING_CLOSED 1\n");}
+    if(line=="RING_CLOSE") {close_ring();return send_line(client,"RING_CLOSED 2\n");}
     // 仅改变视觉支路，不发底盘命令；自动巡航依赖普通视觉，不允许在其运行中切走。
     if(motor_read_) {
         const auto mode=motor_read_().mode;
@@ -220,8 +220,8 @@ bool DebugServer::ring_command(int client,const std::string& line) {
             ring_.active=false;ring_result_.clear();reply="ERR ring_inactive\n";
         } else if(line=="RING_GET") {
             ring_until_ms_=monotonic_ms()+2000;
-            reply=ring_result_.empty()?"RING_WAIT 1\n":ring_result_;
-        } else if(line.compare(0,11,"RING_SET 1 ")==0) {
+            reply=ring_result_.empty()?"RING_WAIT 2\n":ring_result_;
+        } else if(line.compare(0,11,"RING_SET 2 ")==0) {
             auto candidate=ring_;
             std::istringstream in(line.substr(11));std::string extra;bool valid=true;
             valid=bool(in>>candidate.config.bottom_skip>>candidate.config.min_width>>candidate.config.max_shift);
@@ -242,7 +242,8 @@ bool DebugServer::ring_command(int client,const std::string& line) {
                 ring_=candidate;++ring_.revision;ring_result_.clear();ring_until_ms_=monotonic_ms()+2000;
                 reply=ring_config_line();
             }
-        } else reply="ERR ring_syntax\n";
+        } else if(line.compare(0,9,"RING_SET ")==0) reply="ERR ring_version\n";
+        else reply="ERR ring_syntax\n";
     }
     return send_line(client,reply);
 }

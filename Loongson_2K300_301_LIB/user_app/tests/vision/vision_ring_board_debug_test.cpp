@@ -35,7 +35,19 @@ int main() {
     });
     assert(server.start());int fd=connect_debug();
     send_text(fd,"RING_OPEN");const auto opened=line(fd);
-    assert(opened.find("RING_CONFIG 1 ")==0 && opened.find("\"p_exit_margin\":18")!=std::string::npos);
+    assert(opened.find("RING_CONFIG 2 ")==0 && opened.find("\"p_exit_margin\":18")!=std::string::npos);
+    assert(ring_tuning_keys().size()==20);
+    assert(opened.find("confirm_7")==std::string::npos && opened.find("turn_arc_mm")==std::string::npos);
+    auto bounds=RingPatchTuning{};
+    const auto defaults=ring_tuning_json(bounds);
+    for(auto key:ring_tuning_keys()) {
+        int maximum=0;assert(ring_tuning_parameter(bounds,key,maximum));
+        assert(!set_ring_tuning_parameter(bounds,key,maximum+1));
+        assert(!set_ring_tuning_parameter(bounds,key,0));
+    }
+    assert(!set_ring_tuning_parameter(bounds,"p_exit_margin",2));
+    assert(!set_ring_tuning_parameter(bounds,"confirm_7",80));
+    assert(ring_tuning_json(bounds)==defaults);
     const auto request=server.ring_request();assert(request.active);
     const auto normal=server.config();
     RingDebugProcessor processor;
@@ -50,25 +62,31 @@ int main() {
     assert(cv::norm(road,saved,cv::NORM_INF)==0);
     server.publish_ring(result,request.revision);
     send_text(fd,"RING_GET");const auto state=line(fd);
-    assert(state.find("RING 1 ")==0 && state.find("\"source\":\"board\"")!=std::string::npos);
+    assert(state.find("RING 2 ")==0 && state.find("\"source\":\"board\"")!=std::string::npos);
     assert(state.find("\"frame\":123,\"timestamp_ms\":45678")!=std::string::npos);
-    std::ostringstream command;command<<"RING_SET 1 27 7 19";
+    assert(state.find("\"side\":\"none\"")!=std::string::npos);
+    assert(state.find("\"p_held\":false")!=std::string::npos && state.find("\"outer_points\":0")!=std::string::npos);
+    assert(state.find("\"V\":[-1,-1]")!=std::string::npos && state.find("\"IB\"")==std::string::npos);
+    assert(ring_debug_json(result,false).find("\"source\":\"offline\"")!=std::string::npos);
+    send_text(fd,"RING_SET 1 27 7 19 80");assert(line(fd)=="ERR ring_version");
+    assert(server.ring_request().revision==request.revision);
+    std::ostringstream command;command<<"RING_SET 2 27 7 19";
     auto tuning=request.tuning;tuning.p_exit_margin=6;
     for(auto key:ring_tuning_keys()) {int maximum=0;command<<' '<<*ring_tuning_parameter(tuning,key,maximum);}
-    send_text(fd,command.str());assert(line(fd).find("RING_CONFIG 1 ")==0);
+    send_text(fd,command.str());assert(line(fd).find("RING_CONFIG 2 ")==0);
     auto changed=server.ring_request();
     assert(changed.active && changed.revision==request.revision+1 && changed.tuning.p_exit_margin==6);
     assert(changed.config.min_width==7 && changed.config.max_shift==19);
     assert(server.config().min_width==normal.min_width && server.config().max_shift==normal.max_shift);
     server.publish_ring(result,request.revision); // 旧版本结果禁止回显成新参数结果。
-    send_text(fd,"RING_GET");assert(line(fd)=="RING_WAIT 1");
-    send_text(fd,"RING_SET 1 27 7 19 80");assert(line(fd)=="ERR ring_range");
-    send_text(fd,"RING_SET 1 -2147483648 7 19 80");assert(line(fd)=="ERR ring_range");
+    send_text(fd,"RING_GET");assert(line(fd)=="RING_WAIT 2");
+    send_text(fd,"RING_SET 2 27 7 19 80");assert(line(fd)=="ERR ring_range");
+    send_text(fd,"RING_SET 2 -2147483648 7 19 80");assert(line(fd)=="ERR ring_range");
     assert(server.ring_request().revision==changed.revision);
-    send_text(fd,"RING_CLOSE");assert(line(fd)=="RING_CLOSED 1");assert(!server.ring_request().active);
+    send_text(fd,"RING_CLOSE");assert(line(fd)=="RING_CLOSED 2");assert(!server.ring_request().active);
     autonomous=true;send_text(fd,"RING_OPEN");assert(line(fd)=="ERR ring_autonomous");
     assert(!server.ring_request().active);autonomous=false;
-    send_text(fd,"RING_OPEN");assert(line(fd).find("RING_CONFIG 1 ")==0);
+    send_text(fd,"RING_OPEN");assert(line(fd).find("RING_CONFIG 2 ")==0);
     close(fd);
     for(int i=0;i<100 && server.ring_request().active;++i)std::this_thread::sleep_for(std::chrono::milliseconds(5));
     assert(!server.ring_request().active);

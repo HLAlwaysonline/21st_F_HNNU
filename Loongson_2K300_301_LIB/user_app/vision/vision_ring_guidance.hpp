@@ -11,11 +11,16 @@ struct RingGuidanceFrame
     RingPatchFrame ring;
     GuidancePath guidance;
     bool active() const
-    { return ring.status.side==RingSide::Left && ring.status.stage!=RingPatchStage::Normal; }
+    { return ring.status.side!=RingSide::None && ring.status.stage!=RingPatchStage::Normal; }
 };
 
-// 已验证离线流程的实时入口；本轮只启用左环，右环仍留待单独验收。
-// allow_entry=false时不抢占已确认的十字；进入左环后独立完成0..7流程。
+// 从本帧入环V向内侧画框扫外环：左环首步向左，右环镜像。
+// 只记录ROI内、非车体的真实白点；Unknown立即停止，不复制整图或分配标签图。
+BorderTrace trace_ring_outer(const cv::Mat& binary, cv::Point entry_v,
+    RingSide side, int top_y, int bottom_y, int max_steps=1200);
+
+// 只启用左环六阶段路径；右环保留分类显示，不生成环岛中线。
+// allow_entry=false时不抢占已确认的十字；进入左环后独立完成1..6流程。
 class RingGuidance
 {
 public:
@@ -29,7 +34,7 @@ private:
     RingPatchMachine machine_;
 };
 
-// 绿：补边；红：选中中线/可靠前缀；蓝点：实际取得的前瞻。
+// 绿：补边；青：V向左扫出的外环；红：中线/可靠前缀；蓝点：实际取得的55行前瞻。
 void draw_ring_guidance(cv::Mat& image, const RingGuidanceFrame& frame);
 }
 #endif

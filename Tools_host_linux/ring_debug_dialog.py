@@ -18,13 +18,12 @@ from mjpeg_stream import MjpegStream
 from ring_debug_core import PARAMETERS, STAGES, PARAMETER_FILE, MINIMUMS, LIMITS
 
 RULES = {
-    1: "持续A→实时P补左边；A先不可见时沿用最后可靠坐标。P接近有效区下沿才进2。",
-    2: "右边界实测起点→内V补右边；内V向下移动后进入3。",
-    3: "继续连接内V；内V消失、外V向下移动后进入4。",
-    4: "右边界实测起点→外V；外侧靠近再恢复后进入5。",
-    5: "无断裂时普通扫线；外侧断裂时尝试连左上ROI角。外V近移后进入6。",
-    6: "右V/断裂点→本帧左上白色出口；经过近端、右边界恢复后进入7。",
-    7: "锁定右边界；见过内V且随后消失，双边恢复后回到0。",
+    1: "发现环岛并锁定左右种类；右环暂只分类，后续补线尚未启用。",
+    2: "A→实时P补线；A先消失时沿用最后可靠坐标，P靠近有效下沿后交接。",
+    3: "右起扫点与(159,92)每帧取中点M，M→V补线；从V向左扫外环，直到V离场。",
+    4: "V离场后正常扫线进入环岛；检测到本帧内V后进入5。",
+    5: "本帧内V→左边缘固定点(0,30)补线，直到同一内V离场。",
+    6: "外V→P补线；P先消失时沿用最后可靠坐标，同一外V再次离场后回0。",
 }
 
 
@@ -33,7 +32,7 @@ class RingDebugDialog(QDialog):
 
     def __init__(self, canvas_class, parent=None, debug_port=8091, image_port=8081):
         super().__init__(parent)
-        self.setWindowTitle("左环岛分阶段调试")
+        self.setWindowTitle("环岛六阶段调试（左环补线）")
         self.setWindowFlag(Qt.Window, True)
         self.resize(1200, 780)
         self.debug_port, self.image_port = debug_port, image_port
@@ -136,7 +135,7 @@ class RingDebugDialog(QDialog):
             self.tabs.setTabToolTip(stage - 1, f"阶段{stage}：{STAGES[stage]}")
         controls.addWidget(self.tabs, 1)
         hint = QLabel("参数页仅编辑；应用后从0重新识别。\n"
-                      "像素按160×120原图；100毫米默认值尚待标定。")
+                      "像素按160×120原图，有效区25～92行；普通道路前瞻55行。")
         hint.setWordWrap(True)
         controls.addWidget(hint)
         self.apply_button = QPushButton("应用到板端并从0重新识别")
@@ -188,7 +187,7 @@ class RingDebugDialog(QDialog):
         self._apply_queued = False
         values = [self.spins[k].value() for k in LIMITS]
         scan = [s.value() for s in self.scan_spins]
-        self._send("RING_SET 1 " + " ".join(map(str, scan + values)))
+        self._send("RING_SET 2 " + " ".join(map(str, scan + values)))
         self._clear_result("等待板端应用并返回新帧")
         self.status_label.setText("阈值请求已发送，等待板端确认；未写入普通视觉参数或动力配置。")
         return True
@@ -280,9 +279,12 @@ class RingDebugDialog(QDialog):
         if line.startswith("ERR "):
             errors = {"ERR ring_autonomous":"当前为自动巡航/闭环测试，请先停止，再进入环岛调试。",
                       "ERR syntax":"当前板端不支持环岛调试，需要更新main后重启。",
+                      "ERR ring_version":"板端与上位机环岛版本不一致，需要更新main和上位机。",
                       "ERR ring_inactive":"板端已退出环岛调试，请重新连接。"}
             self.stop();self.status_label.setText(errors.get(line, "板端拒绝环岛请求："+line));return
-        if line.startswith("RING_CONFIG 1 "):
+        if line.startswith(("RING_CONFIG 1 ", "RING 1 ", "RING_WAIT 1", "RING_CLOSED 1")):
+            raise ValueError("旧七阶段板端不兼容六阶段调试，需要更新main后重启")
+        if line.startswith("RING_CONFIG 2 "):
             data = json.loads(line[14:])
             self._check_values(data["values"]);self._check_values(data["defaults"])
             scan = data["scan"]
@@ -297,12 +299,23 @@ class RingDebugDialog(QDialog):
             self.apply_button.setText("应用到板端并从0重新识别")
             self.stream.start(f"http://{self._host}:{self.image_port}/stream")
             self.status_label.setText("板端已接收环岛模式/阈值，等待实际计算新帧。")
-        elif line == "RING_WAIT 1":
+        elif line == "RING_WAIT 2":
             self.status_label.setText("板端环岛模式已开启，等待采集线程计算。")
-        elif line.startswith("RING 1 "):
+        elif line.startswith("RING 2 "):
             info = json.loads(line[7:])
-            if info["source"] != "board" or type(info["stage"]) is not int or not 0<=info["stage"]<=7:
+            if info["source"] != "board" or type(info["stage"]) is not int or not 0<=info["stage"]<=6:
                 raise ValueError("结果来源或阶段无效")
+            if info["side"] not in ("left", "right", "none") or type(info["p_held"]) is not bool:
+                raise ValueError("环岛种类或P沿用标志无效")
+            if info["side"]=="right" and info["stage"]!=1 or info["p_held"] and info["stage"]!=6:
+                raise ValueError("环岛种类或P沿用阶段无效")
+            if type(info["outer_points"]) is not int or info["outer_points"]<0:
+                raise ValueError("外环扫线点数无效")
+            if not isinstance(info["features"],dict) or set(info["features"])!={"A","P","V","IV","OV"}:
+                raise ValueError("六阶段特征点字段不正确")
+            if any(not isinstance(p,list) or len(p)!=2 or any(type(v) is not int for v in p)
+                   for p in info["features"].values()):
+                raise ValueError("特征点坐标无效")
             self._check_values(info["values"])
             if info["revision"] != self._revision:
                 raise ValueError("结果阈值版本与板端确认不一致")
@@ -311,13 +324,15 @@ class RingDebugDialog(QDialog):
             self.last_info = info
             self.applied = info["values"]
             self.applied_scan = info["scan"]
-            self.stage_label.setText(f"当前板端阶段：{info['stage']} · {STAGES[info['stage']]}")
+            side = {"left":"左环", "right":"右环（后续补线未启用）", "none":"未判别"}[info["side"]]
+            self.stage_label.setText(f"当前板端阶段：{info['stage']} · {STAGES[info['stage']]} · {side}")
             target = f"有效，偏差{info['deviation']:+.1f}像素，目标原图y={info['target_y']}" if info["valid"] else "无效"
-            self.result_label.setText(f"板端中线{info['center_points']}点 · 补线{info['patch_points']}点\n目标：{target}\n判断：{info['reason']}")
+            self.result_label.setText(f"板端中线{info['center_points']}点 · 补线{info['patch_points']}点 · 外环扫线{info['outer_points']}点\n目标：{target}\n判断：{info['reason']}")
             held = "A沿用最后可靠坐标；" if info.get("a_held") else ""
+            if info["p_held"]:held += "P沿用最后可靠坐标；"
             self.feature_label.setText(held + "  ".join(f"{k}={tuple(p) if p[0]>=0 else '未找到'}" for k,p in info["features"].items()))
             self.status_label.setText(f"板端帧 {info['frame']} · 板端时间{info['timestamp_ms']}毫秒 · 阈值版本{info['revision']} · 普通/十字视觉暂停")
-        elif line != "RING_CLOSED 1":
+        elif line != "RING_CLOSED 2":
             raise ValueError("不支持的板端环岛协议，请更新main")
 
     def poll(self):
@@ -346,12 +361,19 @@ class RingDebugDialog(QDialog):
             return
         # 保存板端回读值；未应用的编辑值不能冒充板端参数。
         try:
+            if PARAMETER_FILE.is_file():
+                if PARAMETER_FILE.stat().st_size>20000:raise ValueError("原参数文件过大，未覆盖")
+                previous=json.loads(PARAMETER_FILE.read_text())
+                if not isinstance(previous,dict):raise ValueError("原参数文件格式不正确，未覆盖")
+                if previous.get("version")==1:
+                    raise ValueError("旧七阶段参数不能直接套用；请先重命名保留旧文件，再保存六阶段参数")
+                if previous.get("version")!=2:raise ValueError("原参数文件版本不支持，未覆盖")
             PARAMETER_FILE.parent.mkdir(parents=True, exist_ok=True)
-            data=json.dumps({"version":1,"values":self.applied,"scan":self.applied_scan},ensure_ascii=False,indent=2).encode()
+            data=json.dumps({"version":2,"values":self.applied,"scan":self.applied_scan},ensure_ascii=False,indent=2).encode()
             file=QSaveFile(str(PARAMETER_FILE))
             if not file.open(QIODevice.WriteOnly) or file.write(data)!=len(data) or not file.commit():raise OSError(file.errorString())
             self.status_label.setText("板端回读参数已保存到电脑："+str(PARAMETER_FILE))
-        except OSError as exc:self.status_label.setText("保存失败："+str(exc))
+        except (OSError, ValueError, TypeError) as exc:self.status_label.setText("保存失败："+str(exc))
 
     def load(self):
         if not self._ready:
@@ -359,9 +381,10 @@ class RingDebugDialog(QDialog):
         try:
             if PARAMETER_FILE.stat().st_size>20000:raise ValueError("参数文件过大")
             data=json.loads(PARAMETER_FILE.read_text())
-            if data.get("version")!=1:raise ValueError("参数文件版本不支持")
+            if not isinstance(data,dict):raise ValueError("参数文件格式不正确")
+            if data.get("version")==1:raise ValueError("旧七阶段参数不能直接套用；请按六阶段重新调参，原文件保留")
+            if data.get("version")!=2:raise ValueError("参数文件版本不支持")
             values,scan=data["values"],data["scan"]
-            if isinstance(values,dict) and set(values)==set(self.spins)-{"p_exit_margin","p_track_step"}:values={**self.defaults,**values}
             self._check_values(values)
             if len(scan)!=3 or any(type(v) is not int for v in scan) or not (0<=scan[0]<=64 and 1<=scan[1]<=160 and 1<=scan[2]<=160):raise ValueError("扫线参数不正确")
             self._set_values(values)

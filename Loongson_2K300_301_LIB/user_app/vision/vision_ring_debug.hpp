@@ -5,7 +5,7 @@
 #include <string>
 
 namespace vision {
-const std::array<const char*,28>& ring_tuning_keys();
+const std::array<const char*,20>& ring_tuning_keys();
 int* ring_tuning_parameter(RingPatchTuning& tuning,const char* key,int& maximum);
 bool set_ring_tuning_parameter(RingPatchTuning& tuning,const char* key,int value);
 std::string ring_tuning_json(const RingPatchTuning& tuning);
@@ -26,7 +26,7 @@ public:
 private:
     RingGuidance guidance_;
 };
-std::string ring_debug_json(const RingDebugFrame& frame);
+std::string ring_debug_json(const RingDebugFrame& frame, bool board=true);
 void draw_ring_debug(cv::Mat& overlay,const RingDebugFrame& frame);
 }
 #endif

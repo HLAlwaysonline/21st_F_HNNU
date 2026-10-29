@@ -2,13 +2,10 @@
 #include "vision_ring_debug.hpp"
 #include <opencv2/imgproc.hpp>
 #include <cstring>
-#include <cstdio>
-#include <sstream>
-#include <new>
 
 namespace {
 struct Engine {
-    vision::RingGuidance guidance;
+    vision::RingDebugProcessor processor;
     vision::RingPatchTuning tuning;
     vision::DebugConfig config=vision::camera_debug_config();
     std::uint64_t frame=0;
@@ -40,7 +37,7 @@ int rd_scan(void* handle,int bottom,int width,int shift) noexcept {
     e.config.bottom_skip=bottom;e.config.min_width=width;e.config.max_shift=shift;return 1;
 }
 void rd_reset(void* handle) noexcept {
-    if(handle) {auto& e=*static_cast<Engine*>(handle);e.guidance.reset();e.frame=0;}
+    if(handle) {auto& e=*static_cast<Engine*>(handle);e.processor.reset();e.frame=0;}
 }
 int rd_frame(void* handle,const unsigned char* pixels,int length,std::uint64_t timestamp,
              unsigned char* output,int output_length,char* info,int capacity) noexcept {
@@ -51,54 +48,10 @@ int rd_frame(void* handle,const unsigned char* pixels,int length,std::uint64_t t
         for(int i=0;i<length;++i) if(pixels[i]!=0 && pixels[i]!=255) return 0;
         const cv::Mat image(120,160,CV_8UC1,const_cast<unsigned char*>(pixels));
         auto config=e.config;config.lookahead=119-config.bottom_skip-55;
-        const auto start=find_start_line(image,config.bottom_skip,config.min_width);
-        BorderTrace l,r;trace_borders(image,start,l,r,25);
-        auto ring=e.guidance.update(image,start,l,r,e.H,e.inverse,config,++e.frame,timestamp,25,true,e.tuning);
-        std::string reason=ring.guidance.reason;
-        if(!ring.active()) {
-            const auto ap=locate_ring_ap(image,start,l,r,RingSide::Left,25,e.tuning);
-            ring.ring.features=ap.features;
-            reason=std::string("WAIT_LEFT_")+ring_ap_reason_name(ap.reason);
-            const auto lp=process_border(l,image.size()),rp=process_border(r,image.size());
-            const auto trace=make_road_trace(l,r,lp,rp,start,160,config,25);
-            ring.guidance=select_guidance_path(image,start,trace,{},
-                {l,lp,{},{}},{r,rp,{},{}},e.H,e.inverse,config,e.frame,timestamp,25);
-        }
+        const auto result=e.processor.update(image,config,e.tuning,e.H,e.inverse,++e.frame,timestamp,25);
         cv::Mat overlay(120,160,CV_8UC3,output);cv::cvtColor(image,overlay,cv::COLOR_GRAY2BGR);
-        for(int side=0;side<2;++side) {
-            const auto& border=side?r:l;
-            const auto n=observed_border_size(border);
-            if(n>1) cv::polylines(overlay,std::vector<cv::Point>(border.points.begin(),border.points.begin()+n),
-                false,side?cv::Scalar(255,255,0):cv::Scalar(255,0,255),1,cv::LINE_8);
-        }
-        if(ring.active()) draw_ring_guidance(overlay,ring);
-        else {
-            std::vector<cv::Point> center;
-            for(auto p:ring.guidance.center) center.emplace_back(cvRound(p.x),cvRound(p.y));
-            if(center.size()>1) cv::polylines(overlay,center,false,{0,0,255},1,cv::LINE_8);
-            const auto& t=ring.guidance.result;
-            if(t.valid && t.target_found) cv::circle(overlay,{t.center_x2/2,t.target_y},2,{255,100,0},cv::FILLED);
-        }
-        const auto& f=ring.ring.features;
-        const cv::Point points[]={f.a,f.p,f.inner_v,f.outer_v,f.inner_break,f.outer_break,f.exit_anchor};
-        const char* labels[]={"A","P","IV","OV","IB","OB","X"};
-        std::ostringstream s;
-        const auto& result=ring.guidance.result;
-        s<<"{\"stage\":"<<static_cast<int>(ring.ring.status.stage)
-         <<",\"frame\":"<<e.frame<<",\"reason\":\""<<reason<<"\",\"valid\":"<<(result.valid?"true":"false")
-         <<",\"deviation\":"<<result.deviation_x2/2.0<<",\"target_y\":"<<result.target_y
-         <<",\"center_points\":"<<ring.guidance.center.size()<<",\"patch_points\":"<<ring.ring.patch.points.size()
-         <<",\"a_held\":"<<(f.a_held?"true":"false")
-         <<",\"features\":{";
-        for(int i=0;i<7;++i) {
-            if(i) s<<',';
-            s<<'"'<<labels[i]<<"\":["<<points[i].x<<','<<points[i].y<<']';
-            if(points[i].x>=0) {
-                cv::circle(overlay,points[i],1,{0,255,255},cv::FILLED);
-                cv::putText(overlay,i==0 && f.a_held?"A*":labels[i],points[i]+cv::Point(2,-2),cv::FONT_HERSHEY_SIMPLEX,0.22,{0,255,255},1);
-            }
-        }
-        s<<"}}";const auto text=s.str();
+        draw_ring_debug(overlay,result);
+        const auto text=ring_debug_json(result,false);
         if(text.size()>=static_cast<std::size_t>(capacity)) return 0;
         std::memcpy(info,text.c_str(),text.size()+1);return 1;
     } catch(...) {return 0;}

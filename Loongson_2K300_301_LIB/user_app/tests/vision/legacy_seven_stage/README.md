@@ -1,0 +1,7 @@
+# 七阶段历史回归
+
+本目录保留提交0915233的旧七阶段专用状态/弧长/出口时序回归，作为学习和历史对照。
+它们针对旧接口，应在该提交的独立快照中编译，不加入当前六阶段检查。
+六阶段使用vision_ring_six_stages_test.cpp、vision_ring_outer_scan_test.cpp、
+vision_ring_entry_continuity_test.cpp、vision_ring_entry_views_test.cpp及AP等直接回归。
+旧断言不可仅改状态数字后充当新后半环验收。

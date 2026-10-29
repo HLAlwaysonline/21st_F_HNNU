@@ -25,14 +25,13 @@ class RingCoreTests(unittest.TestCase):
         self.engine = RingEngine()
         self.addCleanup(self.engine.close)
 
-    def test_stage1_replay_holds_a_until_current_p_nears_bottom(self):
+    def test_six_stage_replay_uses_shared_processor_and_holds_a(self):
         source = DATA.parent / "ring-left-video-20261026-SkhqXw/input-128.bin"
         if not source.is_file():
             self.skipTest("需要用户提供的左环岛原始二值录像帧")
         frames = np.fromfile(source, np.uint8).reshape(-1,120,160)
         self.assertEqual(len(frames),456)
-        stages, held, last_a, last_p, near_since = [], 0, None, None, None
-        near_y=92-self.engine.values()["p_exit_margin"]
+        stages, held, last_a = [], 0, None
         for number, frame in enumerate(frames):
             frame = frame.copy(); frame[:25] = 0; frame[93:] = 0
             saved = frame.copy()
@@ -40,23 +39,18 @@ class RingCoreTests(unittest.TestCase):
             overlay, info = self.engine.process(frame, timestamp)
             np.testing.assert_array_equal(frame, saved)
             self.assertEqual(overlay.shape, (120,160,3))
+            self.assertEqual(info["source"],"offline")
+            self.assertIn(info["stage"],range(7))
+            self.assertEqual(set(info["features"]),{"A","P","V","IV","OV"})
             if stages and info["stage"] != stages[-1]:
-                self.assertEqual(info["stage"],(stages[-1]+1)%8)
-                if stages[-1] == 1:
-                    self.assertGreaterEqual(last_p[1],near_y)
-                    self.assertIsNotNone(near_since)
-                    self.assertGreaterEqual(timestamp-near_since,80)
-            if info["stage"] == 1:
+                self.assertEqual(info["stage"],(stages[-1]+1)%7)
+            if info["stage"] == 2:
                 a=info["features"]["A"]
                 if info["a_held"]:
                     self.assertEqual(a,last_a);held+=1
                 elif a[0]>=0:last_a=a
-                last_p=info["features"]["P"]
-                if last_p[1]>=near_y:
-                    if near_since is None:near_since=timestamp
-                else:near_since=None
             stages.append(info["stage"])
-        self.assertIn(1,stages);self.assertIn(2,stages)
+        self.assertIn(1,stages);self.assertIn(2,stages);self.assertIn(3,stages)
         self.assertGreater(held,0)
 
     def test_tuned_entry_threshold_really_changes_cpp_decision(self):
@@ -100,14 +94,14 @@ class BoardHandler(__import__("socketserver").StreamRequestHandler):
                 if self.server.old:
                     self.wfile.write(b"ERR syntax\n");continue
                 self.server.revision+=1
-                reply="RING_CONFIG 1 "+json.dumps({"revision":self.server.revision,"values":self.server.values,"defaults":self.server.defaults,"scan":self.server.scan})
-            elif command.startswith("RING_SET 1 "):
+                reply=f"RING_CONFIG {self.server.protocol} "+json.dumps({"revision":self.server.revision,"values":self.server.values,"defaults":self.server.defaults,"scan":self.server.scan})
+            elif command.startswith("RING_SET 2 "):
                 values=list(map(int,command.split()[2:]));self.server.scan=values[:3]
                 self.server.values=dict(zip(LIMITS,values[3:]));self.server.revision+=1
-                reply="RING_CONFIG 1 "+json.dumps({"revision":self.server.revision,"values":self.server.values,"defaults":self.server.defaults,"scan":self.server.scan})
+                reply="RING_CONFIG 2 "+json.dumps({"revision":self.server.revision,"values":self.server.values,"defaults":self.server.defaults,"scan":self.server.scan})
             elif command=="RING_GET":
-                reply="RING 1 "+json.dumps(dict(self.server.result,revision=self.server.revision,values=self.server.values,scan=self.server.scan))
-            else:reply="RING_CLOSED 1"
+                reply="RING 2 "+json.dumps(dict(self.server.result,revision=self.server.revision,values=self.server.values,scan=self.server.scan))
+            else:reply="RING_CLOSED 2"
             try:self.wfile.write((reply+"\n").encode())
             except (BrokenPipeError,ConnectionResetError):return
 
@@ -121,13 +115,14 @@ class RingDialogTests(unittest.TestCase):
         import socketserver
         self.server=socketserver.ThreadingTCPServer(("127.0.0.1",0),BoardHandler)
         self.server.daemon_threads=True
-        self.server.commands=[];self.server.old=False;self.server.revision=0
+        self.server.commands=[];self.server.old=False;self.server.protocol=2;self.server.revision=0
         self.server.defaults={k:MINIMUMS.get(k,1) for k in LIMITS}
         self.server.defaults.update(p_exit_margin=8,p_track_step=18,entry_move=6)
         self.server.values=dict(self.server.defaults);self.server.scan=[27,6,18]
-        self.server.result={"source":"board","stage":1,"frame":1234,"timestamp_ms":987654,
+        self.server.result={"source":"board","stage":2,"side":"left","frame":1234,"timestamp_ms":987654,
             "valid":True,"deviation":17.5,"target_y":55,"center_points":23,"patch_points":18,
-            "reason":"BOARD_TEST","a_held":True,"features":{"A":[11,29],"P":[34,49]}}
+            "outer_points":0,"reason":"BOARD_TEST","a_held":True,"p_held":False,
+            "features":{"A":[11,29],"P":[34,49],"V":[-1,-1],"IV":[-1,-1],"OV":[-1,-1]}}
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
         self.dialog=RingDebugDialog(FrameCanvas,debug_port=self.server.server_address[1])
         self.dialog.show();QTest.qWait(10)
@@ -151,7 +146,7 @@ class RingDialogTests(unittest.TestCase):
         with patch("ring_debug_core.RingEngine",side_effect=AssertionError("不得运行电脑算法")):
             self.connect()
             d=self.dialog
-            self.assertEqual(d.tabs.count(),7)
+            self.assertEqual(d.tabs.count(),6)
             self.assertEqual(d.last_info,self.server.result|{"revision":1,"values":self.server.values,"scan":self.server.scan})
             self.assertIn("17.5",d.result_label.text());self.assertIn("1234",d.status_label.text())
             self.assertIn("A沿用",d.feature_label.text());self.assertEqual(d.spins["p_exit_margin"].value(),8)
@@ -167,7 +162,7 @@ class RingDialogTests(unittest.TestCase):
         self.wait_for(lambda:d.last_info is not None and d.last_info["revision"]==2)
         self.assertEqual(d.applied["entry_move"],19)
         self.assertEqual(self.server.values["entry_move"],19)
-        self.assertTrue(any(c.startswith("RING_SET 1 ") for c in self.server.commands))
+        self.assertTrue(any(c.startswith("RING_SET 2 ") for c in self.server.commands))
         self.assertFalse(any(c.startswith(("SET4","SAVE4","ARM","DRIVE")) for c in self.server.commands))
 
     def test_save_uses_board_readback_and_load_only_edits(self):
@@ -176,19 +171,47 @@ class RingDialogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=DATA) as tmp,patch("ring_debug_dialog.PARAMETER_FILE",Path(tmp)/"p.json"):
             d.spins["entry_move"].setValue(19);d.scan_spins[0].setValue(30);d.save()
             data=json.loads((Path(tmp)/"p.json").read_text())
+            self.assertEqual(data["version"],2)
             self.assertEqual(data["values"]["entry_move"],6);self.assertEqual(data["scan"],[27,6,18])
-            data["values"]["entry_move"]=13;data["values"].pop("p_exit_margin");data["values"].pop("p_track_step")
+            data["values"]["entry_move"]=13
             (Path(tmp)/"p.json").write_text(json.dumps(data));d.load()
             self.assertEqual(d.spins["entry_move"].value(),13)
             self.assertEqual(self.server.values["entry_move"],6)
             self.assertEqual(d.spins["p_exit_margin"].value(),8)
-            (Path(tmp)/"p.json").write_text('{"version":1,"values":{},"scan":[27,6,18]}');d.load()
+            data["values"].pop("p_exit_margin")
+            (Path(tmp)/"p.json").write_text(json.dumps(data));d.load()
             self.assertIn("读取失败",d.status_label.text())
+
+    def test_old_seven_stage_parameters_are_neither_loaded_nor_overwritten(self):
+        self.connect();d=self.dialog
+        DATA.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=DATA) as tmp,patch("ring_debug_dialog.PARAMETER_FILE",Path(tmp)/"p.json"):
+            filename=Path(tmp)/"p.json"
+            old='{"version":1,"values":{"entry_move":37},"scan":[27,6,18]}'
+            filename.write_text(old);before={k:s.value() for k,s in d.spins.items()}
+            d.load();self.assertIn("旧七阶段参数不能直接套用",d.status_label.text())
+            self.assertEqual(before,{k:s.value() for k,s in d.spins.items()})
+            d.save();self.assertIn("旧七阶段参数不能直接套用",d.status_label.text())
+            self.assertEqual(filename.read_text(),old)
 
     def test_old_board_is_refused_without_computer_fallback(self):
         self.server.old=True;self.dialog.host_edit.setText("127.0.0.1");self.dialog.connect_source()
         self.wait_for(lambda:"需要更新main" in self.dialog.status_label.text())
         self.assertIsNone(self.dialog.last_info);self.assertFalse(self.dialog._ready)
+
+    def test_old_seven_stage_protocol_is_refused_before_setting_parameters(self):
+        self.server.protocol=1;self.dialog.host_edit.setText("127.0.0.1");self.dialog.connect_source()
+        self.wait_for(lambda:"旧七阶段板端" in self.dialog.status_label.text())
+        self.assertIsNone(self.dialog.last_info);self.assertFalse(self.dialog._ready)
+        self.assertFalse(any(c.startswith("RING_SET") for c in self.server.commands))
+
+    def test_right_classification_and_held_p_are_shown_as_board_results(self):
+        self.server.result.update(stage=1,side="right",valid=False,a_held=False,reason="RIGHT_CLASSIFIED_NOT_ENABLED")
+        self.connect();d=self.dialog
+        self.assertIn("右环（后续补线未启用）",d.stage_label.text())
+        self.server.result.update(stage=6,side="left",p_held=True,outer_points=17)
+        self.wait_for(lambda:d.last_info is not None and d.last_info["stage"]==6)
+        self.assertIn("P沿用",d.feature_label.text());self.assertIn("外环扫线17点",d.result_label.text())
 
     def test_close_releases_mode_and_stops_polling(self):
         self.connect();d=self.dialog

@@ -23,12 +23,18 @@ vision::RingPatchFrame feed(vision::RingPatchMachine& machine,const cv::Mat& ima
     vision::BorderTrace l,r;vision::trace_borders(image,start,l,r,25);
     return machine.update(image,start,l,r,time,25);
 }
+void start_ap(vision::RingPatchMachine& machine,bool mirror) {
+    // AP模块镜像回归采用手动阶段入口，不把尚未启用的右环自动流程当作已验收。
+    assert(machine.start(mirror?vision::RingSide::Right:vision::RingSide::Left));
+    assert(machine.advance(vision::RingPatchStage::FirstSeen));
+}
 }
 
 int main() {
     using namespace vision;
     for(bool mirror:{false,true}) {
         RingPatchMachine machine;
+        start_ap(machine,mirror);
         const auto first=scene(true,40,mirror);
         feed(machine,first,0);
         const auto entered=feed(machine,first,80);
@@ -53,7 +59,7 @@ int main() {
         assert(feed(machine,near,400).status.stage==RingPatchStage::FirstSeen);
         assert(feed(machine,near,480).status.stage==RingPatchStage::InitialEntry);
 
-        machine.reset();feed(machine,first,1000);feed(machine,first,1080);
+        machine.reset();start_ap(machine,mirror);feed(machine,first,1000);feed(machine,first,1080);
         auto blocked=scene(false,40,mirror);blocked.at<unsigned char>(50,mirror?83:76)=0;
         const auto rejected=feed(machine,blocked,1160);
         assert(rejected.status.stage==RingPatchStage::FirstSeen);
@@ -66,7 +72,7 @@ int main() {
         const auto bs=find_start_line(branch,27,6);BorderTrace bl,br;trace_borders(branch,bs,bl,br,25);
         const auto iv=locate_ring_entry(branch,bs,bl,br,{RingPatchStage::InitialEntry,
             mirror?RingSide::Right:RingSide::Left},25);
-        assert(iv.features.inner_v.x>=0);
+        assert(iv.features.entry_v.x>=0 && iv.features.inner_v.x<0);
         assert(feed(machine,branch,1320).status.stage==RingPatchStage::FirstSeen);
         assert(feed(machine,branch,1400).status.stage==RingPatchStage::FirstSeen);
         // 长断流和reset都清除A缓存，禁止从上一段画面借坐标。
@@ -75,7 +81,8 @@ int main() {
         machine.reset();assert(feed(machine,moved,2100).status.stage==RingPatchStage::Normal);
     }
     for(bool mirror:{false,true}) {
-        RingPatchMachine machine;feed(machine,scene(true,40,mirror),0);feed(machine,scene(true,40,mirror),80);
+        RingPatchMachine machine;start_ap(machine,mirror);
+        feed(machine,scene(true,40,mirror),0);feed(machine,scene(true,40,mirror),80);
         auto image=scene(false,55);
         image.at<unsigned char>(91,131)=255;image.at<unsigned char>(92,132)=255;
         if(mirror)cv::flip(image,image,1);
@@ -123,5 +130,5 @@ int main() {
         else assert(std::string(f.guidance.reason)!="RING_ANCHOR_MISSING" && !f.guidance.center.empty());
         assert(cv::norm(image,before,cv::NORM_INF)==0);
     }
-    std::cout<<"PASS: held A/current P, ROI handoff, mirror, virtual patch separated from blocked-center/gap/reset guards\n";
+    std::cout<<"PASS: stage2 held A/current P, stage3 ROI handoff, AP-only mirror, blocked-center/gap/reset guards\n";
 }

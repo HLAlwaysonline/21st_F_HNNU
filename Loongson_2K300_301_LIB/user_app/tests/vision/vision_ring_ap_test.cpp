@@ -48,10 +48,13 @@ int main()
             machine.update(input,s,bl,br,0,25);
             assert(machine.update(input,s,bl,br,40,25).status.stage==RingPatchStage::Normal);
             const auto f=machine.update(input,s,bl,br,80,25);
-            assert(f.status.stage==RingPatchStage::FirstSeen);
+            assert(f.status.stage==RingPatchStage::Discover);
             assert(f.status.side==(mirror?RingSide::Right:RingSide::Left));
-            assert(f.reason==RingFrameReason::Ready && !f.patch.points.empty()); // 已确认阶段1可生成虚拟边界。
+            assert(f.reason==RingFrameReason::Ordinary && f.patch.points.empty());
             assert(f.features.a.x>=0 && f.features.p.x>=0);
+            const auto next=machine.update(input,s,bl,br,120,25);
+            if(mirror)assert(next.status.stage==RingPatchStage::Discover && next.patch.points.empty());
+            else assert(next.status.stage==RingPatchStage::FirstSeen && next.reason==RingFrameReason::Ready && !next.patch.points.empty());
             assert(cv::norm(input,before,cv::NORM_INF)==0);
         }
     }

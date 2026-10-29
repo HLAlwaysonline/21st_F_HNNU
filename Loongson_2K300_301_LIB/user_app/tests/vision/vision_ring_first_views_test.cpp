@@ -114,7 +114,7 @@ void check_center(const vision::GuidancePath& path,const cv::Mat& image,
     if(result.valid) {
         checks.require(result.target_found && result.target_y==kTarget &&
             result.source!=vision::PathSource::None && result.source!=vision::PathSource::TrendPrediction,
-            "stage1 valid target must be observed at row 55",yaw,frame);
+            "stage2 valid target must be observed at row 55",yaw,frame);
         const cv::Point target(cvRound(result.center_x2*0.5),result.target_y);
         checks.require(inside(target,image) &&
             vision::road_pixel_at(image,target.x,target.y)==vision::kRoadWhite &&
@@ -125,13 +125,13 @@ void check_center(const vision::GuidancePath& path,const cv::Mat& image,
 
 void check_views(const std::vector<cv::Mat>& images,const cv::Mat& H,const cv::Mat& inverse,Checks& checks) {
     const auto config=vision::camera_debug_config();
-    // 连续性只统计原片已标注的阶段1时段；其后仍检查几何/白区，不能冒充全环验收。
-    std::cout<<"sampling,yaw,source_prefix_frames,stage1,current_ap,patch_frames,center_frames,valid_centers,held_a,patch_gap_max\n";
+    // 连续性统计原片前137帧中的AP阶段2；其后仍检查AP几何/白区，不能冒充全环验收。
+    std::cout<<"sampling,yaw,source_prefix_frames,stage2,current_ap,patch_frames,center_frames,valid_centers,held_a,patch_gap_max\n";
     for(int sampling:{cv::INTER_NEAREST,cv::INTER_LINEAR}) {
     for(int yaw:{0,-5,5,-10,10,-15,15}) {
         vision::RingDebugProcessor processor;
         const auto transform=yaw_transform(H,inverse,yaw);
-        unsigned stage1=0,ap=0,patch=0,center=0,valid=0,held=0,gap=0,max_gap=0;
+        unsigned stage2=0,ap=0,patch=0,center=0,valid=0,held=0,gap=0,max_gap=0;
         std::map<std::string,unsigned> initial_reasons;
         cv::Point previous_p(-1,-1);
         for(std::size_t i=0;i<images.size();++i) {
@@ -152,7 +152,7 @@ void check_views(const std::vector<cv::Mat>& images,const cv::Mat& H,const cv::M
             check_patch(ring,image,checks,yaw,i);
             check_center(f.result.guidance,image,checks,yaw,i);
             if(i>=kBenchmarkFrames)continue;
-            ++stage1;
+            ++stage2;
             if(ring.features.a.x>=0 && ring.features.p.x>=0) ++ap;
             if(!ring.patch.points.empty()) { ++patch;gap=0; }
             else {
@@ -168,15 +168,15 @@ void check_views(const std::vector<cv::Mat>& images,const cv::Mat& H,const cv::M
             if(f.result.guidance.result.valid) ++valid;
             if(ring.features.a_held) ++held;
         }
-        std::cout<<(sampling==cv::INTER_NEAREST?"nearest":"linear")<<','<<yaw<<','<<kBenchmarkFrames<<','<<stage1<<','<<ap<<','<<patch<<','<<center<<','
+        std::cout<<(sampling==cv::INTER_NEAREST?"nearest":"linear")<<','<<yaw<<','<<kBenchmarkFrames<<','<<stage2<<','<<ap<<','<<patch<<','<<center<<','
             <<valid<<','<<held<<','<<max_gap<<'\n';
-        if(!stage1) {
+        if(!stage2) {
             std::cerr<<"initial yaw="<<yaw;
             for(const auto& reason:initial_reasons)std::cerr<<' '<<reason.first<<'='<<reason.second;
             std::cerr<<'\n';
         }
-        checks.require(stage1>0,"view never detected the first stage",yaw,0);
-        checks.require(patch==stage1,"first-stage patch drops within the labelled source prefix",yaw,0);
+        checks.require(stage2>0,"view never entered the AP stage 2",yaw,0);
+        checks.require(patch==stage2,"stage2 patch drops within the labelled source prefix",yaw,0);
     }
     }
 }
@@ -199,7 +199,7 @@ int benchmark(const std::vector<cv::Mat>& images,const cv::Mat& H,const cv::Mat&
         auto image=source.clone();image.rowRange(0,kTop).setTo(0);
         image.rowRange(kBottom+1,image.rows).setTo(0);cropped.push_back(std::move(image));
     }
-    std::vector<double> times,normal_times;times.reserve(kBenchmarkFrames*rounds);
+    std::vector<double> times,other_times;times.reserve(kBenchmarkFrames*rounds);
     std::uint64_t checksum=14695981039346656037ULL;
     for(int round=-warmup;round<rounds;++round) {
         vision::RingDebugProcessor processor;
@@ -210,27 +210,28 @@ int benchmark(const std::vector<cv::Mat>& images,const cv::Mat& H,const cv::Mat&
             if(round<0) continue;
             const double elapsed=std::chrono::duration<double,std::micro>(end-begin).count();
             if(f.result.ring.status.stage==vision::RingPatchStage::FirstSeen) times.push_back(elapsed);
-            else normal_times.push_back(elapsed);
+            else other_times.push_back(elapsed);
             // 校验与统计均在计时区间外；不含绘图、JSON和测试视角变换。
             hash_border(checksum,f.left);hash_border(checksum,f.right);
         }
     }
-    if(times.empty()) { std::cerr<<"No stage1 updates to benchmark\n";return 1; }
+    if(times.empty()) { std::cerr<<"No stage2 updates to benchmark\n";return 1; }
     const double mean=std::accumulate(times.begin(),times.end(),0.0)/times.size();
     std::sort(times.begin(),times.end());
-    std::sort(normal_times.begin(),normal_times.end());
+    std::sort(other_times.begin(),other_times.end());
     const auto percentile=[&](double p) { return times[static_cast<std::size_t>(std::ceil(p*times.size()))-1]; };
-    const double normal_mean=std::accumulate(normal_times.begin(),normal_times.end(),0.0)/normal_times.size();
-    std::cout<<"rounds,stage1_updates,median_us,p95_us,mean_us,border_checksum,normal_updates,normal_median_us,normal_p95_us,normal_mean_us,all_mean_us\n"<<rounds<<','<<times.size()<<','
+    const double other_mean=std::accumulate(other_times.begin(),other_times.end(),0.0)/other_times.size();
+    std::cout<<"rounds,stage2_updates,median_us,p95_us,mean_us,border_checksum,other_updates,other_median_us,other_p95_us,other_mean_us,all_mean_us\n"<<rounds<<','<<times.size()<<','
         <<std::fixed<<std::setprecision(3)<<percentile(.5)<<','<<percentile(.95)<<','<<mean<<','<<checksum<<','
-        <<normal_times.size()<<','<<normal_times[normal_times.size()/2]<<','
-        <<normal_times[static_cast<std::size_t>(std::ceil(.95*normal_times.size()))-1]<<','<<normal_mean<<','
-        <<(mean*times.size()+normal_mean*normal_times.size())/(times.size()+normal_times.size())<<'\n';
+        <<other_times.size()<<','<<other_times[other_times.size()/2]<<','
+        <<other_times[static_cast<std::size_t>(std::ceil(.95*other_times.size()))-1]<<','<<other_mean<<','
+        <<(mean*times.size()+other_mean*other_times.size())/(times.size()+other_times.size())<<'\n';
     return 0;
 }
 }
 
 int main(int argc,char** argv) {
+    static_assert(static_cast<unsigned>(vision::RingPatchStage::FirstSeen)==2,"AP views are stage 2");
     if(argc!=2 && !(argc==3 && std::string(argv[2])=="--benchmark")) {
         std::cerr<<"Usage: vision_ring_first_views_test INPUT_456_FRAMES.bin [--benchmark]\n";
         return 2;
@@ -243,7 +244,7 @@ int main(int argc,char** argv) {
     if(argc==3) return benchmark(images,H,inverse);
     Checks checks;check_views(images,H,inverse,checks);
     if(checks.failures) {
-        std::cerr<<"FAIL: "<<checks.failures<<" stage1 geometric/white-road checks\n";
+        std::cerr<<"FAIL: "<<checks.failures<<" stage2 geometric/white-road checks\n";
         return 1;
     }
     std::cout<<"PASS: seven synthetic ground-plane yaw views; statistics are not real-angle/whole-ring acceptance\n";
