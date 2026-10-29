@@ -1,5 +1,6 @@
 #include "vision_ring_debug.hpp"
 #include <opencv2/imgproc.hpp>
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <fstream>
@@ -91,6 +92,10 @@ int main(int argc,char** argv) {
         }
         if(ring.status.stage==RingPatchStage::InitialEntry) {
             ++entry_frames;if(!entry)entry=n;
+            assert(f.result.selected_boundary==RingSide::Left);
+            assert(f.result.guidance.center==f.result.candidate_left.center);
+            assert(f.result.candidate_right.center.empty());
+            assert(ring.outer_trace.points.empty()); // 复用原始左边界，不再二次扫V外环。
             if(n<=159) {
                 assert(ring.features.entry_v.x>=0);
                 assert(ring.reason==RingFrameReason::Ready && !ring.patch.points.empty());
@@ -98,23 +103,29 @@ int main(int argc,char** argv) {
                 const auto midpoint=cv::Point2f((f.start.right_x+159)*.5f,92);
                 assert(cv::norm(ring.patch.points.front()-midpoint)<1e-4);
                 assert(cv::norm(ring.patch.points.back()-cv::Point2f(ring.features.entry_v))<1e-4);
-                const auto outer_count=observed_border_size(ring.outer_trace);
-                assert(outer_count>1 && ring.outer_trace.points.front()==ring.features.entry_v);
-                bool swept_left=false;
-                for(std::size_t i=0;i<outer_count;++i) {
-                    const auto q=ring.outer_trace.points[i];
-                    assert(road_pixel_at(image,q.x,q.y)==kRoadWhite && !vehicle_occluded(q.x,q.y,image.size()));
-                    swept_left|=q.x<ring.features.entry_v.x;
-                }
-                assert(swept_left);
                 if(n==122)assert(ring.features.entry_v==cv::Point(77,45));
                 if(n==124)assert(cv::norm(ring.features.entry_v-cv::Point(78,47))<=1);
                 if(n==159)assert(cv::norm(ring.features.entry_v-cv::Point(123,87))<=2);
             } else assert(ring.patch.points.empty()); // 离场确认期间也不能输出旧V。
-            if(f.result.guidance.result.valid) {++valid;const auto target=sample_ring_arc_target(image,f.result.guidance.center,H,100.0f);
-                assert(target.reason==RingArcReason::Ready);
-                assert(f.result.guidance.result.target_y==cvRound(target.point.y));
-                assert(f.result.guidance.result.center_x2==cvRound(target.point.x*2));}
+            const auto& path=f.result.guidance;
+            for(std::size_t i=0;i<path.center.size();++i) {
+                const auto p=path.center[i];
+                for(int dx=-1;dx<=1;++dx) {
+                    const int x=cvRound(p.x)+dx,y=cvRound(p.y);
+                    assert(road_pixel_at(image,x,y)==kRoadWhite && !vehicle_occluded(x,y,image.size()));
+                }
+                if(i)assert(cv::norm(p-path.center[i-1])<=1.5);
+            }
+            if(path.result.valid) {
+                ++valid;
+                int target_y=81;
+                cv::Point2f expected(-1,-1);
+                for(auto p:path.center) if(cvRound(p.y)>=55 && cvRound(p.y)<target_y) {
+                    target_y=cvRound(p.y);expected=p;
+                }
+                assert(target_y<=80 && path.result.target_found);
+                assert(path.result.target_y==target_y && path.result.center_x2==cvRound(expected.x*2));
+            }
         } else if(entry && !exit)exit=n;
         for(auto p:f.result.guidance.center) {
             const cv::Point q(cvRound(p.x),cvRound(p.y));
@@ -122,5 +133,5 @@ int main(int argc,char** argv) {
         }
     }
     assert(entry<=122 && patches>=38 && exit>=163 && exit<=166);
-    std::cout<<"PASS stage3 entry="<<entry<<" exit="<<exit<<" stage3="<<entry_frames<<" patch="<<patches<<" valid100mm="<<valid<<'\n';
+    std::cout<<"PASS stage3 entry="<<entry<<" exit="<<exit<<" stage3="<<entry_frames<<" patch="<<patches<<" valid55to80="<<valid<<'\n';
 }

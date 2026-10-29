@@ -10,8 +10,9 @@ struct RingGuidanceFrame
 {
     RingPatchFrame ring;
     GuidancePath guidance;
-    GuidancePath candidate_left, candidate_right;
+    GuidancePath candidate_left, candidate_right; // 左向路线及另一候选；重获外环时参考侧可不同。
     RingSide selected_boundary=RingSide::None;
+    RingSide selected_route=RingSide::None; // 路线方向；不与参考边界侧混用。
     const char* selection_reason="NORMAL_55";
     bool active() const
     { return ring.status.side!=RingSide::None && ring.status.stage!=RingPatchStage::Normal; }
@@ -31,7 +32,8 @@ public:
         const BorderTrace& left, const BorderTrace& right,
         const cv::Mat& image_to_ground, const cv::Mat& ground_to_image,
         const DebugConfig& config, std::uint64_t frame, std::uint64_t timestamp_ms,
-        int top_y, bool allow_entry=true, const RingPatchTuning& tuning = {});
+        int top_y, bool allow_entry=true, const RingPatchTuning& tuning = {},
+        bool collect_candidates=false);
     void reset() { machine_.reset(); }
 private:
     RingPatchMachine machine_;

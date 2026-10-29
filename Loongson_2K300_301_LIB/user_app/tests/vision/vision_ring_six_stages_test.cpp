@@ -6,6 +6,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -34,8 +35,8 @@ void white_pixel(const cv::Mat& image,cv::Point pixel,bool neighbours=false) {
         assert(!vehicle_occluded(p.x,p.y,image.size()));
     }
 }
-void check_guidance(const cv::Mat& image,const GuidancePath& path,const cv::Mat& H,RingPatchStage stage,
-    unsigned frame,std::uint64_t time) {
+void check_guidance(const cv::Mat& image,const GuidancePath& path,RingPatchStage stage,
+    unsigned frame,std::uint64_t time,bool reacquired) {
     checked_frame=frame;
     assert(path.path_source!=PathSource::TrendPrediction);
     for(std::size_t i=0;i<path.center.size();++i) {
@@ -61,11 +62,15 @@ void check_guidance(const cv::Mat& image,const GuidancePath& path,const cv::Mat&
     assert(target.frame==frame && target.timestamp_ms==time);
     assert(target.target_found && target.source!=PathSource::None);
     const double tx=target.center_x2*.5;
-    if(stage==RingPatchStage::InitialEntry) {
-        const auto sampled=sample_ring_arc_target(image,path.center,H,100.0f);
-        assert(sampled.reason==RingArcReason::Ready);
-        assert(target.target_y==cvRound(sampled.point.y));
-        assert(target.center_x2==cvRound(2*sampled.point.x));
+    if(stage==RingPatchStage::FirstSeen || stage==RingPatchStage::InitialEntry ||
+        stage==RingPatchStage::InnerExit || stage==RingPatchStage::Leaving) {
+        int target_y=81;
+        cv::Point2f expected(-1,-1);
+        for(auto p:path.center)if(cvRound(p.y)>=55 && cvRound(p.y)<target_y) {
+            target_y=cvRound(p.y);expected=p;
+        }
+        assert(target_y<=80 && target.source==(reacquired?PathSource::RightNormal:PathSource::LeftNormal));
+        assert(target.target_y==target_y && target.center_x2==cvRound(2*expected.x));
         white_pixel(image,{cvRound(tx),target.target_y},true);
         return;
     }
@@ -212,7 +217,29 @@ int main(int argc,char** argv) {
         if(stage)assert(ring.status.side==RingSide::Left);
         if(ring.patch.reason==RingPatchReason::Ready)++patch_count[stage];
         if(f.result.guidance.result.valid)++valid[stage];
-        if(stage>=1)check_guidance(image,f.result.guidance,H,ring.status.stage,n,time);
+        const bool reacquired=std::string(f.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
+        if(stage>=1)check_guidance(image,f.result.guidance,ring.status.stage,n,time,reacquired);
+        if(stage==2 || stage==3 || stage==5 || stage==6) {
+            assert(f.result.selected_route==RingSide::Left);
+            assert(f.result.selected_boundary==(reacquired?RingSide::Right:RingSide::Left));
+            assert(f.result.guidance.center==f.result.candidate_left.center);
+            assert(f.result.candidate_right.center.empty());
+            if(reacquired) {
+                assert((stage==2 || stage==3) && ring.features.entry_v.x>=0);
+                const auto count=observed_border_size(ring.outer_trace);
+                assert(count>1 && ring.outer_trace.points.front()==ring.features.entry_v);
+                assert(ring.outer_trace.points[1].x<ring.features.entry_v.x);
+                for(std::size_t i=0;i<count;++i) {
+                    const auto p=ring.outer_trace.points[i];
+                    assert(p.x>=0 && p.x<160 && p.y>=25 && p.y<=92);
+                    assert(road_pixel_at(image,p.x,p.y)==kRoadWhite && !vehicle_occluded(p.x,p.y,image.size()));
+                    if(i) {
+                        const auto d=p-ring.outer_trace.points[i-1];
+                        assert(std::abs(d.x)<=1 && std::abs(d.y)<=1 && d!=cv::Point());
+                    }
+                }
+            } else assert(ring.outer_trace.points.empty());
+        }
         if(stage==1 || stage==4)assert(ring.patch.points.empty());
         if(stage==4)assert(ring.reason==RingFrameReason::Ordinary);
         if(stage==2 && ring.reason==RingFrameReason::Ready)
@@ -221,17 +248,8 @@ int main(int argc,char** argv) {
             if(n<=159) {
                 assert(ring.features.entry_v.x>=0 && ring.reason==RingFrameReason::Ready);
                 finite_patch(ring.patch,{(f.start.right_x+159)*.5f,92},ring.features.entry_v);
-                assert(!ring.outer_trace.points.empty() && ring.outer_trace.points.front()==ring.features.entry_v);
-                bool moved_left=false;
-                for(std::size_t i=0;i<ring.outer_trace.points.size();++i) {
-                    const auto p=ring.outer_trace.points[i];
-                    assert(road_pixel_at(image,p.x,p.y)==kRoadWhite && !vehicle_occluded(p.x,p.y,image.size()));
-                    if(i)assert(std::max(std::abs(p.x-ring.outer_trace.points[i-1].x),
-                        std::abs(p.y-ring.outer_trace.points[i-1].y))==1);
-                    if(i<=4 && p.x<ring.features.entry_v.x)moved_left=true;
-                }
-                assert(moved_left);
             } else assert(ring.features.entry_v.x<0 && ring.patch.points.empty());
+            if(!reacquired)assert(ring.outer_trace.points.empty()); // 直接左候选不重复从V扫描。
         }
         if(n==122)assert(stage==3 && ring.features.entry_v==cv::Point(77,45));
         if(stage==5 && n<=333) {

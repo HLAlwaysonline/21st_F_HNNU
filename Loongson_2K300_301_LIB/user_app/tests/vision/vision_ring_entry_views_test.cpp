@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -93,8 +94,8 @@ void check_patch(const vision::RingDebugFrame& frame,Checks& checks,int sampling
     }
 }
 
-void check_center(const vision::GuidancePath& path,const cv::Mat& image,const cv::Mat& H,
-    Checks& checks,int sampling,int yaw,unsigned n) {
+void check_center(const vision::GuidancePath& path,const cv::Mat& image,
+    vision::PathSource expected_source,Checks& checks,int sampling,int yaw,unsigned n) {
     cv::Point previous;
     bool have_previous=false;
     for(const auto p:path.center) {
@@ -113,12 +114,15 @@ void check_center(const vision::GuidancePath& path,const cv::Mat& image,const cv
         previous=pixel;have_previous=true;
     }
     if(!path.result.valid)return;
-    const auto target=vision::sample_ring_arc_target(image,path.center,H,100.0f);
-    checks.require(target.reason==vision::RingArcReason::Ready && path.result.target_found &&
-        path.result.target_y==cvRound(target.point.y) &&
-        path.result.center_x2==cvRound(2*target.point.x) &&
-        path.result.source!=vision::PathSource::None && path.result.source!=vision::PathSource::TrendPrediction,
-        "valid stage3 target must follow the current visible center by 100 ground millimeters",sampling,yaw,n);
+    int target_y=81;
+    cv::Point2f expected(-1,-1);
+    for(auto p:path.center)if(cvRound(p.y)>=55 && cvRound(p.y)<target_y) {
+        target_y=cvRound(p.y);expected=p;
+    }
+    checks.require(target_y<=80 && path.result.target_found &&
+        path.result.target_y==target_y && path.result.center_x2==cvRound(2*expected.x) &&
+        path.result.source==expected_source,
+        "valid stage3 target must use the farthest current left-center row in 55..80",sampling,yaw,n);
     const cv::Point pixel(cvRound(path.result.center_x2*.5f),path.result.target_y);
     for(int dx=-1;dx<=1;++dx)checks.require(
         vision::road_pixel_at(image,pixel.x+dx,pixel.y)==vision::kRoadWhite &&
@@ -163,17 +167,17 @@ void check_views(const std::vector<cv::Mat>& images,const std::vector<cv::Point2
     const cv::Mat& H,const cv::Mat& inverse,Checks& checks) {
     std::cout<<"sampling,yaw,total_frames,source_reference_frames,reference_in_roi,reference_supported,"
         "support_projection_y_max,stage3_with_reference,reference_not_stage3,confirm_prefix_not_stage3,"
-        "reference_patches,reference_v_within4,reference_valid100mm,supported_patches,supported_v_within4,"
-        "supported_valid100mm,coverage_gap_max,"
-        "all_stage3_frames,all_stage3_patches,all_stage3_valid100mm,first_stage3,first_exit4,"
+        "reference_patches,reference_v_within4,reference_valid55to80,supported_patches,supported_v_within4,"
+        "supported_valid55to80,coverage_gap_max,"
+        "all_stage3_frames,all_stage3_patches,all_stage3_valid55to80,first_stage3,first_exit4,"
         "last_valid_v_x,last_valid_v_y\n";
     for(int sampling:{cv::INTER_NEAREST,cv::INTER_LINEAR})for(int yaw:{0,-5,5,-10,10,-15,15}) {
         vision::RingDebugProcessor processor;
         const auto transform=yaw_transform(H,inverse,yaw);
         std::vector<cv::Point2f> projected;
         cv::perspectiveTransform(reference,projected,transform);
-        unsigned visible=0,in_stage3=0,not_stage3=0,patches=0,near_reference=0,valid100mm=0,gap=0,max_gap=0;
-        unsigned supported=0,supported_patches=0,supported_near=0,supported_valid100mm=0,confirm_prefix=0;
+        unsigned visible=0,in_stage3=0,not_stage3=0,patches=0,near_reference=0,valid_dynamic=0,gap=0,max_gap=0;
+        unsigned supported=0,supported_patches=0,supported_near=0,supported_valid_dynamic=0,confirm_prefix=0;
         unsigned all_second=0,all_patches=0,all_valid=0;
         unsigned first_second=0,first_exit=0;
         cv::Point last_valid_v(-1,-1);
@@ -204,8 +208,37 @@ void check_views(const std::vector<cv::Mat>& images,const std::vector<cv::Point2
                     "F104 nearest -15 must retain the real V at (57,43)",sampling,yaw,n);
             if(second) {
                 ++all_second;all_patches+=!ring.patch.points.empty();all_valid+=f.result.guidance.result.valid;
+                const bool reacquired=std::string(f.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
+                checks.require(f.result.selected_route==vision::RingSide::Left &&
+                    f.result.selected_boundary==(reacquired?vision::RingSide::Right:vision::RingSide::Left) &&
+                    f.result.guidance.center==f.result.candidate_left.center &&
+                    f.result.candidate_right.center.empty(),
+                    "stage3 must keep the selected left route and report its actual reference side",sampling,yaw,n);
+                if(reacquired) {
+                    const auto count=vision::observed_border_size(ring.outer_trace);
+                    checks.require(count>1 && ring.features.entry_v.x>=0 &&
+                        ring.outer_trace.points.front()==ring.features.entry_v &&
+                        f.result.guidance.result.valid,
+                        "reacquisition must start at the current V and produce a valid same-branch route",sampling,yaw,n);
+                    if(count>1)checks.require(ring.outer_trace.points[1].x<ring.features.entry_v.x,
+                        "reacquired outer boundary must initially sweep left of the current V",sampling,yaw,n);
+                    for(std::size_t i=0;i<count;++i) {
+                        const auto p=ring.outer_trace.points[i];
+                        checks.require(inside(cv::Point2f(p)) &&
+                            vision::road_pixel_at(image,p.x,p.y)==vision::kRoadWhite &&
+                            !vision::vehicle_occluded(p.x,p.y,image.size()),
+                            "reacquired boundary requires current visible white ROI pixels",sampling,yaw,n);
+                        if(i) {
+                            const auto d=p-ring.outer_trace.points[i-1];
+                            checks.require(std::abs(d.x)<=1 && std::abs(d.y)<=1 && d!=cv::Point(),
+                                "reacquired boundary cannot jump or bridge a missing segment",sampling,yaw,n);
+                        }
+                    }
+                } else checks.require(ring.outer_trace.points.empty(),
+                    "a usable original left boundary must avoid a second V-seeded sweep",sampling,yaw,n);
                 check_patch(f,checks,sampling,yaw,n);
-                check_center(f.result.guidance,image,H,checks,sampling,yaw,n);
+                check_center(f.result.guidance,image,reacquired?vision::PathSource::RightNormal:
+                    vision::PathSource::LeftNormal,checks,sampling,yaw,n);
             }
             if(n<kFirstReference || n>kLastReference || reference[n-1].x<0 || !inside(projected[n-1])) {
                 gap=0;continue;
@@ -222,20 +255,6 @@ void check_views(const std::vector<cv::Mat>& images,const std::vector<cv::Point2
                 if(patch) {
                     ++patches;
                     supported_patches+=has_support;
-                    if(has_support) {
-                        const auto count=vision::observed_border_size(ring.outer_trace);
-                        checks.require(count>1 && ring.outer_trace.points.front()==ring.features.entry_v,
-                            "supported stage3 V must start a current observed outer-ring sweep",sampling,yaw,n);
-                        bool swept_left=false;
-                        for(std::size_t i=0;i<count;++i) {
-                            const auto q=ring.outer_trace.points[i];
-                            swept_left|=q.x<ring.features.entry_v.x;
-                            checks.require(vision::road_pixel_at(image,q.x,q.y)==vision::kRoadWhite &&
-                                !vision::vehicle_occluded(q.x,q.y,image.size()),
-                                "outer-ring sweep must use current visible white boundary pixels",sampling,yaw,n);
-                        }
-                        checks.require(swept_left,"stage3 outer-ring sweep must actually continue left of V",sampling,yaw,n);
-                    }
                     const double distance=cv::norm(cv::Point2f(ring.features.entry_v)-projected[n-1]);
                     near_reference+=distance<=4;
                     supported_near+=has_support && distance<=4;
@@ -246,8 +265,8 @@ void check_views(const std::vector<cv::Mat>& images,const std::vector<cv::Point2
                     if(distance<=4)gap=0;
                     else ++gap;
                 } else ++gap;
-                valid100mm+=f.result.guidance.result.valid;
-                supported_valid100mm+=has_support && f.result.guidance.result.valid;
+                valid_dynamic+=f.result.guidance.result.valid;
+                supported_valid_dynamic+=has_support && f.result.guidance.result.valid;
             } else {
                 ++not_stage3;++gap;
                 if(n<=kConfirmPrefixEnd)++confirm_prefix;
@@ -258,8 +277,8 @@ void check_views(const std::vector<cv::Mat>& images,const std::vector<cv::Point2
         }
         std::cout<<(sampling==cv::INTER_NEAREST?"nearest":"linear")<<','<<yaw<<','<<images.size()<<','
             <<kLastReference-kFirstReference+1<<','<<visible<<','<<supported<<','<<kSupportProjectionYMax<<','
-            <<in_stage3<<','<<not_stage3<<','<<confirm_prefix<<','<<patches<<','<<near_reference<<','<<valid100mm<<','
-            <<supported_patches<<','<<supported_near<<','<<supported_valid100mm<<','<<max_gap<<','
+            <<in_stage3<<','<<not_stage3<<','<<confirm_prefix<<','<<patches<<','<<near_reference<<','<<valid_dynamic<<','
+            <<supported_patches<<','<<supported_near<<','<<supported_valid_dynamic<<','<<max_gap<<','
             <<all_second<<','<<all_patches<<','<<all_valid<<','<<first_second<<','<<first_exit<<','
             <<last_valid_v.x<<','<<last_valid_v.y<<'\n';
         checks.require(visible>0,"no projected reference remains in the active ROI",sampling,yaw,kFirstReference);

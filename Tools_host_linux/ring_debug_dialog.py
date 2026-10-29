@@ -20,11 +20,11 @@ from ring_debug_core import PARAMETERS, STAGES, PARAMETER_FILE, MINIMUMS, LIMITS
 
 RULES = {
     1: "发现环岛并锁定左右种类；右环暂只分类，后续路径尚未启用。",
-    2: "A/P识别入口；按角点截取两侧边界，当前选择右边界候选。绿色A-P只辅助观察特征。",
-    3: "从当前V向左扫外环，右源中线连接本帧起扫中点；沿连续中线100毫米取目标，直到V可靠离场。",
+    2: "A/P识别入口；选择向左路线，左边界不足时只重获同一左分支，直到进入V点阶段。绿色A-P只辅助观察特征。",
+    3: "沿本帧左向中线入环，直到V可靠离场；优先复用已有左边界，仅几何不足时从当前V重获同一左分支。",
     4: "V离场后恢复正常扫线及55行目标；检测到本帧内V后进入5。",
     5: "本帧内V确认出口阶段；选择左边界候选。绿色内V至(0,30)线只辅助观察特征。",
-    6: "选择实测右边界中线，随出口先左引导再直行；当前V可靠离场后回0，不再查P。",
+    6: "保持左边界中线；必要时从当前出环V截取真实远端左边界，先向左出环再随道路回正；V可靠离场后回0。",
 }
 
 
@@ -155,7 +155,7 @@ class RingDebugDialog(QDialog):
             self.tabs.setTabToolTip(stage - 1, f"阶段{stage}：{STAGES[stage]}")
         controls.addWidget(self.tabs, 1)
         hint = QLabel("参数页仅编辑；应用后从0重新识别。\n"
-                      "像素按160×120原图，有效区25～92行；普通道路前瞻55行。")
+                      "像素按160×120原图，有效区25～92行；普通/发现/环内前瞻55行，环岛择线优先55行，不足时在55～80行取当前中线目标。")
         hint.setWordWrap(True)
         controls.addWidget(hint)
         self.apply_button = QPushButton("应用到板端并从0重新识别")
@@ -407,9 +407,14 @@ class RingDebugDialog(QDialog):
             side = {"left":"左环", "right":"右环（后续补线未启用）", "none":"未判别"}[info["side"]]
             self.stage_label.setText(f"当前板端阶段：{info['stage']} · {STAGES[info['stage']]} · {side}")
             target = f"有效，偏差{info['deviation']:+.1f}像素，目标原图y={info['target_y']}" if info["valid"] else "无效"
-            choice = {"Left": "左边界", "Right": "右边界", "None": "正常中线"}.get(info.get("selected_boundary"), "未提供")
+            boundary = {"Left": "左边界", "Right": "右边界", "None": "正常中线"}.get(info.get("selected_boundary"), "未提供")
+            route = {"left": "左向路线", "right": "右向路线", "none": "正常中线"}.get(info.get("selected_route"))
+            choice = f"{route}，参考{boundary}" if route else boundary
+            candidate_counts = f"左向候选{info.get('candidate_left_points', 0)}点 / 另一候选{info.get('candidate_right_points', 0)}点"
+            if info.get("selected_route") in ("left", "right"):
+                candidate_counts += "（板端仅计算所选路线）"
             self.result_label.setText(f"板端中线{info['center_points']}点 · 特征辅助线{info['patch_points']}点 · 外环扫线{info['outer_points']}点\n"
-                f"左候选{info.get('candidate_left_points', 0)}点 / 右候选{info.get('candidate_right_points', 0)}点 · 选择：{choice}\n"
+                f"{candidate_counts} · 选择：{choice}\n"
                 f"目标：{target}\n判断：{info['reason']}")
             held = "A沿用最后可靠坐标；" if info.get("a_held") else ""
             if info["p_held"]:held += "P沿用最后可靠坐标；"

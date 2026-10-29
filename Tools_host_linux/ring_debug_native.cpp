@@ -48,7 +48,8 @@ int rd_frame(void* handle,const unsigned char* pixels,int length,std::uint64_t t
         for(int i=0;i<length;++i) if(pixels[i]!=0 && pixels[i]!=255) return 0;
         const cv::Mat image(120,160,CV_8UC1,const_cast<unsigned char*>(pixels));
         auto config=e.config;config.lookahead=119-config.bottom_skip-55;
-        const auto result=e.processor.update(image,config,e.tuning,e.H,e.inverse,++e.frame,timestamp,25);
+        // Offline video may inspect both routes; the board computes only its selected route.
+        const auto result=e.processor.update(image,config,e.tuning,e.H,e.inverse,++e.frame,timestamp,25,true);
         cv::Mat overlay(120,160,CV_8UC3,output);cv::cvtColor(image,overlay,cv::COLOR_GRAY2BGR);
         draw_ring_debug(overlay,result);
         const auto text=ring_debug_json(result,false);

@@ -90,7 +90,7 @@ void check_patch(const vision::RingPatchFrame& ring,const cv::Mat& image,
 }
 
 void check_center(const vision::GuidancePath& path,const cv::Mat& image,
-    Checks& checks,int yaw,std::size_t frame) {
+    vision::PathSource expected_source,Checks& checks,int yaw,std::size_t frame) {
     cv::Point previous;
     bool have_previous=false;
     for(auto q:path.center) {
@@ -112,14 +112,19 @@ void check_center(const vision::GuidancePath& path,const cv::Mat& image,
     }
     const auto& result=path.result;
     if(result.valid) {
-        checks.require(result.target_found && result.target_y==kTarget &&
-            result.source!=vision::PathSource::None && result.source!=vision::PathSource::TrendPrediction,
-            "stage2 valid target must be observed at row 55",yaw,frame);
+        int target_y=81;
+        cv::Point2f expected(-1,-1);
+        for(auto p:path.center)if(cvRound(p.y)>=kTarget && cvRound(p.y)<target_y) {
+            target_y=cvRound(p.y);expected=p;
+        }
+        checks.require(result.target_found && target_y<=80 && result.target_y==target_y &&
+            result.center_x2==cvRound(expected.x*2) && result.source==expected_source,
+            "stage2 valid target must be the farthest current selected-center row in 55..80",yaw,frame);
         const cv::Point target(cvRound(result.center_x2*0.5),result.target_y);
-        checks.require(inside(target,image) &&
-            vision::road_pixel_at(image,target.x,target.y)==vision::kRoadWhite &&
-            !vision::vehicle_occluded(target.x,target.y,image.size()),
-            "valid target must be visible white road",yaw,frame);
+        for(int dx=-1;dx<=1;++dx)checks.require(inside(target+cv::Point(dx,0),image) &&
+            vision::road_pixel_at(image,target.x+dx,target.y)==vision::kRoadWhite &&
+            !vision::vehicle_occluded(target.x+dx,target.y,image.size()),
+            "valid target requires three visible white road pixels",yaw,frame);
     }
 }
 
@@ -150,7 +155,9 @@ void check_views(const std::vector<cv::Mat>& images,const cv::Mat& H,const cv::M
             if(f.result.ring.status.stage!=vision::RingPatchStage::FirstSeen) { gap=0;continue; }
             const auto& ring=f.result.ring;
             check_patch(ring,image,checks,yaw,i);
-            check_center(f.result.guidance,image,checks,yaw,i);
+            const bool reacquired=std::string(f.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
+            check_center(f.result.guidance,image,reacquired?vision::PathSource::RightNormal:
+                vision::PathSource::LeftNormal,checks,yaw,i);
             if(i>=kBenchmarkFrames)continue;
             ++stage2;
             if(ring.features.a.x>=0 && ring.features.p.x>=0) ++ap;

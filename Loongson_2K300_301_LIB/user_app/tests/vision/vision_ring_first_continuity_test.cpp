@@ -3,6 +3,7 @@
 #include <cassert>
 #include <iostream>
 #include <cmath>
+#include <string>
 
 int main(int argc,char** argv) {
     using namespace vision;
@@ -44,8 +45,22 @@ int main(int argc,char** argv) {
             assert(road_pixel_at(image,q.x,q.y)==kRoadWhite);
         }
         if(path.result.valid) {
-            ++valid;assert(path.result.target_found && path.result.source!=PathSource::TrendPrediction);
-            assert(path.result.target_y==55);
+            ++valid;
+            const bool reacquired=std::string(frame.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
+            assert(path.result.target_found && frame.result.selected_route==RingSide::Left);
+            assert(path.result.source==(reacquired?PathSource::RightNormal:PathSource::LeftNormal));
+            int target_y=81;
+            cv::Point2f expected(-1,-1);
+            for(auto p:path.center)if(cvRound(p.y)>=55 && cvRound(p.y)<target_y) {
+                target_y=cvRound(p.y);expected=p;
+            }
+            assert(target_y<=80 && path.result.target_y==target_y);
+            assert(path.result.center_x2==cvRound(expected.x*2));
+            const int target_x=cvRound(path.result.center_x2*.5f);
+            for(int dx=-1;dx<=1;++dx) {
+                assert(road_pixel_at(image,target_x+dx,target_y)==kRoadWhite);
+                assert(!vehicle_occluded(target_x+dx,target_y,image.size()));
+            }
         }
     }
     assert(frames==456 && discovery>0 && first>0 && held>0 && with_patch==with_points && with_points==first);

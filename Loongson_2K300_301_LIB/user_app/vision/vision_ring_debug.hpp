@@ -22,7 +22,7 @@ public:
     void reset() { guidance_.reset(); }
     RingDebugFrame update(const cv::Mat& binary,const DebugConfig& config,
         const RingPatchTuning& tuning,const cv::Mat& H,const cv::Mat& inverse,
-        std::uint64_t frame,std::uint64_t timestamp,int top_y);
+        std::uint64_t frame,std::uint64_t timestamp,int top_y,bool collect_candidates=false);
 private:
     RingGuidance guidance_;
 };

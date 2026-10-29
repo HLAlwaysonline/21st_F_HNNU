@@ -18,23 +18,30 @@ int main(int argc,char** argv) {
         const auto f=processor.update(image,camera_debug_config(),{},H,inverse,n,
             1+std::llround((n-1)*1000./30),25);
         const auto stage=f.result.ring.status.stage;
+        if(stage==RingPatchStage::FirstSeen || stage==RingPatchStage::InitialEntry ||
+            stage==RingPatchStage::InnerExit || stage==RingPatchStage::Leaving) {
+            assert(f.result.selected_route==RingSide::Left);
+            assert(f.result.guidance.center==f.result.candidate_left.center);
+            assert(f.result.candidate_right.center.empty());
+        }
         if(stage==RingPatchStage::InitialEntry) {
-            assert(f.result.selected_boundary==RingSide::Right);
-            assert(f.result.guidance.center==f.result.candidate_right.center);
+            assert(f.result.selected_boundary==RingSide::Left);
+            assert(f.result.ring.outer_trace.points.empty());
             entry_valid+=f.result.guidance.result.valid;
         }
         if(stage==RingPatchStage::Inside) inside_valid+=f.result.guidance.result.valid;
         if(stage==RingPatchStage::InnerExit) assert(f.result.selected_boundary==RingSide::Left);
         if(stage==RingPatchStage::Leaving) {
-            assert(f.result.selected_boundary==RingSide::Right);
-            assert(f.result.guidance.center==f.result.candidate_right.center);
+            assert(f.result.selected_boundary==RingSide::Left);
             exit_valid+=f.result.guidance.result.valid;
         }
-        if(n==353 || n==410) {
-            assert(f.result.guidance.result.valid && f.result.guidance.result.target_y==55);
+        if(n==101 || n==339 || n==353 || n==410) {
+            assert(f.result.selected_boundary==RingSide::Left && f.result.guidance.result.valid);
+            assert(f.result.guidance.result.target_y>=55 && f.result.guidance.result.target_y<=80);
             const auto x=f.result.guidance.result.center_x2*.5f;
-            if(n==353) assert(x<55); // 出口早期实测路线向左。
-            else assert(x>=75 && x<=86); // 同一右边界在后期自然回正。
+            if(n==101)assert(x<80 && f.result.guidance.center.back().x<20); // 入口选择整段向左分支。
+            else if(n==339 || n==353)assert(x<55); // 出口早期保持向左路线。
+            else assert(x>=65 && x<=95); // 同一左分支在出口后自然回正。
         }
         if(n==124) {
             for(int value:{kRoadBlack,kRoadInvalid}) {
@@ -49,17 +56,20 @@ int main(int argc,char** argv) {
         assert(cv::norm(image,saved,cv::NORM_INF)==0);
         if(n!=124 && n!=135 && n!=141)continue;
         const auto& ring=f.result.ring;const auto& path=f.result.guidance;
-        assert(ring.status.stage==RingPatchStage::InitialEntry && ring.outer_trace.points.size()>60);
+        assert(ring.status.stage==RingPatchStage::InitialEntry && ring.outer_trace.points.empty());
         if(path.center.empty() || !path.result.valid)
-            std::cerr<<"F"<<n<<" must continue into measured outer-ring center; reason="<<path.reason
+            std::cerr<<"F"<<n<<" must preserve the measured left-branch center; reason="<<path.reason
                 <<" points="<<path.center.size()<<'\n';
         assert(!path.center.empty() && path.result.valid && path.result.target_found);
-        assert(path.center.back().x<ring.features.entry_v.x-20 && path.center.back().y<=55);
-        const auto target=sample_ring_arc_target(image,path.center,H,100.0f);
-        assert(target.reason==RingArcReason::Ready);
-        assert(path.result.center_x2==cvRound(target.point.x*2) && path.result.target_y==cvRound(target.point.y));
-        assert(f.result.selected_boundary==RingSide::Right);
-        assert(path.center==f.result.candidate_right.center);
+        assert(path.center.back().x<ring.features.entry_v.x-20 && path.center.back().y<=80);
+        int target_y=81;
+        cv::Point2f expected(-1,-1);
+        for(auto p:path.center)if(cvRound(p.y)>=55 && cvRound(p.y)<target_y) {
+            target_y=cvRound(p.y);expected=p;
+        }
+        assert(target_y<=80 && path.result.center_x2==cvRound(expected.x*2) && path.result.target_y==target_y);
+        assert(f.result.selected_boundary==RingSide::Left);
+        assert(path.center==f.result.candidate_left.center);
         for(std::size_t i=0;i<path.center.size();++i) {
             const auto p=path.center[i];assert(std::isfinite(p.x) && std::isfinite(p.y));
             for(int dx=-1;dx<=1;++dx) {
@@ -71,5 +81,5 @@ int main(int argc,char** argv) {
         assert(cv::norm(image,saved,cv::NORM_INF)==0);++joined;
     }
     assert(joined==3 && entry_valid==42 && inside_valid==73 && exit_valid>=65);
-    std::cout<<"PASS: 456 frames; stage3 continuous outer-ring 100mm; stage6 measured right leads left then straight; black/Unknown rejected\n";
+    std::cout<<"PASS: 456 frames; continuous left branch, dynamic 55..80 target; exit follows left then straight; black/Unknown rejected\n";
 }

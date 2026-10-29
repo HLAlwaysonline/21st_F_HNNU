@@ -70,6 +70,8 @@ BorderTrace trace_ring_outer(const cv::Mat& binary, cv::Point entry_v,
 }
 
 namespace {
+constexpr int kRingTargetMaxY=80;
+
 std::vector<cv::Point2f> normal_center(const BorderTrace& border,bool left_side,
     const cv::Mat& H,cv::Size size,int top,int bottom)
 {
@@ -115,8 +117,8 @@ std::vector<cv::Point2f> anchor_center(const std::vector<cv::Point2f>& center,
 }
 
 GuidancePath checked_candidate(const cv::Mat& binary,const StartLine& start,
-    const std::vector<cv::Point2f>& ground,bool left_side,const cv::Mat& H,
-    const cv::Mat& inverse,std::uint64_t frame,std::uint64_t time,int top,bool arc)
+    const std::vector<cv::Point2f>& ground,bool left_side,
+    const cv::Mat& inverse,std::uint64_t frame,std::uint64_t time,int top)
 {
     GuidancePath out;
     out.result.frame=frame;out.result.timestamp_ms=time;out.result.target_y=kLookaheadNearY;
@@ -168,23 +170,16 @@ GuidancePath checked_candidate(const cv::Mat& binary,const StartLine& start,
     if(out.center.front().y<visible-(visible-kLookaheadNearY)/4)
     {out.reason="RING_NEAR_MISSING";return out;}
     cv::Point2f target{-1,-1};
-    if(arc)
-    {
-        const auto sampled=sample_ring_arc_target(binary,out.center,H,100.0f);
-        if(sampled.reason!=RingArcReason::Ready) {out.reason="RING_ARC_TOO_SHORT";return out;}
-        target=sampled.point;
-    }
-    else
-    {
-        for(auto p:out.center) if(cvRound(p.y)==kLookaheadNearY) {target=p;break;}
-        if(target.x<0) return out;
-    }
+    // 只在当前已核验的连续中线中取目标：优先55行，够不到时向近端扩大到80行。
+    for(auto p:out.center)
+        if(p.y>=kLookaheadNearY && p.y<=kRingTargetMaxY && (target.x<0 || p.y<target.y)) target=p;
+    if(target.x<0) return out;
     out.result.valid=out.result.target_found=true;
     out.result.target_y=cvRound(target.y);
     out.result.center_x2=cvRound(2*target.x);
     out.result.deviation_x2=out.result.center_x2-binary.cols;
     out.result.source=out.path_source;
-    out.reason=arc?"RING_SELECTED_100MM":"RING_SELECTED_55";
+    out.reason=target.y==kLookaheadNearY?"RING_SELECTED_55":"RING_DYNAMIC_55_80";
     return out;
 }
 
@@ -195,12 +190,32 @@ BorderTrace retained_border(const BorderTrace& raw,cv::Size size,bool left_side)
     const auto types=classify_corners(path,corners);
     return select_guidance_border({raw,path,corners,types},size);
 }
+
+BorderTrace boundary_after_v(const BorderTrace& raw,cv::Point v,cv::Size size)
+{
+    BorderTrace segment;
+    if(v.x<0 || raw.points.empty() || (raw.invalid_samples && raw.invalid_side_indices.empty())) return segment;
+    std::size_t begin=0;int best=9;
+    for(std::size_t i=0;i<raw.points.size();++i) {
+        const auto d=raw.points[i]-v;const int distance=d.dot(d);
+        if(distance<best) {best=distance;begin=i;}
+    }
+    if(best>4) return segment;
+    std::size_t end=raw.points.size();
+    for(auto index:raw.invalid_side_indices) if(index>=begin) end=std::min(end,index);
+    for(std::size_t i=begin;i<end;++i)
+        if(vehicle_occluded(raw.points[i].x,raw.points[i].y,size)) {end=i;break;}
+    segment.points.assign(raw.points.begin()+begin,raw.points.begin()+end);
+    segment.stop_reason=raw.stop_reason;
+    return segment; // 失效前缀已丢弃，后续首I/遮挡处截断，不把旧索引套在新点列上。
+}
+
 }
 
 RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& start,
     const BorderTrace& left, const BorderTrace& right, const cv::Mat& H, const cv::Mat& inverse,
     const DebugConfig& config, std::uint64_t number, std::uint64_t timestamp,
-    int top_y, bool allow_entry, const RingPatchTuning& tuning)
+    int top_y, bool allow_entry, const RingPatchTuning& tuning,bool collect_candidates)
 {
     RingGuidanceFrame output;
     if(!allow_entry && machine_.status().stage==RingPatchStage::Normal)
@@ -219,32 +234,45 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     if(stage==RingPatchStage::Discover || stage==RingPatchStage::Inside)
     {guidance.reason="RING_NORMAL_SCAN";return output;}
     const bool entry=stage==RingPatchStage::InitialEntry;
+    const bool approach=stage==RingPatchStage::FirstSeen;
     const bool leaving=stage==RingPatchStage::Leaving;
-    const auto v=ring.features.entry_v;
-    const auto l=retained_border(left,binary.size(),true);
-    auto left_center=normal_center(l,true,H,binary.size(),top_y,start.y);
-    std::vector<cv::Point2f> right_center;
-    if(entry && v.x>=0)
-    {
-        ring.outer_trace=trace_ring_outer(binary,v,ring.status.side,top_y,start.y);
-        right_center=normal_center(ring.outer_trace,false,H,binary.size(),top_y,start.y);
-        output.selection_reason="ENTRY_V_RIGHT_OUTER";
+    output.selected_route=RingSide::Left;
+    output.selected_boundary=RingSide::Left;
+    output.selection_reason=entry?"ENTRY_KEEP_LEFT":leaving?"EXIT_KEEP_LEFT":
+        approach?"APPROACH_LEFT":"INNER_EXIT_LEFT";
+    const auto candidate=[&](const BorderTrace& segment,bool left_side) {
+        const auto ground=anchor_center(normal_center(segment,left_side,H,binary.size(),top_y,start.y),
+            start,H,inverse,binary.size());
+        return checked_candidate(binary,start,ground,left_side,inverse,number,timestamp,top_y);
+    };
+    // 先确定路线，板端只计算这条左向候选。另一侧仅离线对照时计算。
+    auto segment=retained_border(left,binary.size(),true);
+    if(leaving && observed_border_size(left)<3 && ring.features.outer_v.x>=0) {
+        segment=boundary_after_v(left,ring.features.outer_v,binary.size());
+        output.selection_reason="EXIT_LEFT_AFTER_CURRENT_V";
     }
-    else {
-        right_center=normal_center(retained_border(right,binary.size(),false),false,H,binary.size(),top_y,start.y);
-        output.selection_reason=entry?(ring.v_departing?"ENTRY_V_DEPARTING_RIGHT":"ENTRY_V_MISSING"):
-        leaving?"EXIT_RIGHT_TO_STRAIGHT":stage==RingPatchStage::InnerExit?"INNER_EXIT_LEFT":
-        "APPROACH_RIGHT";
+    output.candidate_left=candidate(segment,true);
+    // 近端左边界确实画外/过短时，用同一当前V向左外环重获左分支，绝不改跟直行支路。
+    if((approach || entry) && !output.candidate_left.result.valid &&
+        (segment.points.empty() || segment.points.front().y-segment.points.back().y<start.y-kRingTargetMaxY) &&
+        ring.features.entry_v.x>=0) {
+        ring.outer_trace=trace_ring_outer(binary,ring.features.entry_v,ring.status.side,top_y,start.y);
+        auto reacquired=candidate(ring.outer_trace,false);
+        if(reacquired.result.valid) {
+            output.candidate_left=std::move(reacquired);
+            output.selected_boundary=RingSide::Right; // 同一左向路线的外边界位于右侧。
+            output.selection_reason="LEFT_OUTER_REACQUIRED";
+        }
+        else ring.outer_trace={};
     }
-    left_center=anchor_center(left_center,start,H,inverse,binary.size());
-    right_center=anchor_center(right_center,start,H,inverse,binary.size());
-    if(entry && v.x<0 && !ring.v_departing) right_center.clear();
-    output.candidate_left=checked_candidate(binary,start,left_center,true,H,inverse,number,timestamp,top_y,entry);
-    output.candidate_right=checked_candidate(binary,start,right_center,false,H,inverse,number,timestamp,top_y,entry);
-    // 入环/出环收尾选右源，出口处理选左源；阶段4按用户定义保留普通扫线。
-    // 候选失效时保留拒绝，不能因另一支路有效而改变已确认路线。
-    output.selected_boundary=stage==RingPatchStage::InnerExit?RingSide::Left:RingSide::Right;
-    guidance=output.selected_boundary==RingSide::Left?output.candidate_left:output.candidate_right;
+    if(entry && ring.features.entry_v.x<0 && !ring.v_departing) {
+        output.candidate_left.result.valid=output.candidate_left.result.target_found=false;
+        output.candidate_left.result.source=PathSource::None;
+        output.candidate_left.reason="RING_ENTRY_V_MISSING";
+    }
+    if(collect_candidates)
+        output.candidate_right=candidate(retained_border(right,binary.size(),false),false);
+    guidance=output.candidate_left;
     return output;
 }
 

@@ -45,11 +45,11 @@ std::string ring_tuning_json(const RingPatchTuning& tuning) {
 }
 RingDebugFrame RingDebugProcessor::update(const cv::Mat& binary,const DebugConfig& config,
     const RingPatchTuning& tuning,const cv::Mat& H,const cv::Mat& inverse,
-    std::uint64_t frame,std::uint64_t timestamp,int top_y) {
+    std::uint64_t frame,std::uint64_t timestamp,int top_y,bool collect_candidates) {
     RingDebugFrame f;
     f.start=find_start_line(binary,config.bottom_skip,config.min_width);
     trace_borders(binary,f.start,f.left,f.right,top_y);
-    f.result=guidance_.update(binary,f.start,f.left,f.right,H,inverse,config,frame,timestamp,top_y,true,tuning);
+    f.result=guidance_.update(binary,f.start,f.left,f.right,H,inverse,config,frame,timestamp,top_y,true,tuning,collect_candidates);
     if(f.result.ring.status.side==RingSide::Right) {
         f.result.guidance.result.frame=frame;f.result.guidance.result.timestamp_ms=timestamp;
         f.reason="RIGHT_CLASSIFIED_NOT_ENABLED";
@@ -91,6 +91,8 @@ std::string ring_debug_json(const RingDebugFrame& f,bool board) {
     for(int i=0;i<5;++i) {if(i)s<<',';s<<'"'<<labels[i]<<"\":["<<points[i].x<<','<<points[i].y<<']';}
     s<<"},\"selected_boundary\":\""<<(ring.selected_boundary==RingSide::Left?"Left":
         ring.selected_boundary==RingSide::Right?"Right":"None")
+     <<"\",\"selected_route\":\""<<(ring.selected_route==RingSide::Left?"left":
+        ring.selected_route==RingSide::Right?"right":"none")
      <<"\",\"selection_reason\":\""<<ring.selection_reason<<'"'
      <<",\"candidate_left_points\":"<<ring.candidate_left.center.size()
      <<",\"candidate_right_points\":"<<ring.candidate_right.center.size()
