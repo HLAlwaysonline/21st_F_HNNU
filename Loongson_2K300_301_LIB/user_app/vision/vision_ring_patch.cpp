@@ -574,6 +574,10 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
         auto l=locate_ring_points(binary,start,left,right,{RingPatchStage::Discover,RingSide::Left},top,false,tuning);
         auto r=locate_ring_points(binary,start,left,right,{RingPatchStage::Discover,RingSide::Right},top,false,tuning);
         if(l.reason==RingAPReason::BadInput || r.reason==RingAPReason::BadInput) {confirming_=false;return frame;}
+        // 同一开口高度的双侧A冲突，不能先凭一侧黑岛确认环岛；远端角不否决近端入口。
+        if(l.features.a.x>=0 && r.features.a.x>=0 && std::abs(l.features.a.y-r.features.a.y)<=8*scale) {
+            confirming_=false;frame.reason=RingFrameReason::Ambiguous;return frame;
+        }
         const bool lc=identified(l) || l.reason==RingAPReason::Approach,
             rc=identified(r) || r.reason==RingAPReason::Approach;
         if(lc==rc) {confirming_=false;frame.reason=lc?RingFrameReason::Ambiguous:RingFrameReason::Ordinary;return frame;}
