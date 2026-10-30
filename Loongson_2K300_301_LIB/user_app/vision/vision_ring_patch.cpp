@@ -199,6 +199,22 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
                 ux*vx+uy*vy<=0 && ux*vy-uy*vx<0 && p.y<=start.y-8*scale &&
                 (a_index<0 || cx(p.x)>cx(inner.points[a_index].x)))a_index=i;
         }
+        // 实际入口可能是圆缓内折，短窗不足以形成直角；扩大同一轮廓的支撑范围。
+        // 来向以向前为主、去向以横向展开为主且转折至少45度，仍需后续黑岛/直边证据。
+        const int span=5*support;
+        min_y=start.y;
+        if(a_index<0)for(int i=0;i+span<int(observed_border_size(inner));++i) {
+            const auto p=inner.points[i];min_y=std::min(min_y,p.y);
+            if(p.y-min_y>scale)break;
+            if(i<span)continue;
+            const auto before=inner.points[i-span],after=inner.points[i+span];
+            const int ux=cx(p.x)-cx(before.x),uy=p.y-before.y,
+                vx=cx(after.x)-cx(p.x),vy=after.y-p.y;
+            const int cross=ux*vy-uy*vx,dot=ux*vx+uy*vy;
+            if(uy<=-2*scale && ux>=0 && -uy>=ux && vx<=-3*scale && -vx>=std::abs(vy) &&
+                cross<0 && -cross>=dot && p.y<=start.y-8*scale &&
+                (a_index<0 || cx(p.x)>cx(inner.points[a_index].x)))a_index=i;
+        }
         if(a_index>=0 && following) {
             const auto a=inner.points[a_index];
             if(std::abs(a.x-previous_a.x)>search || a.y<previous_a.y-support || a.y>previous_a.y+search)
@@ -237,19 +253,28 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
         while (end>=0 && pixel(end,y)==kRoadBlack) --end;
         px[y]=x+1; black_width[y]=x-end;
     }
-    const auto straight_outer=[&](int target_y) {
+    const auto straight_segment=[&](int target_y,int bottom_y) {
         double sy=0,sx=0,syy=0,sxy=0;
-        for(int y=target_y;y<=start.y;++y) {
+        for(int y=target_y;y<=bottom_y;++y) {
             if(outside[y]<0)return RingAPReason::OuterMissing;
             sy+=y;sx+=outside[y];syy+=double(y)*y;sxy+=double(y)*outside[y];
         }
-        const int count=start.y-target_y+1;
+        const int count=bottom_y-target_y+1;
         if(count<2)return RingAPReason::OuterMissing;
         const double slope=(count*sxy-sy*sx)/(count*syy-sy*sy),intercept=(sx-slope*sy)/count;
-        for(int y=target_y;y<=start.y;++y)
+        for(int y=target_y;y<=bottom_y;++y)
             if(std::abs(outside[y]-(slope*y+intercept))>tuning.outer_tolerance*scale)
                 return RingAPReason::OuterCurved;
         return RingAPReason::Ready;
+    };
+    const auto straight_outer=[&](int target_y) {
+        const auto whole=straight_segment(target_y,start.y);
+        if(whole!=RingAPReason::OuterCurved || !first || result.features.a_held)return whole;
+        const int turn_y=result.features.a.y;
+        // 前弯可能接着环岛入口；只在当前A高度分段，仍逐行实测、分别满足原直线容差。
+        if(turn_y-target_y<2*support || start.y-turn_y<2*support)return whole;
+        const auto far=straight_segment(target_y,turn_y);
+        return far==RingAPReason::Ready?straight_segment(turn_y,start.y):far;
     };
     // 沿黑岛外轮廓核验闭合；倾斜后同一行可有多个黑段，不能误当成外部支路。
     // 仅使用固定几个点/方向，不建立整图标签、队列或图像副本。
