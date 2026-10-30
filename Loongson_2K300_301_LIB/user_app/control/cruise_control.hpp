@@ -10,7 +10,6 @@
 
 namespace cruise
 {
-constexpr double kRingCruiseMps = 0.6;
 enum class RingDriveAction { Open, Start, Keep, Stop, Close };
 using RingDriveCommand = std::function<const char*(RingDriveAction)>;
 struct PidGains
@@ -92,6 +91,7 @@ struct MotorState
     MotorMode mode = MotorMode::Stopped;
     bool powered = false;
     bool ring_cruise = false; // mode仍为Cruise，单独标记环岛窗口所有权。
+    double target_mps = 0.0; // 当前配置的基础目标；停车时也回读，不代表车辆正在行驶。
     std::uint64_t age_ms = 0;
     double left_target_mps = 0.0, right_target_mps = 0.0;
     double left_mps = 0.0, right_mps = 0.0;
@@ -121,6 +121,7 @@ public:
                          int left_limit = 5000, int right_limit = 5000, double turn_kd = 0.0,
                          PidGains speed = {2000.0, 4000.0, 0.0}, TurnSchedule schedule = {});
     bool configure(const Config& config);
+    double target_mps() const { return config_.target_mps; }
 
 private:
     Output path_step(const Input& input, std::uint64_t now_ns, bool yaw_test);

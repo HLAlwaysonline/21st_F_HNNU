@@ -355,7 +355,7 @@ const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_
     if (input_.ring_vision != ring) return "vision_source";
     if (!fresh(input_.vision_ns, now, 100000000)) return "vision";
     if (!fresh(input_.imu_ns, now, 20000000)) return "imu";
-    if (!controller_.configure_speed(ring?kRingCruiseMps:target_mps, max_turn_mps, turn_kp, left_limit, right_limit, turn_kd, speed, schedule)) return "config";
+    if (!controller_.configure_speed(target_mps, max_turn_mps, turn_kp, left_limit, right_limit, turn_kd, speed, schedule)) return "config";
     left_limit_ = left_limit; right_limit_ = right_limit;
     armed_ = permitted_ = true; fault_ = nullptr;ring_=ring;ring_keep_ns_=now;
     return nullptr;
@@ -451,6 +451,7 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
     state.mode = manual_ ? MotorMode::Manual : speed_test_ ? MotorMode::SpeedTest : yaw_test_ ? MotorMode::YawTest : armed_ ? MotorMode::Cruise : MotorMode::Stopped;
     state.powered = drive_;
     state.ring_cruise = ring_ && armed_;
+    state.target_mps = controller_.target_mps();
     state.left_mps = input_.left_mps; state.right_mps = input_.right_mps;
     if (armed_ && permitted_)
     {

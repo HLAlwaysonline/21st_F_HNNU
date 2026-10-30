@@ -1,4 +1,5 @@
 #include "vision_debug_server.hpp"
+#include "cruise_profiles.hpp"
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -23,17 +24,45 @@ int connect_debug() {
 }
 int main() {
     using namespace cruise;
-    Config config;config.gyro_z_sign=-1;
+    Config config;config.gyro_z_sign=-1;config.schedule.enabled=true;
+    Profiles profiles;profiles.current.control=config;profiles.gears[0]={true,profiles.current};
+    auto calibrated=profiles.current;
+    calibrated.control.target_mps=.83;
+    assert(!change_profiles(profiles,ProfileAction::Save,2,profiles.revision,calibrated));
+    assert(!change_profiles(profiles,ProfileAction::Select,1,profiles.revision,calibrated));
+    assert(!change_profiles(profiles,ProfileAction::Select,2,profiles.revision,calibrated));
+    config=profiles.current.control;
     std::atomic<int> left{0},right{0};std::atomic<std::uint64_t> now{1000000000};
     RemoteSession session(config,true,[&](int l,int r) {left=l;right=r;});
     Input in;in.vision_valid=in.imu_valid=in.ring_vision=true;
     const auto tick=[&] {
         now+=5000000;in.vision_ns=in.imu_ns=now.load();return session.step(in,now);
     };
-    const auto arm=[&] {return session.arm(now,2.0,.3,3,1600,1600,0,config.speed,{},true);};
+    const auto arm=[&] {
+        const auto& c=profiles.current.control;
+        return session.arm(now,c.target_mps,c.max_turn_mps,c.turn.kp,
+            c.left_limit,c.right_limit,c.turn.kd,c.speed,c.schedule,true);
+    };
+    assert(session.motor_state(now).target_mps==.83); // 停车时回读配置，不冒充轮速。
     tick();assert(!arm());tick();
-    assert(std::abs((session.motor_state(now).left_target_mps+session.motor_state(now).right_target_mps)*.5-.6)<1e-6);
+    assert(std::abs((session.motor_state(now).left_target_mps+session.motor_state(now).right_target_mps)*.5-.83)<1e-6);
     assert(session.motor_state(now).ring_cruise && left>0 && right>0);
+    assert(!session.configure(config)); // 行驶时不能热改参数。
+    session.stop();
+    auto edited=profiles.current;
+    edited.control.target_mps=.97;edited.control.max_turn_mps=.07;
+    edited.control.turn.kp=4.5;edited.control.turn.kd=.12;
+    edited.control.schedule.kp_high=8;
+    edited.control.speed={12000,6000,0};
+    edited.control.left_limit=1100;edited.control.right_limit=900;
+    assert(!change_profiles(profiles,ProfileAction::Update,0,profiles.revision,edited));
+    assert(profiles.gears[1].values.control.target_mps==.83); // 不必另存二档，直接跟随遥控已应用值。
+    assert(session.configure(profiles.current.control));
+    assert(session.motor_state(now).target_mps==.97);
+    tick();assert(!arm());const auto updated=tick();
+    assert(updated.target_mps==.97 && updated.max_turn_mps==.07);
+    assert(updated.turn_kp==4.5 && updated.turn_kd==.12);
+    assert(left==1100 && right==900); // 复用修改后的速度PID与左右限幅。
     in.vision_valid=false;tick();assert(left==0 && right==0 && !session.motor_state(now).ring_cruise);
     in.vision_valid=true;tick();assert(left==0 && right==0); // 中线恢复不能复活。
     assert(session.ring_heartbeat(now));assert(!arm());tick();
@@ -69,6 +98,7 @@ int main() {
     });
     assert(server.start());int fd=connect_debug();
     auto s=reply(fd,"RING_OPEN");assert(s.find("\"supported\":true")!=std::string::npos && opened);
+    assert(s.find("\"speed_mps\":0.97")!=std::string::npos);
     assert(session.motor_state(now).mode==MotorMode::Stopped);
     assert(reply(fd,"RING_CRUISE 1").find("\"reason\":\"vision\"")!=std::string::npos);
     const auto req=server.ring_request();vision::RingDebugFrame frame;
@@ -95,5 +125,5 @@ int main() {
     fd=connect_debug();reply(fd,"RING_OPEN");
     assert(session.motor_state(now).mode==MotorMode::Stopped); // 重连不自动启动。
     close(fd);running=false;
-    std::cout<<"PASS ring TCP start/stop/close/disconnect, fixed0.6, current source/revision, loss-no-resume, 500ms lease\n";
+    std::cout<<"PASS ring shared gear2/current speed/PID/limits, TCP start/stop/close/disconnect, current source/revision, loss-no-resume, 500ms lease\n";
 }

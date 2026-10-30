@@ -127,18 +127,23 @@ bool run_with_vision(bool drive, int gyro_z_sign)
     // 两个调参界面共用事务锁；磁盘写入仅允许停车时执行，控制线程不获取此锁。
     std::mutex settings_mutex;
     bool ring_debug_active=false; // 由环岛8091连接拥有，受settings_mutex保护。
+    // 调用方持有settings_mutex；遥控、屏幕和环岛使用同一事务及同一份当前参数。
+    const auto apply_profile = [&](ProfileAction action, std::size_t id, std::uint64_t revision,
+                                   const Profile& values) -> const char* {
+        if (session.motor_state(now_ns()).mode != MotorMode::Stopped || esc.enabled()) return "busy";
+        auto candidate = profiles;
+        if (const char* error = change_profiles(candidate, action, id, revision, values)) return error;
+        if (!session.configure(candidate.current.control)) return "busy";
+        if (!save_profiles(profiles_path, candidate))
+        { session.configure(profiles.current.control); return "persist"; }
+        profiles = std::move(candidate);
+        return nullptr;
+    };
     const ProfileAccess profile_access{
         [&] { std::lock_guard<std::mutex> lock(settings_mutex); return profiles; },
         [&](ProfileAction action, std::size_t id, std::uint64_t revision, const Profile& values) -> const char* {
             std::lock_guard<std::mutex> lock(settings_mutex);
-            if (session.motor_state(now_ns()).mode != MotorMode::Stopped || esc.enabled()) return "busy";
-            auto candidate = profiles;
-            if (const char* error = change_profiles(candidate, action, id, revision, values)) return error;
-            if (!session.configure(candidate.current.control)) return "busy";
-            if (!save_profiles(profiles_path, candidate))
-            { session.configure(profiles.current.control); return "persist"; }
-            profiles = std::move(candidate);
-            return nullptr;
+            return apply_profile(action,id,revision,values);
         }};
     std::atomic<std::uint64_t> screen_start{0};
     hmi::Screen screen(profile_access, [&] { return session.motor_state(now_ns()); },
@@ -367,6 +372,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
             const auto state=session.motor_state(now_ns());
             if(action==RingDriveAction::Open) {
                 if(state.mode!=MotorMode::Stopped && state.mode!=MotorMode::Manual)return "ring_autonomous";
+                if(profiles.gears.size()<2 || !profiles.gears[1].calibrated)return "gear_uncalibrated";
+                if(const char* error=apply_profile(ProfileAction::Select,2,profiles.revision,profiles.current))return error;
                 ring_debug_active=true;return nullptr;
             }
             if(action==RingDriveAction::Close || action==RingDriveAction::Stop) {
@@ -386,7 +393,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
             const bool ready=session.wait_for_control_sample(now_ns(),std::chrono::milliseconds(200));
             const auto& saved=profiles.current.control;
             const char* error=!ready || !ls_system_running.load()?"control_not_ready":
-                session.arm(now_ns(),kRingCruiseMps,saved.max_turn_mps,saved.turn.kp,
+                session.arm(now_ns(),saved.target_mps,saved.max_turn_mps,saved.turn.kp,
                     saved.left_limit,saved.right_limit,saved.turn.kd,saved.speed,saved.schedule,true);
             screen.release();return error;
         };

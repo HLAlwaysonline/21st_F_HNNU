@@ -202,7 +202,7 @@ std::string DebugServer::ring_drive_json() const {
     std::ostringstream s;s<<"{\"supported\":"<<(ring_drive_?"true":"false")
         <<",\"running\":"<<(motor.ring_cruise?"true":"false")
         <<",\"powered\":"<<(motor.powered?"true":"false")
-        <<",\"speed_mps\":"<<cruise::kRingCruiseMps<<",\"reason\":\""<<ring_drive_reason_
+        <<",\"speed_mps\":"<<motor.target_mps<<",\"reason\":\""<<ring_drive_reason_
         <<"\",\"left_pwm\":"<<motor.left_pwm<<",\"right_pwm\":"<<motor.right_pwm<<'}';return s.str();
 }
 void DebugServer::publish_ring(const RingDebugFrame& frame,unsigned revision) {

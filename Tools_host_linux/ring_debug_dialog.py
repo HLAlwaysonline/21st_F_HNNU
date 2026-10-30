@@ -81,9 +81,9 @@ class RingDebugDialog(QDialog):
         self.status_label = QLabel("未连接")
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
-        drive_box = QGroupBox("环岛独立巡航 · 固定目标0.6米/秒")
+        drive_box = QGroupBox("环岛独立巡航 · 默认二档，与遥控已应用参数同步")
         drive_layout = QHBoxLayout(drive_box)
-        self.cruise_start = QPushButton("启动0.6米/秒巡航")
+        self.cruise_start = QPushButton("启动环岛巡航")
         self.cruise_stop = QPushButton("停止环岛巡航（空格 / Esc）")
         self.cruise_status = QLabel("等待板端能力确认；连接不自动启动")
         self.cruise_status.setWordWrap(True)
@@ -199,15 +199,19 @@ class RingDebugDialog(QDialog):
     def _drive_state(self, drive):
         if drive is None:
             self._drive = None
+            self.cruise_start.setText("启动环岛巡航")
             self.cruise_status.setText("当前main无环岛巡航接口，请更新板端main")
         else:
             if not isinstance(drive,dict) or any(type(drive[k]) is not bool for k in ("supported","running","powered")):
                 raise ValueError("巡航状态无效")
-            if type(drive["speed_mps"]) not in (int,float) or drive["speed_mps"]!=0.6 or not isinstance(drive["reason"],str):
+            speed = drive["speed_mps"]
+            if (type(speed) not in (int,float) or not 0 <= speed <= 7 or
+                    drive["supported"] and speed == 0 or not isinstance(drive["reason"],str)):
                 raise ValueError("环岛巡航速度或原因无效")
             if any(type(drive[k]) is not int for k in ("left_pwm","right_pwm")):
                 raise ValueError("环岛PWM状态无效")
             self._drive = drive
+            self.cruise_start.setText(f"启动环岛巡航（{speed:.3f}米/秒）" if drive["supported"] else "启动环岛巡航")
             reason={"vision":"中线无效，已停车", "vision_source":"等待新环岛视觉帧", "disarmed":"已停车",
                     "busy":"请先停止手动/普通巡航", "drive_disabled":"当前main为只联调模式",
                     "control_not_ready":"等待控制采样", "running":"运行中", "stopped":"已停车",
@@ -215,7 +219,7 @@ class RingDebugDialog(QDialog):
             mode="运行中" if drive["running"] else reason
             if not drive["supported"]:mode="当前main未启用环岛巡航"
             elif not drive["powered"]:mode="当前main无动力，使用 --cruise -1 启动板端"
-            self.cruise_status.setText(f"板端：{mode} · PWM {drive['left_pwm']}/{drive['right_pwm']}")
+            self.cruise_status.setText(f"板端：{mode} · 目标 {speed:.3f}米/秒 · PWM {drive['left_pwm']}/{drive['right_pwm']}")
         self._drive_controls()
 
     def start_cruise(self):
@@ -353,6 +357,9 @@ class RingDebugDialog(QDialog):
         self._pending = False
         if line.startswith("ERR "):
             errors = {"ERR ring_autonomous":"当前为自动巡航/闭环测试，请先停止，再进入环岛调试。",
+                      "ERR gear_uncalibrated":"请先在小车遥控中标定并保存二档，再进入环岛调试。",
+                      "ERR busy":"请先停车并关闭电调输出，再进入环岛调试以加载二档。",
+                      "ERR persist":"二档参数写入板端失败，请检查板端存储后重新连接。",
                       "ERR syntax":"当前板端不支持环岛调试，需要更新main后重启。",
                       "ERR ring_version":"板端与上位机环岛版本不一致，需要更新main和上位机。",
                       "ERR ring_inactive":"板端已退出环岛调试，请重新连接。"}

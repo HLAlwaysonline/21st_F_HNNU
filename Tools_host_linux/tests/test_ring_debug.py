@@ -128,7 +128,7 @@ class RingDialogTests(unittest.TestCase):
             "valid":True,"deviation":17.5,"target_y":55,"center_points":23,"patch_points":18,
             "outer_points":0,"reason":"BOARD_TEST","a_held":True,"p_held":False,
             "features":{"A":[11,29],"P":[34,49],"V":[-1,-1],"IV":[-1,-1],"OV":[-1,-1]},
-            "drive":{"supported":True,"running":False,"powered":True,"speed_mps":0.6,
+            "drive":{"supported":True,"running":False,"powered":True,"speed_mps":0.83,
                      "reason":"stopped","left_pwm":0,"right_pwm":0}}
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
         self.dialog=RingDebugDialog(FrameCanvas,debug_port=self.server.server_address[1])
@@ -158,6 +158,22 @@ class RingDialogTests(unittest.TestCase):
             self.assertIn("17.5",d.result_label.text());self.assertIn("1234",d.status_label.text())
             self.assertIn("A沿用",d.feature_label.text());self.assertEqual(d.spins["p_exit_margin"].value(),8)
             self.assertFalse(hasattr(d,"engine"))
+
+    def test_cruise_speed_tracks_board_applied_parameters_without_starting(self):
+        self.connect();d=self.dialog
+        self.assertIn("0.830",d.cruise_start.text())
+        self.server.result["drive"]["speed_mps"]=.97
+        self.wait_for(lambda:"0.970" in d.cruise_start.text())
+        self.assertIn("0.970",d.cruise_status.text())
+        self.assertFalse(any(c.startswith("RING_CRUISE") for c in self.server.commands))
+        for bad in (float("nan"),float("inf"),0,-.1,7.01,True):
+            with self.assertRaises(ValueError):d._drive_state(dict(self.server.result["drive"],speed_mps=bad))
+
+    def test_missing_gear2_and_busy_open_are_explained(self):
+        self.dialog._line("ERR gear_uncalibrated")
+        self.assertIn("标定并保存二档",self.dialog.status_label.text())
+        self.dialog._line("ERR busy")
+        self.assertIn("停车",self.dialog.status_label.text())
 
     def test_second_outer_v_displays_straight_exit_from_board(self):
         self.server.result.update(stage=6, selected_route="straight", selected_boundary="Right",
