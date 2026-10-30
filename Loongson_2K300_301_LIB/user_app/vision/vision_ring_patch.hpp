@@ -58,7 +58,7 @@ private:
     cv::Point first_a_{-1,-1},first_p_{-1,-1};
     cv::Point last_v_{-1,-1},initial_v_{-1,-1};
 };
-// 2:A-P；3:动态中点M-入环V；5:内V-(0,30)；6:本帧左起扫点-出环V。不改图像。
+// 2:A-P；3:动态中点M-入环V；5:内V-(0,58)；6:本帧左起扫点-出环V。不改图像。
 RingPatch make_ring_patch(const RingPatchStatus& status,const RingPatchFeatures& features,
     const StartLine& start,cv::Size image_size,int top_y);
 enum class RingAPReason : std::uint8_t {BadInput,NoA,NoP,OuterMissing,OuterCurved,PatchBlocked,Ready,NoV};

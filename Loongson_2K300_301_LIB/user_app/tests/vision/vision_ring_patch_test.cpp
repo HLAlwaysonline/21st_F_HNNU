@@ -22,7 +22,7 @@ int main() {
     assert(!l.advance(RingPatchStage::InitialEntry));
     assert(!l.advance(RingPatchStage::Normal));
     const cv::Point2f near[]={{-1,-1},{35,80},{144.5f,92},{-1,-1},{70,65},{30,92}};
-    const cv::Point2f far[]={{-1,-1},{60,40},{70,45},{-1,-1},{0,30},{110,55}};
+    const cv::Point2f far[]={{-1,-1},{60,40},{70,45},{-1,-1},{0,58},{110,55}};
     for(unsigned step=1;step<=6;++step) {
         const auto lp=make_ring_patch(l.status(),f,start,{160,120},25);
         const auto rp=make_ring_patch(r.status(),mirror,right_start,{160,120},25);
@@ -70,7 +70,7 @@ int main() {
         auto horizontal=f;
         if(s==RingPatchStage::FirstSeen)horizontal.p.y=horizontal.a.y;
         if(s==RingPatchStage::InitialEntry)horizontal.entry_v.y=start.y;
-        if(s==RingPatchStage::InnerExit)horizontal.inner_v.y=30;
+        if(s==RingPatchStage::InnerExit)horizontal.inner_v.y=58;
         if(s==RingPatchStage::Leaving)horizontal.outer_v.y=start.y;
         const auto line=make_ring_patch(stage(s),horizontal,start,{160,120},25);
         assert(line.reason==RingPatchReason::Ready && line.points.size()>1);

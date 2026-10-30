@@ -2,6 +2,7 @@
 #include "vision_lookahead.hpp"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace vision
@@ -118,7 +119,8 @@ std::vector<cv::Point2f> anchor_center(const std::vector<cv::Point2f>& center,
 
 GuidancePath checked_candidate(const cv::Mat& binary,const StartLine& start,
     const std::vector<cv::Point2f>& ground,bool left_side,
-    const cv::Mat& inverse,std::uint64_t frame,std::uint64_t time,int top,const RingPatch* left_limit=nullptr)
+    const cv::Mat& inverse,std::uint64_t frame,std::uint64_t time,int top,const RingPatch* patch_limit=nullptr,
+    bool limit_left=true)
 {
     GuidancePath out;
     out.result.frame=frame;out.result.timestamp_ms=time;out.result.target_y=kRingLookaheadNearY;
@@ -126,13 +128,20 @@ GuidancePath checked_candidate(const cv::Mat& binary,const StartLine& start,
     if(binary.type()!=CV_8UC1 || !supported_image_size(binary.size())) return out;
     const auto pixels=ground_path_to_image(ground,inverse,binary.size());
     if(pixels.size()<2) return out;
-    const auto a=left_limit?left_limit->points.front():cv::Point2f{};
-    const auto b=left_limit?left_limit->points.back():cv::Point2f{};
+    const auto a=patch_limit?patch_limit->points.front():cv::Point2f{};
+    const auto b=patch_limit?patch_limit->points.back():cv::Point2f{};
     const auto white=[&](cv::Point p) {
         if(p.x<1 || p.x>binary.cols-2 || p.y<top || p.y>start.y) return false;
-        // AP为本阶段有限左边界。连线及三白检查窗均不得穿到AP左侧。
-        if(left_limit && p.y>=b.y && p.y<=a.y &&
-            (p.x-1-a.x)*(a.y-b.y)<=(b.x-a.x)*(a.y-p.y)) return false;
+        // AP作为有限左边界，内V补边作为有限右边界，连线及三白窗不能穿越。
+        if(patch_limit && p.y>=b.y && p.y<=a.y) {
+            if(limit_left) {
+                if((p.x-1-a.x)*(a.y-b.y)<=(b.x-a.x)*(a.y-p.y)) return false;
+            } else if(a.y==b.y) {
+                if(p.x+1>=std::min(a.x,b.x) && p.x-1<=std::max(a.x,b.x)) return false;
+            } else {
+                if((p.x+1-a.x)*(a.y-b.y)>=(b.x-a.x)*(a.y-p.y)) return false;
+            }
+        }
         const auto row=binary.ptr<unsigned char>(p.y);
         for(int dx=-1;dx<=1;++dx)
             if(row[p.x+dx]!=kRoadWhite || vehicle_occluded(p.x+dx,p.y,binary.size())) return false;
@@ -199,6 +208,56 @@ BorderTrace retained_border(const BorderTrace& raw,cv::Size size,bool left_side,
     return select_guidance_border({raw,path,corners,types},size);
 }
 
+// 第五阶段保留当前右边界的近端，至当前内V后接有限补边，再统一偏移生成左向中线。
+// 不改二值图、不重扫图；只在可信观测前缀内定位V，不能越过Unknown接到回绕段。
+BorderTrace inner_exit_border(const BorderTrace& raw,cv::Point v,const RingPatch& patch)
+{
+    BorderTrace out;
+    if(v.x<0 || patch.reason!=RingPatchReason::Ready || patch.points.size()<2) return out;
+    const auto count=observed_border_size(raw);
+    std::size_t at=count;
+    int closest=5;
+    for(std::size_t i=0;i<count;++i) {
+        const auto d=raw.points[i]-v;const int distance=d.dot(d);
+        if(distance<closest) {closest=distance;at=i;}
+        if(distance==0) break;
+    }
+    if(at==count) return out;
+    const bool forward=patch.points.front()==cv::Point2f(v);
+    if(!forward && patch.points.back()!=cv::Point2f(v)) return out;
+    out.points.reserve(at+1+patch.points.size());
+    out.points.insert(out.points.end(),raw.points.begin(),raw.points.begin()+at+1);
+    for(std::size_t i=0;i<patch.points.size();++i) {
+        const auto p=patch.points[forward?i:patch.points.size()-1-i];
+        const cv::Point q(cvRound(p.x),cvRound(p.y));
+        if(out.points.back()!=q) out.points.push_back(q);
+    }
+    out.stop_reason=BorderStopReason::ReachedLimit;
+    return out;
+}
+
+// 左侧道路出画且固定宽度法线退化时，取当前可见通道中点；画框不冒充实测左边界。
+// 只遍历已有补后右边界和每行一个左缘像素，不另扫整图；后续仍核验整条中线三白。
+BorderTrace visible_inner_center(const cv::Mat& binary,const BorderTrace& right,const StartLine& start)
+{
+    BorderTrace out;
+    if(start.left_x!=0 || right.points.size()<2) return out;
+    std::array<int,240> rows;rows.fill(-1);
+    for(std::size_t i=1;i<right.points.size();++i) {
+        cv::LineIterator line(binary,right.points[i-1],right.points[i],8);
+        for(int j=0;j<line.count;++j,++line) {
+            const auto p=line.pos();auto& x=rows[p.y];
+            x=x<0?p.x:std::min(x,p.x);
+        }
+    }
+    for(int y=start.y;y>=kRingLookaheadNearY;--y) {
+        if(rows[y]<4 || road_pixel_at(binary,0,y)!=kRoadWhite) break;
+        out.points.emplace_back((rows[y]+1)/2,y);
+    }
+    out.stop_reason=BorderStopReason::ReachedLimit;
+    return out;
+}
+
 }
 
 RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& start,
@@ -230,10 +289,11 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     output.selected_boundary=straight?RingSide::Right:RingSide::Left;
     output.selection_reason=entry?"ENTRY_KEEP_LEFT":leaving?"EXIT_STRAIGHT":
         approach?"APPROACH_STRAIGHT":"INNER_EXIT_LEFT";
-    const auto candidate=[&](const BorderTrace& segment,bool left_side,const RingPatch* limit=nullptr) {
+    const auto candidate=[&](const BorderTrace& segment,bool left_side,const RingPatch* limit=nullptr,
+                             bool limit_left=true) {
         const auto ground=anchor_center(normal_center(segment,left_side,H,binary.size(),top_y,start.y),
             start,H,inverse,binary.size());
-        return checked_candidate(binary,start,ground,left_side,inverse,number,timestamp,top_y,limit);
+        return checked_candidate(binary,start,ground,left_side,inverse,number,timestamp,top_y,limit,limit_left);
     };
     // 六阶段次序已区分两次外V：第一次入环，第二次直接沿出口走。
     // 板端只计算当前路线，离线双候选不参与选择；出口失效时也不回到环内左支路。
@@ -251,6 +311,30 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
         }
         if(collect_candidates) output.candidate_left=candidate(retained_border(left,binary.size(),true),true);
         guidance=output.candidate_right;
+        return output;
+    }
+    if(stage==RingPatchStage::InnerExit && ring.features.inner_v.x>=0) {
+        // 优先保留同一左向通道的可信近端，补边作为右限位参与逐点拟合校验。
+        // 近端左边界画外时，改由当前右边界至内V、接有限补边统一生成中线。
+        output.selection_reason="INNER_EXIT_NEAR_PATCH";
+        output.candidate_left=candidate(retained_border(left,binary.size(),true),true,&ring.patch,false);
+        if(!output.candidate_left.result.valid) {
+            const auto patched=inner_exit_border(right,ring.features.inner_v,ring.patch);
+            output.candidate_left=candidate(patched,false,&ring.patch,false);
+            output.selected_boundary=RingSide::Right;
+            output.selection_reason="INNER_EXIT_PATCH";
+            if(!output.candidate_left.result.valid) {
+                const auto visible=visible_inner_center(binary,patched,start);
+                const auto ground=process_ground_border(project_border_to_ground(
+                    visible,H,{0,top_y,binary.cols,start.y-top_y+1},binary.size()));
+                output.candidate_left=checked_candidate(binary,start,ground,false,inverse,number,timestamp,
+                    top_y,&ring.patch,false);
+                output.selection_reason="INNER_EXIT_VISIBLE_PATCH";
+            }
+        }
+        if(collect_candidates)
+            output.candidate_right=candidate(retained_border(right,binary.size(),false),false);
+        guidance=output.candidate_left;
         return output;
     }
     auto segment=retained_border(left,binary.size(),true);

@@ -31,7 +31,9 @@ int main(int argc,char** argv) {
             entry_valid+=f.result.guidance.result.valid;
         }
         if(stage==RingPatchStage::Inside) inside_valid+=f.result.guidance.result.valid;
-        if(stage==RingPatchStage::InnerExit) assert(f.result.selected_boundary==RingSide::Left);
+        if(stage==RingPatchStage::InnerExit) assert(f.result.selected_boundary==
+            ((std::string(f.result.selection_reason)=="INNER_EXIT_PATCH" ||
+              std::string(f.result.selection_reason)=="INNER_EXIT_VISIBLE_PATCH")?RingSide::Right:RingSide::Left));
         if(stage==RingPatchStage::FirstSeen || stage==RingPatchStage::Leaving) {
             assert(f.result.selected_route==RingRoute::Straight && f.result.selected_boundary==RingSide::Right);
             assert(f.result.guidance.center==f.result.candidate_right.center);

@@ -219,10 +219,12 @@ int main(int argc,char** argv) {
         if(ring.patch.reason==RingPatchReason::Ready)++patch_count[stage];
         if(f.result.guidance.result.valid)++valid[stage];
         const bool reacquired=std::string(f.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
-        if(stage>=1)check_guidance(image,f.result.guidance,ring.status.stage,n,time,reacquired);
+        const bool patched_inner=std::string(f.result.selection_reason)=="INNER_EXIT_PATCH" ||
+            std::string(f.result.selection_reason)=="INNER_EXIT_VISIBLE_PATCH";
+        if(stage>=1)check_guidance(image,f.result.guidance,ring.status.stage,n,time,reacquired || patched_inner);
         if(stage==3 || stage==5) {
             assert(f.result.selected_route==RingRoute::Left);
-            assert(f.result.selected_boundary==(reacquired?RingSide::Right:RingSide::Left));
+            assert(f.result.selected_boundary==((reacquired || patched_inner)?RingSide::Right:RingSide::Left));
             assert(f.result.guidance.center==f.result.candidate_left.center);
             assert(f.result.candidate_right.center.empty());
             if(reacquired) {
@@ -261,7 +263,7 @@ int main(int argc,char** argv) {
         if(n==122)assert(stage==3 && ring.features.entry_v==cv::Point(77,45));
         if(stage==5 && n<=333) {
             assert(ring.features.inner_v.x>=0 && ring.reason==RingFrameReason::Ready);
-            finite_patch(ring.patch,ring.features.inner_v,{0,30});
+            finite_patch(ring.patch,ring.features.inner_v,{0,58});
         }
         if(n==333)assert(stage==5 && cv::norm(ring.features.inner_v-cv::Point(106,85))<=2);
         if(stage==5 && n>=334) {

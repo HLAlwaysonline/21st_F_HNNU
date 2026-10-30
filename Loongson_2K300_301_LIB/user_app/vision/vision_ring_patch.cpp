@@ -68,7 +68,7 @@ RingPatch make_ring_patch(const RingPatchStatus& status,const RingPatchFeatures&
         from={left?(start.right_x+size.width-1)*.5f:start.left_x*.5f,float(start.y)};
         to=f.entry_v;patch.boundary=outer;break;
     case RingPatchStage::InnerExit:
-        from=f.inner_v;to=cv::Point(left?0:size.width-1,30*(size.width/160));patch.boundary=outer;break;
+        from=f.inner_v;to=cv::Point(left?0:size.width-1,58*(size.width/160));patch.boundary=outer;break;
     case RingPatchStage::Leaving:
         from={float(left?start.left_x:start.right_x),float(start.y)};
         to=f.outer_v;patch.boundary=status.side;break;
