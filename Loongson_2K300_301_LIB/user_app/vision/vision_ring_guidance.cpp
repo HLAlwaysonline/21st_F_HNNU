@@ -121,7 +121,7 @@ GuidancePath checked_candidate(const cv::Mat& binary,const StartLine& start,
     const cv::Mat& inverse,std::uint64_t frame,std::uint64_t time,int top)
 {
     GuidancePath out;
-    out.result.frame=frame;out.result.timestamp_ms=time;out.result.target_y=kLookaheadNearY;
+    out.result.frame=frame;out.result.timestamp_ms=time;out.result.target_y=kRingLookaheadNearY;
     out.reason="RING_NO_CENTER";
     if(binary.type()!=CV_8UC1 || !supported_image_size(binary.size())) return out;
     const auto pixels=ground_path_to_image(ground,inverse,binary.size());
@@ -167,19 +167,19 @@ GuidancePath checked_candidate(const cv::Mat& binary,const StartLine& start,
     out.path_source=left_side?PathSource::LeftNormal:PathSource::RightNormal;
     out.result.valid_rows=static_cast<int>(out.center.size());
     out.reason="RING_TARGET_MISSING";
-    if(out.center.front().y<visible-(visible-kLookaheadNearY)/4)
+    if(out.center.front().y<visible-(visible-kRingLookaheadNearY)/4)
     {out.reason="RING_NEAR_MISSING";return out;}
     cv::Point2f target{-1,-1};
     // 只在当前已核验的连续中线中取目标：优先55行，够不到时向近端扩大到80行。
     for(auto p:out.center)
-        if(p.y>=kLookaheadNearY && p.y<=kRingTargetMaxY && (target.x<0 || p.y<target.y)) target=p;
+        if(p.y>=kRingLookaheadNearY && p.y<=kRingTargetMaxY && (target.x<0 || p.y<target.y)) target=p;
     if(target.x<0) return out;
     out.result.valid=out.result.target_found=true;
     out.result.target_y=cvRound(target.y);
     out.result.center_x2=cvRound(2*target.x);
     out.result.deviation_x2=out.result.center_x2-binary.cols;
     out.result.source=out.path_source;
-    out.reason=target.y==kLookaheadNearY?"RING_SELECTED_55":"RING_DYNAMIC_55_80";
+    out.reason=target.y==kRingLookaheadNearY?"RING_SELECTED_55":"RING_DYNAMIC_55_80";
     return out;
 }
 
@@ -209,7 +209,7 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     auto& ring=output.ring;
     auto& guidance=output.guidance;
     guidance.result.frame=number;guidance.result.timestamp_ms=timestamp;
-    guidance.result.target_y=kLookaheadNearY;guidance.reason="RING_UNAVAILABLE";
+    guidance.result.target_y=kRingLookaheadNearY;guidance.reason="RING_UNAVAILABLE";
     if(ring.status.side==RingSide::Right)
     {guidance.reason="RING_RIGHT_CLASSIFIED";return output;}
     if(!start.valid || !valid_debug_config(config,binary.rows) ||

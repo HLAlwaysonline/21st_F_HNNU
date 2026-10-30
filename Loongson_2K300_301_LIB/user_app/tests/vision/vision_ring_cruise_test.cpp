@@ -18,7 +18,7 @@ int connect_debug() {
     timeval timeout{2,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
     sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons(8091);a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     assert(connect(fd,reinterpret_cast<sockaddr*>(&a),sizeof(a))==0);
-    assert(reply(fd)=="BOARDVISION 4");return fd;
+    assert(reply(fd)=="BOARDVISION 5");return fd;
 }
 }
 int main() {

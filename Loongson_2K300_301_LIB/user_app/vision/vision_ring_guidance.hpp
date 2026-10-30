@@ -6,6 +6,7 @@
 
 namespace vision
 {
+constexpr int kRingLookaheadNearY = 55; // 环岛55～80行策略独立于普通循迹自动前瞻。
 enum class RingRoute : std::uint8_t {None,Left,Straight};
 struct RingGuidanceFrame
 {

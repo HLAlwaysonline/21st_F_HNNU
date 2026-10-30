@@ -348,7 +348,7 @@ class RingDebugDialog(QDialog):
                 self.stop();self.status_label.setText("板端环岛数据无效：" + str(exc));return
 
     def _line(self, line):
-        if line == "BOARDVISION 4":
+        if line == "BOARDVISION 5":
             return
         self._pending = False
         if line.startswith("ERR "):

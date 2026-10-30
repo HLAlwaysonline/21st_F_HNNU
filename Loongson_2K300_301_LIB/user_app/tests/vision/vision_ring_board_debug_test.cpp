@@ -24,7 +24,7 @@ int connect_debug() {
     sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons(8091);
     assert(inet_pton(AF_INET,"127.0.0.1",&a.sin_addr)==1);
     assert(connect(fd,reinterpret_cast<sockaddr*>(&a),sizeof(a))==0);
-    assert(line(fd)=="BOARDVISION 4");return fd;
+    assert(line(fd)=="BOARDVISION 5");return fd;
 }
 }
 int main() {

@@ -61,7 +61,7 @@ RingDebugFrame RingDebugProcessor::update(const cv::Mat& binary,const DebugConfi
         const auto lc=find_corner_candidates(calculate_border_turns(lp),true),
             rc=find_corner_candidates(calculate_border_turns(rp),false);
         const auto lt=classify_corners(lp,lc),rt=classify_corners(rp,rc);
-        auto selected=config;selected.lookahead=f.start.y-kLookaheadNearY;
+        auto selected=config;selected.lookahead=f.start.y-kRingLookaheadNearY;
         const auto road=make_road_trace(f.left,f.right,lp,rp,f.start,binary.cols,selected,top_y);
         f.result.guidance=select_guidance_path(binary,f.start,road,{},
             {f.left,lp,lc,lt},{f.right,rp,rc,rt},H,inverse,selected,frame,timestamp,top_y);

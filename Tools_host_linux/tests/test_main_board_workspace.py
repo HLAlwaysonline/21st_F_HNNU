@@ -349,7 +349,7 @@ class MainBoardWorkspaceTests(unittest.TestCase):
             path.write_text(json.dumps(payload))
             with patch("board_vision_panel.QFileDialog.getOpenFileName", return_value=(str(path), "")):
                 panel.load_config()
-            self.assertEqual(panel.lookahead.value(), 55)
+            self.assertEqual(panel.lookahead.value(), 36)
             self.assertFalse(panel.auto.isChecked())
             self.assertFalse(self.board.commands)
             panel.save_config() # 离线不能谎报两端都已保存。

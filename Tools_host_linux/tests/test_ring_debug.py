@@ -87,7 +87,7 @@ class RingCoreTests(unittest.TestCase):
 
 class BoardHandler(__import__("socketserver").StreamRequestHandler):
     def handle(self):
-        self.wfile.write(b"BOARDVISION 4\n")
+        self.wfile.write(b"BOARDVISION 5\n")
         for raw in self.rfile:
             command=raw.decode().strip();self.server.commands.append(command)
             if command=="RING_OPEN":
@@ -179,7 +179,7 @@ class RingDialogTests(unittest.TestCase):
         self.assertEqual(d.applied["entry_move"],19)
         self.assertEqual(self.server.values["entry_move"],19)
         self.assertTrue(any(c.startswith("RING_SET 2 ") for c in self.server.commands))
-        self.assertFalse(any(c.startswith(("SET4","SAVE4","ARM","DRIVE")) for c in self.server.commands))
+        self.assertFalse(any(c.startswith(("SET5","SAVE5","ARM","DRIVE")) for c in self.server.commands))
 
     def test_save_uses_board_readback_and_load_only_edits(self):
         self.connect();d=self.dialog

@@ -28,7 +28,7 @@ int main()
     const std::vector<BorderTurn> corners; const std::vector<CornerType> types;
     auto path=lookahead.select(binary,start,observed,tracker,cross,
         {l,lp,corners,types},{r,rp,corners,types},{},{},config,1,1000,roi.y);
-    assert(path.result.valid && path.result.target_y>=45 && path.result.target_y<=55);
+    assert(path.result.valid && path.result.target_y>=45 && path.result.target_y<=61);
     assert(path.result.deviation_x2==0 && path.result.center_x2==160);
     cv::Mat overlay; cv::cvtColor(binary,overlay,cv::COLOR_GRAY2BGR);
     draw_guidance_path(overlay,l,r,observed,cross,path);
