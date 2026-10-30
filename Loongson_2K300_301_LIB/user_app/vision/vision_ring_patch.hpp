@@ -11,6 +11,7 @@ struct RingPatchStatus {RingPatchStage stage=RingPatchStage::Normal;RingSide sid
 struct RingPatchTuning {
     std::array<int,7> confirm_ms{{80,80,80,80,80,80,80}};
     int a_drop=6,p_prominence=2,island_width=6,outer_tolerance=4;
+    int a_near_y=65; // 原图行号；发现阶段先沿外侧直边接近，到此行才确认P。
     int p_exit_margin=18; // RING v2兼容字段；阶段2→3改由当前A缺失与V出现确认。
     int p_track_step=18;
     int entry_move=6,entry_track_step=12;
@@ -20,7 +21,7 @@ struct RingPatchTuning {
 };
 struct RingPatchFeatures {
     cv::Point a{-1,-1},p{-1,-1};
-    bool a_held=false,p_held=false; // 阶段2冻结A；p_held保留v2字段，始终false。
+    bool a_held=false,p_held=false; // 阶段2本帧缺A时保留最后A；p_held保留v2字段，始终false。
     cv::Point entry_v{-1,-1},inner_v{-1,-1},outer_v{-1,-1};
 };
 enum class RingPatchReason : std::uint8_t {NoPatch,Ready,MissingFeature,BadInput};
@@ -61,7 +62,7 @@ private:
 // 2:A-P；3:动态中点M-入环V；5:内V-(0,58)；6:本帧左起扫点-出环V。不改图像。
 RingPatch make_ring_patch(const RingPatchStatus& status,const RingPatchFeatures& features,
     const StartLine& start,cv::Size image_size,int top_y);
-enum class RingAPReason : std::uint8_t {BadInput,NoA,NoP,OuterMissing,OuterCurved,PatchBlocked,Ready,NoV};
+enum class RingAPReason : std::uint8_t {BadInput,NoA,NoP,OuterMissing,OuterCurved,PatchBlocked,Ready,NoV,Approach};
 struct RingAPResult {
     RingAPReason reason=RingAPReason::BadInput;
     RingPatchFeatures features;

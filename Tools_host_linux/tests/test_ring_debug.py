@@ -69,7 +69,27 @@ class RingCoreTests(unittest.TestCase):
             image=frame.copy();image[:25]=0;image[93:]=0
             tuned.append(self.engine.process(image,1+round(i*1000/30))[1]["stage"])
         self.assertIn(1,normal)
-        self.assertNotIn(1,tuned)
+        self.assertNotIn(1,tuned)  # 远处仍须有黑岛形状证据，不能只凭A和直边判断环岛。
+        self.assertNotIn(2,tuned)  # 近处P也未达到阈值时，不能确认AP补线。
+
+    def test_a_near_row_delays_ap_without_locking_far_p(self):
+        source=DATA.parent / "ring-six-stages-20261029/reference-input-128.bin"
+        if not source.is_file():self.skipTest("需要左环岛原始二值录像帧")
+        frames=np.fromfile(source,np.uint8).reshape(-1,120,160)[:55]
+        first=[]
+        for near_y in (65,70):
+            values=self.engine.values();values["a_near_y"]=near_y
+            self.engine.configure(values);transition=None
+            for i,frame in enumerate(frames):
+                image=frame.copy();image[:25]=0;image[93:]=0
+                info=self.engine.process(image,1+round(i*1000/30))[1]
+                if info["stage"]==1:
+                    self.assertEqual(info["features"]["P"],[-1,-1]);self.assertEqual(info["patch_points"],0)
+                    self.assertEqual(info["selected_boundary"],"Right")
+                if info["stage"]==2 and transition is None:
+                    transition=i;self.assertGreaterEqual(info["features"]["A"][1],near_y)
+            self.assertIsNotNone(transition);first.append(transition)
+        self.assertGreater(first[1],first[0])
 
     def test_invalid_input_and_parameters_are_rejected_before_mutating(self):
         values=self.engine.values()

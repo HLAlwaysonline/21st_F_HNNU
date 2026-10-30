@@ -19,7 +19,7 @@ from mjpeg_stream import MjpegStream
 from ring_debug_core import PARAMETERS, STAGES, PARAMETER_FILE, MINIMUMS, LIMITS
 
 RULES = {
-    1: "发现环岛并锁定左右种类；右环暂只分类，后续路径尚未启用。",
+    1: "由A点、封闭黑岛和对侧直边判别左右环；左环先沿右边线直行，A到设定行后才确认P，确认前不锁P、不补AP。右环暂只分类。",
     2: "A/P补线期间选择直行路线，中线不能穿到A-P左侧；本帧A消失且V出现，经确认后进入阶段3向左入环。",
     3: "沿本帧左向中线入环，直到V可靠离场；优先复用已有左边界，仅几何不足时从当前V重获同一左分支。",
     4: "V离场后恢复正常扫线及55行目标；检测到本帧内V后进入5。",
@@ -338,7 +338,7 @@ class RingDebugDialog(QDialog):
     def _check_values(values):
         if not isinstance(values, dict) or set(values) != set(LIMITS) or any(
                 type(v) is not int or not MINIMUMS.get(k,1) <= v <= LIMITS[k] for k,v in values.items()):
-            raise ValueError("板端阈值字段或范围不正确")
+            raise ValueError("板端阈值字段或范围不正确；请同步更新板端main和上位机")
 
     def _read_lines(self):
         self._input.extend(bytes(self.socket.readAll()))

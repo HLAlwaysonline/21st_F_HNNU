@@ -279,18 +279,19 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     if(!start.valid || !valid_debug_config(config,binary.rows) ||
         ring.reason==RingFrameReason::BadInput || ring.reason==RingFrameReason::UntrustedBorder) return output;
     const auto stage=ring.status.stage;
-    if(stage==RingPatchStage::Discover || stage==RingPatchStage::Inside)
+    if(stage==RingPatchStage::Inside)
     {guidance.reason="RING_NORMAL_SCAN";return output;}
     const bool entry=stage==RingPatchStage::InitialEntry;
+    const bool distant=stage==RingPatchStage::Discover;
     const bool approach=stage==RingPatchStage::FirstSeen;
     const bool leaving=stage==RingPatchStage::Leaving;
     if(!leaving)exit_straight_=false;
     else if(ring.features.outer_v.x>=0 && ring.reason==RingFrameReason::Ready)exit_straight_=true;
-    const bool straight=approach || (leaving && exit_straight_);
+    const bool straight=distant || approach || (leaving && exit_straight_);
     output.selected_route=straight?RingRoute::Straight:RingRoute::Left;
     output.selected_boundary=straight?RingSide::Right:RingSide::Left;
     output.selection_reason=entry?"ENTRY_KEEP_LEFT":leaving?(straight?"EXIT_STRAIGHT":"EXIT_TURN_LEFT"):
-        approach?"APPROACH_STRAIGHT":"INNER_EXIT_LEFT";
+        distant?"APPROACH_RIGHT_55":approach?"APPROACH_STRAIGHT":"INNER_EXIT_LEFT";
     const auto candidate=[&](const BorderTrace& segment,bool left_side,const RingPatch* limit=nullptr,
                              bool limit_left=true) {
         const auto ground=anchor_center(normal_center(segment,left_side,H,binary.size(),top_y,start.y),
@@ -300,12 +301,16 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     // 第六阶段先延续左向出口弯；本帧出环V确认后才锁定直行，失效不退回环内左支路。
     // 板端只计算当前路线，离线双候选不参与选择。
     if(straight) {
-        if(approach && (ring.patch.reason!=RingPatchReason::Ready || ring.patch.points.size()<2 ||
-            ring.patch.points.front().y<=ring.patch.points.back().y)) {
-            guidance.reason="RING_APPROACH_AP_MISSING";return output;
-        }
+        const bool ap_limit=approach && ring.patch.reason==RingPatchReason::Ready &&
+            ring.patch.points.size()>1 && ring.patch.points.front().y>ring.patch.points.back().y;
         output.candidate_right=candidate(retained_border(right,binary.size(),false,true),false,
-            approach?&ring.patch:nullptr);
+            ap_limit?&ring.patch:nullptr);
+        if(approach && !ap_limit)output.selection_reason="APPROACH_RIGHT_P_MISSING";
+        if(distant && output.candidate_right.result.target_y!=kRingLookaheadNearY) {
+            output.candidate_right.result.valid=output.candidate_right.result.target_found=false;
+            output.candidate_right.result.source=PathSource::None;
+            output.candidate_right.reason="RING_APPROACH_55_MISSING";
+        }
         if(leaving && ring.features.outer_v.x<0 && !ring.v_departing) {
             output.candidate_right.result.valid=output.candidate_right.result.target_found=false;
             output.candidate_right.result.source=PathSource::None;

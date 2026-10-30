@@ -5,7 +5,7 @@
 #include <string>
 
 namespace vision {
-const std::array<const char*,20>& ring_tuning_keys();
+const std::array<const char*,21>& ring_tuning_keys();
 int* ring_tuning_parameter(RingPatchTuning& tuning,const char* key,int& maximum);
 bool set_ring_tuning_parameter(RingPatchTuning& tuning,const char* key,int value);
 std::string ring_tuning_json(const RingPatchTuning& tuning);
@@ -16,7 +16,7 @@ struct RingDebugFrame {
     RingGuidanceFrame result;
     std::string reason;
 };
-// 独立调试支路只扫一次边界；普通道路/分类/环内阶段复用正常中线，其余阶段按状态选择边界候选。
+// 独立调试支路只扫一次边界；普通道路/环内复用正常中线，发现阶段沿对侧直边接近。
 class RingDebugProcessor {
 public:
     void reset() { guidance_.reset(); }

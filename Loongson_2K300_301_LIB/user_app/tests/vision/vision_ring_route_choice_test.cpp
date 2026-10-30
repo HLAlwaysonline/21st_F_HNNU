@@ -64,7 +64,8 @@ int main(int argc,char** argv) {
                 n>=345 && n<=347?"EXIT_TURN_LEFT_VISIBLE":"EXIT_TURN_LEFT"));
             assert(selected.center==(exit_seen?f.result.candidate_right.center:f.result.candidate_left.center));
             assert((exit_seen?f.result.candidate_left.center:f.result.candidate_right.center).empty());
-        } else if(f.result.ring.status.stage==RingPatchStage::FirstSeen) {
+        } else if(f.result.ring.status.stage==RingPatchStage::FirstSeen ||
+            f.result.ring.status.stage==RingPatchStage::Discover) {
             assert(f.result.selected_route==RingRoute::Straight && f.result.selected_boundary==RingSide::Right);
             assert(selected.center==f.result.candidate_right.center && f.result.candidate_left.center.empty());
         } else assert(f.result.candidate_right.center.empty());

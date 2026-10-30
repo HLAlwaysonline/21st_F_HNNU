@@ -6,9 +6,9 @@
 #include <iomanip>
 
 namespace vision {
-const std::array<const char*,20>& ring_tuning_keys() {
-    static const std::array<const char*,20> keys{{
-        "confirm_1","a_drop","p_prominence","island_width","outer_tolerance",
+const std::array<const char*,21>& ring_tuning_keys() {
+    static const std::array<const char*,21> keys{{
+        "confirm_1","a_drop","p_prominence","island_width","outer_tolerance","a_near_y",
         "confirm_2","p_exit_margin","p_track_step",
         "confirm_3","entry_move","entry_track_step",
         "confirm_4","inner_v_prominence",
@@ -22,6 +22,7 @@ int* ring_tuning_parameter(RingPatchTuning& t,const char* key,int& maximum) {
     { maximum=2000;return &t.confirm_ms[key[8]-'0']; }
 #define FIELD(name,limit) if(std::strcmp(key,#name)==0) {maximum=limit;return &t.name;}
     FIELD(a_drop,80) FIELD(p_prominence,80) FIELD(island_width,120) FIELD(outer_tolerance,40)
+    FIELD(a_near_y,84)
     FIELD(p_exit_margin,30) FIELD(p_track_step,80)
     FIELD(entry_move,80) FIELD(entry_track_step,80) FIELD(inner_v_prominence,80)
     FIELD(inner_move,80) FIELD(inner_track_step,80)
@@ -31,7 +32,8 @@ int* ring_tuning_parameter(RingPatchTuning& t,const char* key,int& maximum) {
 }
 bool set_ring_tuning_parameter(RingPatchTuning& t,const char* key,int value) {
     int maximum=0;auto p=ring_tuning_parameter(t,key,maximum);
-    if(!p || value<(std::strcmp(key,"p_exit_margin")==0?3:1) || value>maximum) return false;
+    const int minimum=std::strcmp(key,"a_near_y")==0?25:std::strcmp(key,"p_exit_margin")==0?3:1;
+    if(!p || value<minimum || value>maximum) return false;
     *p=value;return true;
 }
 std::string ring_tuning_json(const RingPatchTuning& tuning) {
@@ -54,9 +56,8 @@ RingDebugFrame RingDebugProcessor::update(const cv::Mat& binary,const DebugConfi
         f.result.guidance.result.frame=frame;f.result.guidance.result.timestamp_ms=timestamp;
         f.reason="RIGHT_CLASSIFIED_NOT_ENABLED";
     }
-    else if(!f.result.active() || f.result.ring.status.stage==RingPatchStage::Discover ||
-            f.result.ring.status.stage==RingPatchStage::Inside) {
-        // 等待入口/初见分类使用主程序相同的边界处理和中线选择，不重复扫图。
+    else if(!f.result.active() || f.result.ring.status.stage==RingPatchStage::Inside) {
+        // 普通道路/环内使用主程序相同的边界处理和中线选择，不重复扫图。
         const auto lp=process_border(f.left,binary.size()),rp=process_border(f.right,binary.size());
         const auto lc=find_corner_candidates(calculate_border_turns(lp),true),
             rc=find_corner_candidates(calculate_border_turns(rp),false);

@@ -51,10 +51,14 @@ int main()
             assert(f.status.stage==RingPatchStage::Discover);
             assert(f.status.side==(mirror?RingSide::Right:RingSide::Left));
             assert(f.reason==RingFrameReason::Ordinary && f.patch.points.empty());
-            assert(f.features.a.x>=0 && f.features.p.x>=0);
+            assert(f.features.a.x>=0 && f.features.p.x<0); // A在60行，默认65行以前不锁P。
             const auto next=machine.update(input,s,bl,br,120,25);
-            if(mirror)assert(next.status.stage==RingPatchStage::Discover && next.patch.points.empty());
-            else assert(next.status.stage==RingPatchStage::FirstSeen && next.reason==RingFrameReason::Ready && !next.patch.points.empty());
+            assert(next.status.stage==RingPatchStage::Discover && next.patch.points.empty());
+            RingPatchTuning near;near.a_near_y=60;
+            machine.update(input,s,bl,br,160,25,near);
+            const auto confirmed=machine.update(input,s,bl,br,240,25,near);
+            if(mirror)assert(confirmed.status.stage==RingPatchStage::Discover && confirmed.patch.points.empty());
+            else assert(confirmed.status.stage==RingPatchStage::FirstSeen && confirmed.reason==RingFrameReason::Ready && !confirmed.patch.points.empty());
             assert(cv::norm(input,before,cv::NORM_INF)==0);
         }
     }

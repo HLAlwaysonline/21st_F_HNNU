@@ -36,7 +36,7 @@ int main() {
     assert(server.start());int fd=connect_debug();
     send_text(fd,"RING_OPEN");const auto opened=line(fd);
     assert(opened.find("RING_CONFIG 2 ")==0 && opened.find("\"p_exit_margin\":18")!=std::string::npos);
-    assert(ring_tuning_keys().size()==20);
+    assert(ring_tuning_keys().size()==21 && opened.find("\"a_near_y\":65")!=std::string::npos);
     assert(opened.find("confirm_7")==std::string::npos && opened.find("turn_arc_mm")==std::string::npos);
     auto bounds=RingPatchTuning{};
     const auto defaults=ring_tuning_json(bounds);
@@ -48,7 +48,14 @@ int main() {
     assert(!set_ring_tuning_parameter(bounds,"p_exit_margin",2));
     assert(!set_ring_tuning_parameter(bounds,"confirm_7",80));
     assert(ring_tuning_json(bounds)==defaults);
+    assert(!set_ring_tuning_parameter(bounds,"a_near_y",24));
     const auto request=server.ring_request();assert(request.active);
+    std::ostringstream legacy;legacy<<"RING_SET 2 27 6 18";
+    for(auto key:ring_tuning_keys())if(std::string(key)!="a_near_y") {
+        int maximum=0;legacy<<' '<<*ring_tuning_parameter(bounds,key,maximum);
+    }
+    send_text(fd,legacy.str());assert(line(fd)=="ERR ring_range");
+    assert(server.ring_request().revision==request.revision); // 旧20字段请求不能错位应用。
     const auto normal=server.config();
     RingDebugProcessor processor;
     const auto H=make_ground_homography({{67.245f,62.945f},{88.815f,62.285f},

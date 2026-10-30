@@ -29,7 +29,8 @@ PARAMETERS = {
     1: (("a_drop", "A点边界突变量（像素）", 80),
         ("p_prominence", "P点突出量（像素）", 80),
         ("island_width", "封闭黑岛最小宽度（像素）", 120),
-        ("outer_tolerance", "外侧直线允许误差（像素）", 40)),
+        ("outer_tolerance", "外侧直线允许误差（像素）", 40),
+        ("a_near_y", "开始确认P的A点行号（原图）", 84)),
     2: (("p_exit_margin", "旧P余量（兼容保留，不参与切换）", 30),
         ("p_track_step", "同一P每帧允许追踪位移（像素）", 80)),
     3: (("entry_move", "V离场前最小位移（像素）", 80),
@@ -45,7 +46,7 @@ for _stage in PARAMETERS:
     PARAMETERS[_stage] = ((f"confirm_{_stage}", "转段确认时间（毫秒）" if _stage != 1
                           else "入口及转段确认时间（毫秒）", 2000),) + PARAMETERS[_stage]
 LIMITS = {key: maximum for rows in PARAMETERS.values() for key, _, maximum in rows}
-MINIMUMS = {"p_exit_margin": 3}  # 保留RING v2旧字段的合法范围。
+MINIMUMS = {"p_exit_margin": 3, "a_near_y": 25}
 
 
 def build_engine() -> None:
