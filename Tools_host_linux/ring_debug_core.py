@@ -23,7 +23,7 @@ SOURCES = [Path(__file__).with_name("ring_debug_native.cpp")] + [
     )
 ] + [APP / "control/cruise_control.cpp"]
 STAGES = ("普通道路 / 等待入口", "发现并判别左右环", "A/P入口向左择线", "沿左中线入环",
-          "入环正常扫线", "内V出口择线", "出口择线并离环")
+          "入环正常扫线", "内V出口择线", "第二次外V直行出环")
 # key, caption, upper bound. Defaults are read directly from C++, never duplicated here.
 PARAMETERS = {
     1: (("a_drop", "A点边界突变量（像素）", 80),

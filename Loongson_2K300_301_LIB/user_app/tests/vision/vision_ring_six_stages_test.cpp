@@ -69,7 +69,8 @@ void check_guidance(const cv::Mat& image,const GuidancePath& path,RingPatchStage
         for(auto p:path.center)if(cvRound(p.y)>=55 && cvRound(p.y)<target_y) {
             target_y=cvRound(p.y);expected=p;
         }
-        assert(target_y<=80 && target.source==(reacquired?PathSource::RightNormal:PathSource::LeftNormal));
+        assert(target_y<=80 && target.source==((reacquired || stage==RingPatchStage::Leaving)?
+            PathSource::RightNormal:PathSource::LeftNormal));
         assert(target.target_y==target_y && target.center_x2==cvRound(2*expected.x));
         white_pixel(image,{cvRound(tx),target.target_y},true);
         return;
@@ -219,8 +220,8 @@ int main(int argc,char** argv) {
         if(f.result.guidance.result.valid)++valid[stage];
         const bool reacquired=std::string(f.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
         if(stage>=1)check_guidance(image,f.result.guidance,ring.status.stage,n,time,reacquired);
-        if(stage==2 || stage==3 || stage==5 || stage==6) {
-            assert(f.result.selected_route==RingSide::Left);
+        if(stage==2 || stage==3 || stage==5) {
+            assert(f.result.selected_route==RingRoute::Left);
             assert(f.result.selected_boundary==(reacquired?RingSide::Right:RingSide::Left));
             assert(f.result.guidance.center==f.result.candidate_left.center);
             assert(f.result.candidate_right.center.empty());
@@ -239,6 +240,12 @@ int main(int argc,char** argv) {
                     }
                 }
             } else assert(ring.outer_trace.points.empty());
+        }
+        if(stage==6) {
+            assert(f.result.selected_route==RingRoute::Straight && f.result.selected_boundary==RingSide::Right);
+            assert(std::string(f.result.selection_reason)=="EXIT_STRAIGHT" && !reacquired);
+            assert(f.result.guidance.center==f.result.candidate_right.center && f.result.candidate_left.center.empty());
+            assert(ring.outer_trace.points.empty());
         }
         if(stage==1 || stage==4)assert(ring.patch.points.empty());
         if(stage==4)assert(ring.reason==RingFrameReason::Ordinary);

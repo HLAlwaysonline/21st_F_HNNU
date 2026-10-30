@@ -183,31 +183,15 @@ GuidancePath checked_candidate(const cv::Mat& binary,const StartLine& start,
     return out;
 }
 
-BorderTrace retained_border(const BorderTrace& raw,cv::Size size,bool left_side)
+BorderTrace retained_border(const BorderTrace& raw,cv::Size size,bool left_side,bool keep_near=false)
 {
     const auto path=process_border(raw,size);
     const auto corners=find_corner_candidates(calculate_border_turns(path),left_side);
-    const auto types=classify_corners(path,corners);
+    auto types=classify_corners(path,corners);
+    // 出口跟近端通道，上角也作为截断点；不能跳过近端去跟角点后的横向支路。
+    // 仅改变本次截段策略，复用公共Unknown角的近端截取及有效性检查。
+    if(keep_near) for(auto& type:types) if(type==CornerType::Upper)type=CornerType::Unknown;
     return select_guidance_border({raw,path,corners,types},size);
-}
-
-BorderTrace boundary_after_v(const BorderTrace& raw,cv::Point v,cv::Size size)
-{
-    BorderTrace segment;
-    if(v.x<0 || raw.points.empty() || (raw.invalid_samples && raw.invalid_side_indices.empty())) return segment;
-    std::size_t begin=0;int best=9;
-    for(std::size_t i=0;i<raw.points.size();++i) {
-        const auto d=raw.points[i]-v;const int distance=d.dot(d);
-        if(distance<best) {best=distance;begin=i;}
-    }
-    if(best>4) return segment;
-    std::size_t end=raw.points.size();
-    for(auto index:raw.invalid_side_indices) if(index>=begin) end=std::min(end,index);
-    for(std::size_t i=begin;i<end;++i)
-        if(vehicle_occluded(raw.points[i].x,raw.points[i].y,size)) {end=i;break;}
-    segment.points.assign(raw.points.begin()+begin,raw.points.begin()+end);
-    segment.stop_reason=raw.stop_reason;
-    return segment; // 失效前缀已丢弃，后续首I/遮挡处截断，不把旧索引套在新点列上。
 }
 
 }
@@ -236,21 +220,29 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     const bool entry=stage==RingPatchStage::InitialEntry;
     const bool approach=stage==RingPatchStage::FirstSeen;
     const bool leaving=stage==RingPatchStage::Leaving;
-    output.selected_route=RingSide::Left;
-    output.selected_boundary=RingSide::Left;
-    output.selection_reason=entry?"ENTRY_KEEP_LEFT":leaving?"EXIT_KEEP_LEFT":
+    output.selected_route=leaving?RingRoute::Straight:RingRoute::Left;
+    output.selected_boundary=leaving?RingSide::Right:RingSide::Left;
+    output.selection_reason=entry?"ENTRY_KEEP_LEFT":leaving?"EXIT_STRAIGHT":
         approach?"APPROACH_LEFT":"INNER_EXIT_LEFT";
     const auto candidate=[&](const BorderTrace& segment,bool left_side) {
         const auto ground=anchor_center(normal_center(segment,left_side,H,binary.size(),top_y,start.y),
             start,H,inverse,binary.size());
         return checked_candidate(binary,start,ground,left_side,inverse,number,timestamp,top_y);
     };
-    // 先确定路线，板端只计算这条左向候选。另一侧仅离线对照时计算。
-    auto segment=retained_border(left,binary.size(),true);
-    if(leaving && observed_border_size(left)<3 && ring.features.outer_v.x>=0) {
-        segment=boundary_after_v(left,ring.features.outer_v,binary.size());
-        output.selection_reason="EXIT_LEFT_AFTER_CURRENT_V";
+    // 六阶段次序已区分两次外V：第一次入环，第二次直接沿出口走。
+    // 板端只计算当前路线，离线双候选不参与选择；出口失效时也不回到环内左支路。
+    if(leaving) {
+        output.candidate_right=candidate(retained_border(right,binary.size(),false,true),false);
+        if(ring.features.outer_v.x<0 && !ring.v_departing) {
+            output.candidate_right.result.valid=output.candidate_right.result.target_found=false;
+            output.candidate_right.result.source=PathSource::None;
+            output.candidate_right.reason="RING_EXIT_V_MISSING";
+        }
+        if(collect_candidates) output.candidate_left=candidate(retained_border(left,binary.size(),true),true);
+        guidance=output.candidate_right;
+        return output;
     }
+    auto segment=retained_border(left,binary.size(),true);
     output.candidate_left=candidate(segment,true);
     // 近端左边界确实画外/过短时，用同一当前V向左外环重获左分支，绝不改跟直行支路。
     if((approach || entry) && !output.candidate_left.result.valid &&

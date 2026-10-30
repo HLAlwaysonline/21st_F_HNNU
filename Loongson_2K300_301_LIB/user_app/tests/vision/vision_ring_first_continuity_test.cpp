@@ -47,7 +47,7 @@ int main(int argc,char** argv) {
         if(path.result.valid) {
             ++valid;
             const bool reacquired=std::string(frame.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
-            assert(path.result.target_found && frame.result.selected_route==RingSide::Left);
+            assert(path.result.target_found && frame.result.selected_route==RingRoute::Left);
             assert(path.result.source==(reacquired?PathSource::RightNormal:PathSource::LeftNormal));
             int target_y=81;
             cv::Point2f expected(-1,-1);

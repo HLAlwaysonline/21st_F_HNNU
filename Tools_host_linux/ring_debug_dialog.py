@@ -408,10 +408,10 @@ class RingDebugDialog(QDialog):
             self.stage_label.setText(f"当前板端阶段：{info['stage']} · {STAGES[info['stage']]} · {side}")
             target = f"有效，偏差{info['deviation']:+.1f}像素，目标原图y={info['target_y']}" if info["valid"] else "无效"
             boundary = {"Left": "左边界", "Right": "右边界", "None": "正常中线"}.get(info.get("selected_boundary"), "未提供")
-            route = {"left": "左向路线", "right": "右向路线", "none": "正常中线"}.get(info.get("selected_route"))
+            route = {"left": "左向路线", "straight": "出口直行", "right": "右向路线", "none": "正常中线"}.get(info.get("selected_route"))
             choice = f"{route}，参考{boundary}" if route else boundary
             candidate_counts = f"左向候选{info.get('candidate_left_points', 0)}点 / 另一候选{info.get('candidate_right_points', 0)}点"
-            if info.get("selected_route") in ("left", "right"):
+            if info.get("selected_route") in ("left", "right", "straight"):
                 candidate_counts += "（板端仅计算所选路线）"
             self.result_label.setText(f"板端中线{info['center_points']}点 · 特征辅助线{info['patch_points']}点 · 外环扫线{info['outer_points']}点\n"
                 f"{candidate_counts} · 选择：{choice}\n"

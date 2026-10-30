@@ -18,9 +18,8 @@ int main(int argc,char** argv) {
         const auto f=processor.update(image,camera_debug_config(),{},H,inverse,n,
             1+std::llround((n-1)*1000./30),25);
         const auto stage=f.result.ring.status.stage;
-        if(stage==RingPatchStage::FirstSeen || stage==RingPatchStage::InitialEntry ||
-            stage==RingPatchStage::InnerExit || stage==RingPatchStage::Leaving) {
-            assert(f.result.selected_route==RingSide::Left);
+        if(stage==RingPatchStage::FirstSeen || stage==RingPatchStage::InitialEntry || stage==RingPatchStage::InnerExit) {
+            assert(f.result.selected_route==RingRoute::Left);
             assert(f.result.guidance.center==f.result.candidate_left.center);
             assert(f.result.candidate_right.center.empty());
         }
@@ -32,16 +31,24 @@ int main(int argc,char** argv) {
         if(stage==RingPatchStage::Inside) inside_valid+=f.result.guidance.result.valid;
         if(stage==RingPatchStage::InnerExit) assert(f.result.selected_boundary==RingSide::Left);
         if(stage==RingPatchStage::Leaving) {
-            assert(f.result.selected_boundary==RingSide::Left);
+            assert(f.result.selected_route==RingRoute::Straight && f.result.selected_boundary==RingSide::Right);
+            assert(f.result.guidance.center==f.result.candidate_right.center);
+            assert(f.result.candidate_left.center.empty());
             exit_valid+=f.result.guidance.result.valid;
         }
-        if(n==101 || n==339 || n==353 || n==410) {
-            assert(f.result.selected_boundary==RingSide::Left && f.result.guidance.result.valid);
-            assert(f.result.guidance.result.target_y>=55 && f.result.guidance.result.target_y<=80);
+        if(n==101 || n==339 || n==353 || n==391 || n==410) {
+            const bool leaving=n!=101;
+            assert(f.result.selected_route==(leaving?RingRoute::Straight:RingRoute::Left));
+            assert(f.result.selected_boundary==(leaving?RingSide::Right:RingSide::Left));
+            if(n!=339)assert(f.result.guidance.result.valid);
+            if(f.result.guidance.result.valid) {
+                assert(f.result.guidance.result.target_y>=55 && f.result.guidance.result.target_y<=80);
+                assert(f.result.guidance.result.source==(leaving?PathSource::RightNormal:PathSource::LeftNormal));
+            }
             const auto x=f.result.guidance.result.center_x2*.5f;
             if(n==101)assert(x<80 && f.result.guidance.center.back().x<20); // 入口选择整段向左分支。
-            else if(n==339 || n==353)assert(x<55); // 出口早期保持向左路线。
-            else assert(x>=65 && x<=95); // 同一左分支在出口后自然回正。
+            else if(n==391)assert(f.result.guidance.result.target_y==55 && x>=65 && x<=85);
+            else if(n==410)assert(x>=65 && x<=95);
         }
         if(n==124) {
             for(int value:{kRoadBlack,kRoadInvalid}) {
@@ -81,5 +88,5 @@ int main(int argc,char** argv) {
         assert(cv::norm(image,saved,cv::NORM_INF)==0);++joined;
     }
     assert(joined==3 && entry_valid==42 && inside_valid==73 && exit_valid>=65);
-    std::cout<<"PASS: 456 frames; continuous left branch, dynamic 55..80 target; exit follows left then straight; black/Unknown rejected\n";
+    std::cout<<"PASS: 456 frames; continuous left entry, dynamic 55..80 target; stage6 selects straight exit; black/Unknown rejected\n";
 }

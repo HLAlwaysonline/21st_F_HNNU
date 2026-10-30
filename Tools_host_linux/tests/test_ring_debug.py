@@ -159,6 +159,15 @@ class RingDialogTests(unittest.TestCase):
             self.assertIn("A沿用",d.feature_label.text());self.assertEqual(d.spins["p_exit_margin"].value(),8)
             self.assertFalse(hasattr(d,"engine"))
 
+    def test_second_outer_v_displays_straight_exit_from_board(self):
+        self.server.result.update(stage=6, selected_route="straight", selected_boundary="Right",
+            selection_reason="EXIT_STRAIGHT", candidate_left_points=0, candidate_right_points=52)
+        self.server.result["features"]["OV"]=[59,50]
+        self.connect()
+        self.assertIn("出口直行，参考右边界",self.dialog.result_label.text())
+        self.assertIn("板端仅计算所选路线",self.dialog.result_label.text())
+        self.assertIn("出环V=(59, 50)",self.dialog.feature_label.text())
+
     def test_apply_sends_all_thresholds_then_waits_for_board_revision(self):
         self.connect();d=self.dialog
         d.spins["entry_move"].setValue(19)

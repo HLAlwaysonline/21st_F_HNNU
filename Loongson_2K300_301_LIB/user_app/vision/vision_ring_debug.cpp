@@ -91,8 +91,8 @@ std::string ring_debug_json(const RingDebugFrame& f,bool board) {
     for(int i=0;i<5;++i) {if(i)s<<',';s<<'"'<<labels[i]<<"\":["<<points[i].x<<','<<points[i].y<<']';}
     s<<"},\"selected_boundary\":\""<<(ring.selected_boundary==RingSide::Left?"Left":
         ring.selected_boundary==RingSide::Right?"Right":"None")
-     <<"\",\"selected_route\":\""<<(ring.selected_route==RingSide::Left?"left":
-        ring.selected_route==RingSide::Right?"right":"none")
+     <<"\",\"selected_route\":\""<<(ring.selected_route==RingRoute::Left?"left":
+        ring.selected_route==RingRoute::Straight?"straight":"none")
      <<"\",\"selection_reason\":\""<<ring.selection_reason<<'"'
      <<",\"candidate_left_points\":"<<ring.candidate_left.center.size()
      <<",\"candidate_right_points\":"<<ring.candidate_right.center.size()

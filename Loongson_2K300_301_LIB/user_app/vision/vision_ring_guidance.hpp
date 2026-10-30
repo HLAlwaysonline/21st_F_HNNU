@@ -6,13 +6,14 @@
 
 namespace vision
 {
+enum class RingRoute : std::uint8_t {None,Left,Straight};
 struct RingGuidanceFrame
 {
     RingPatchFrame ring;
     GuidancePath guidance;
     GuidancePath candidate_left, candidate_right; // 左向路线及另一候选；重获外环时参考侧可不同。
     RingSide selected_boundary=RingSide::None;
-    RingSide selected_route=RingSide::None; // 路线方向；不与参考边界侧混用。
+    RingRoute selected_route=RingRoute::None; // 出口直行不等于跟随右转支路。
     const char* selection_reason="NORMAL_55";
     bool active() const
     { return ring.status.side!=RingSide::None && ring.status.stage!=RingPatchStage::Normal; }

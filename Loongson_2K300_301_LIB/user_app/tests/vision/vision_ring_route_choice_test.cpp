@@ -4,6 +4,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <string>
 int main(int argc,char** argv) {
     using namespace vision;assert(argc==2);
     std::ifstream input(argv[1],std::ios::binary);assert(input);
@@ -19,6 +20,25 @@ int main(int argc,char** argv) {
         const auto d=diagnostic.update(image,camera_debug_config(),{},H,inverse,n,
             1+std::llround((n-1)*1000./30),25,true);
         const auto& selected=f.result.guidance;const auto& other=d.result.guidance;
+        if(n>=367 && n<=369) {
+            assert(selected.result.valid && selected.result.target_y==55);
+            assert(selected.result.center_x2>=100 && selected.result.center_x2<=140);
+        }
+        if(n==391) {
+            std::cerr<<"F391 exit target x="<<selected.result.center_x2*.5f
+                <<" reason="<<f.result.selection_reason<<'\n';
+            assert(selected.result.valid && selected.result.target_y==55 &&
+                selected.result.center_x2>=130 && selected.result.center_x2<=170);
+            assert(selected.result.source==PathSource::RightNormal);
+            for(int value:{kRoadBlack,kRoadInvalid}) {
+                auto broken=image.clone();broken.row(83).setTo(value);
+                const auto before=broken.clone();auto copy=processor;
+                const auto bad=copy.update(broken,camera_debug_config(),{},H,inverse,n+1,
+                    1+std::llround(n*1000./30),25);
+                assert(!bad.result.guidance.result.valid); // 选直行也不能越过黑/Unknown断段。
+                assert(cv::norm(broken,before,cv::NORM_INF)==0);
+            }
+        }
         assert(f.result.ring.status.stage==d.result.ring.status.stage);
         assert(f.result.ring.status.side==d.result.ring.status.side);
         assert(f.result.ring.reason==d.result.ring.reason);
@@ -34,18 +54,25 @@ int main(int argc,char** argv) {
         assert(selected.result.target_y==other.result.target_y && selected.result.center_x2==other.result.center_x2 &&
             selected.result.deviation_x2==other.result.deviation_x2 && selected.result.source==other.result.source);
         assert(f.result.selected_route==d.result.selected_route && f.result.selected_boundary==d.result.selected_boundary);
-        assert(f.result.candidate_right.center.empty());
-        if(n!=101 && n!=339 && n!=410)continue;
+        assert(std::string(f.result.selection_reason)==d.result.selection_reason);
+        if(f.result.ring.status.stage==RingPatchStage::Leaving) {
+            assert(f.result.selected_route==RingRoute::Straight && f.result.selected_boundary==RingSide::Right);
+            assert(std::string(f.result.selection_reason)=="EXIT_STRAIGHT");
+            assert(selected.center==f.result.candidate_right.center && f.result.candidate_left.center.empty());
+        } else assert(f.result.candidate_right.center.empty());
+        assert(cv::norm(image,saved,cv::NORM_INF)==0);
+        if(n!=101 && n!=339 && n!=391 && n!=410)continue;
         const auto& path=f.result.guidance;
-        if(f.result.selected_boundary!=RingSide::Left || !path.result.valid)
-            std::cerr<<"F"<<n<<" expected left route and reachable dynamic target, selected="
-                <<int(f.result.selected_boundary)<<" reason="<<path.reason<<'\n';
-        assert(f.result.selected_boundary==RingSide::Left);
-        assert(path.result.valid && path.result.target_found && path.result.target_y>=55 && path.result.target_y<=80);
-        assert(path.result.source==PathSource::LeftNormal);
-        assert(path.center==f.result.candidate_left.center);
-        assert(f.result.candidate_right.center.empty()); // 主板不计算未选侧。
-        if(n==339)assert(path.center.back().x<path.center.front().x);
+        const bool leaving=n!=101;
+        assert(f.result.selected_route==(leaving?RingRoute::Straight:RingRoute::Left));
+        assert(f.result.selected_boundary==(leaving?RingSide::Right:RingSide::Left));
+        if(n!=339)assert(path.result.valid); // 早期右参考确实过短时，不能伪造有效目标。
+        if(path.result.valid) {
+            assert(path.result.target_found && path.result.target_y>=55 && path.result.target_y<=80);
+            assert(path.result.source==(leaving?PathSource::RightNormal:PathSource::LeftNormal));
+        }
+        assert(path.center==(leaving?f.result.candidate_right.center:f.result.candidate_left.center));
+        assert((leaving?f.result.candidate_left.center:f.result.candidate_right.center).empty());
         for(std::size_t i=0;i<path.center.size();++i) {
             const auto q=path.center[i];
             for(int dx=-1;dx<=1;++dx)assert(road_pixel_at(image,cvRound(q.x)+dx,cvRound(q.y))==kRoadWhite &&
@@ -54,6 +81,6 @@ int main(int argc,char** argv) {
         }
         assert(cv::norm(image,saved,cv::NORM_INF)==0);++checked;
     }
-    assert(checked==3);
-    std::cout<<"PASS: 456 frames single/dual outputs identical; F101/F339 left; F410 current-V left recovery; dynamic target\n";
+    assert(checked==4);
+    std::cout<<"PASS: 456 frames single/dual outputs identical; F101 left; stage6 straight with current right reference; F391/F410 valid; dynamic target\n";
 }

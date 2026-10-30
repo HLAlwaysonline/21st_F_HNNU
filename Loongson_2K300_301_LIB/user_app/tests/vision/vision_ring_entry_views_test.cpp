@@ -209,7 +209,7 @@ void check_views(const std::vector<cv::Mat>& images,const std::vector<cv::Point2
             if(second) {
                 ++all_second;all_patches+=!ring.patch.points.empty();all_valid+=f.result.guidance.result.valid;
                 const bool reacquired=std::string(f.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
-                checks.require(f.result.selected_route==vision::RingSide::Left &&
+                checks.require(f.result.selected_route==vision::RingRoute::Left &&
                     f.result.selected_boundary==(reacquired?vision::RingSide::Right:vision::RingSide::Left) &&
                     f.result.guidance.center==f.result.candidate_left.center &&
                     f.result.candidate_right.center.empty(),
