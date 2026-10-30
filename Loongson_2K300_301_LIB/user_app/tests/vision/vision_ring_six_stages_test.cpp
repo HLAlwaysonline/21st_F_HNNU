@@ -69,7 +69,7 @@ void check_guidance(const cv::Mat& image,const GuidancePath& path,RingPatchStage
         for(auto p:path.center)if(cvRound(p.y)>=55 && cvRound(p.y)<target_y) {
             target_y=cvRound(p.y);expected=p;
         }
-        assert(target_y<=80 && target.source==((reacquired || stage==RingPatchStage::Leaving || stage==RingPatchStage::FirstSeen)?
+        assert(target_y<=80 && target.source==((reacquired || stage==RingPatchStage::FirstSeen)?
             PathSource::RightNormal:PathSource::LeftNormal));
         assert(target.target_y==target_y && target.center_x2==cvRound(2*expected.x));
         white_pixel(image,{cvRound(tx),target.target_y},true);
@@ -203,12 +203,14 @@ int main(int argc,char** argv) {
     RingDebugProcessor processor;
     std::array<unsigned,7> first{},count{},patch_count{},valid{};
     unsigned previous=0;
+    bool exit_seen=false;
     std::uint64_t inner_missing_since=0;
     for(unsigned n=1;n<=images.size();++n) {
         const auto& image=images[n-1];const auto saved=image.clone();
         const auto time=1+static_cast<std::uint64_t>(std::llround((n-1)*1000./30));
         const auto f=processor.update(image,camera_debug_config(),{},H,inverse,n,time,25);
         const auto& ring=f.result.ring;const auto stage=stage_number(ring.status.stage);
+        if(stage==6 && ring.features.outer_v.x>=0)exit_seen=true;
         assert(stage<=6 && ((previous==6 && stage==0) || (stage>=previous && stage<=previous+1)));
         if(stage!=previous) {
             if(stage==6)assert(inner_missing_since && time-inner_missing_since>=80);
@@ -221,7 +223,8 @@ int main(int argc,char** argv) {
         const bool reacquired=std::string(f.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
         const bool patched_inner=std::string(f.result.selection_reason)=="INNER_EXIT_PATCH" ||
             std::string(f.result.selection_reason)=="INNER_EXIT_VISIBLE_PATCH";
-        if(stage>=1)check_guidance(image,f.result.guidance,ring.status.stage,n,time,reacquired || patched_inner);
+        if(stage>=1)check_guidance(image,f.result.guidance,ring.status.stage,n,time,
+            reacquired || patched_inner || (stage==6 && exit_seen));
         if(stage==3 || stage==5) {
             assert(f.result.selected_route==RingRoute::Left);
             assert(f.result.selected_boundary==((reacquired || patched_inner)?RingSide::Right:RingSide::Left));
@@ -244,9 +247,13 @@ int main(int argc,char** argv) {
             } else assert(ring.outer_trace.points.empty());
         }
         if(stage==2 || stage==6) {
-            assert(f.result.selected_route==RingRoute::Straight && f.result.selected_boundary==RingSide::Right);
-            assert(std::string(f.result.selection_reason)==(stage==2?"APPROACH_STRAIGHT":"EXIT_STRAIGHT") && !reacquired);
-            assert(f.result.guidance.center==f.result.candidate_right.center && f.result.candidate_left.center.empty());
+            const bool straight=stage==2 || exit_seen;
+            assert(f.result.selected_route==(straight?RingRoute::Straight:RingRoute::Left));
+            assert(f.result.selected_boundary==(straight?RingSide::Right:RingSide::Left));
+            assert(std::string(f.result.selection_reason)==(stage==2?"APPROACH_STRAIGHT":
+                exit_seen?"EXIT_STRAIGHT":n>=345 && n<=347?"EXIT_TURN_LEFT_VISIBLE":"EXIT_TURN_LEFT") && !reacquired);
+            assert(f.result.guidance.center==(straight?f.result.candidate_right.center:f.result.candidate_left.center));
+            assert((straight?f.result.candidate_left.center:f.result.candidate_right.center).empty());
             assert(ring.outer_trace.points.empty());
         }
         if(stage==1 || stage==4)assert(ring.patch.points.empty());

@@ -267,9 +267,9 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
 {
     RingGuidanceFrame output;
     if(!allow_entry && machine_.status().stage==RingPatchStage::Normal)
-    {machine_.reset();return output;}
+    {reset();return output;}
     output.ring=machine_.update(binary,start,left,right,timestamp,top_y,tuning);
-    if(!output.active()) return output;
+    if(!output.active()) {exit_straight_=false;return output;}
     auto& ring=output.ring;
     auto& guidance=output.guidance;
     guidance.result.frame=number;guidance.result.timestamp_ms=timestamp;
@@ -284,10 +284,12 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     const bool entry=stage==RingPatchStage::InitialEntry;
     const bool approach=stage==RingPatchStage::FirstSeen;
     const bool leaving=stage==RingPatchStage::Leaving;
-    const bool straight=approach || leaving;
+    if(!leaving)exit_straight_=false;
+    else if(ring.features.outer_v.x>=0 && ring.reason==RingFrameReason::Ready)exit_straight_=true;
+    const bool straight=approach || (leaving && exit_straight_);
     output.selected_route=straight?RingRoute::Straight:RingRoute::Left;
     output.selected_boundary=straight?RingSide::Right:RingSide::Left;
-    output.selection_reason=entry?"ENTRY_KEEP_LEFT":leaving?"EXIT_STRAIGHT":
+    output.selection_reason=entry?"ENTRY_KEEP_LEFT":leaving?(straight?"EXIT_STRAIGHT":"EXIT_TURN_LEFT"):
         approach?"APPROACH_STRAIGHT":"INNER_EXIT_LEFT";
     const auto candidate=[&](const BorderTrace& segment,bool left_side,const RingPatch* limit=nullptr,
                              bool limit_left=true) {
@@ -295,8 +297,8 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
             start,H,inverse,binary.size());
         return checked_candidate(binary,start,ground,left_side,inverse,number,timestamp,top_y,limit,limit_left);
     };
-    // 六阶段次序已区分两次外V：第一次入环，第二次直接沿出口走。
-    // 板端只计算当前路线，离线双候选不参与选择；出口失效时也不回到环内左支路。
+    // 第六阶段先延续左向出口弯；本帧出环V确认后才锁定直行，失效不退回环内左支路。
+    // 板端只计算当前路线，离线双候选不参与选择。
     if(straight) {
         if(approach && (ring.patch.reason!=RingPatchReason::Ready || ring.patch.points.size()<2 ||
             ring.patch.points.front().y<=ring.patch.points.back().y)) {
@@ -339,6 +341,24 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     }
     auto segment=retained_border(left,binary.size(),true);
     output.candidate_left=candidate(segment,true);
+    // 出环左转时左边界可能刚出画，只剩两三个可信点。仅以本帧连续白色画框作可见界限，
+    // 不把画外当实测道路，也不越过黑/Unknown；仍完整核验偏移后的中线和目标。
+    const auto observed=observed_border_size(left);
+    if(leaving && !output.candidate_left.result.valid && observed && left.frame_edge_samples>0 &&
+        left.invalid_samples==left.frame_edge_samples && left.points[observed-1].x<=1) {
+        BorderTrace visible;
+        visible.points.assign(left.points.begin(),left.points.begin()+observed);
+        for(int y=visible.points.back().y-1;y>=kRingLookaheadNearY;--y) {
+            if(road_pixel_at(binary,0,y)!=kRoadWhite || road_pixel_at(binary,1,y)!=kRoadWhite)break;
+            visible.points.emplace_back(0,y);
+        }
+        visible.stop_reason=BorderStopReason::ReachedLimit;
+        auto continued=candidate(visible,true);
+        if(continued.result.valid && continued.result.center_x2<start.left_x+start.right_x) {
+            output.candidate_left=std::move(continued);
+            output.selection_reason="EXIT_TURN_LEFT_VISIBLE";
+        }
+    }
     // 近端左边界确实画外/过短时，用同一当前V向左外环重获左分支，绝不改跟直行支路。
     if(entry && !output.candidate_left.result.valid &&
         (segment.points.empty() || segment.points.front().y-segment.points.back().y<start.y-kRingTargetMaxY) &&

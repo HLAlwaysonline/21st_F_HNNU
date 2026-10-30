@@ -12,6 +12,7 @@ int main(int argc,char** argv) {
         {92.115f,74.235f},{64.70f,75.575f}},200,125,{160,120});
     cv::Mat inverse;assert(cv::invert(H,inverse));RingDebugProcessor processor,diagnostic;
     unsigned checked=0;
+    bool exit_seen=false;
     for(unsigned n=1;n<=456;++n) {
         cv::Mat image(120,160,CV_8UC1);input.read(reinterpret_cast<char*>(image.data),19200);assert(input);
         image.rowRange(0,25).setTo(0);image.rowRange(93,120).setTo(0);
@@ -56,9 +57,13 @@ int main(int argc,char** argv) {
         assert(f.result.selected_route==d.result.selected_route && f.result.selected_boundary==d.result.selected_boundary);
         assert(std::string(f.result.selection_reason)==d.result.selection_reason);
         if(f.result.ring.status.stage==RingPatchStage::Leaving) {
-            assert(f.result.selected_route==RingRoute::Straight && f.result.selected_boundary==RingSide::Right);
-            assert(std::string(f.result.selection_reason)=="EXIT_STRAIGHT");
-            assert(selected.center==f.result.candidate_right.center && f.result.candidate_left.center.empty());
+            exit_seen=exit_seen || f.result.ring.features.outer_v.x>=0;
+            assert(f.result.selected_route==(exit_seen?RingRoute::Straight:RingRoute::Left));
+            assert(f.result.selected_boundary==(exit_seen?RingSide::Right:RingSide::Left));
+            assert(std::string(f.result.selection_reason)==(exit_seen?"EXIT_STRAIGHT":
+                n>=345 && n<=347?"EXIT_TURN_LEFT_VISIBLE":"EXIT_TURN_LEFT"));
+            assert(selected.center==(exit_seen?f.result.candidate_right.center:f.result.candidate_left.center));
+            assert((exit_seen?f.result.candidate_left.center:f.result.candidate_right.center).empty());
         } else if(f.result.ring.status.stage==RingPatchStage::FirstSeen) {
             assert(f.result.selected_route==RingRoute::Straight && f.result.selected_boundary==RingSide::Right);
             assert(selected.center==f.result.candidate_right.center && f.result.candidate_left.center.empty());
@@ -66,10 +71,10 @@ int main(int argc,char** argv) {
         assert(cv::norm(image,saved,cv::NORM_INF)==0);
         if(n!=101 && n!=339 && n!=391 && n!=410)continue;
         const auto& path=f.result.guidance;
-        const bool leaving=n!=101;
+        const bool leaving=n!=101 && n!=339;
         assert(f.result.selected_route==(leaving?RingRoute::Straight:RingRoute::Left));
         assert(f.result.selected_boundary==(leaving?RingSide::Right:RingSide::Left));
-        if(n!=339)assert(path.result.valid); // 早期右参考确实过短时，不能伪造有效目标。
+        assert(path.result.valid); // 出环V尚未出现的F339保持真实左向路线。
         if(path.result.valid) {
             assert(path.result.target_found && path.result.target_y>=55 && path.result.target_y<=80);
             assert(path.result.source==(leaving?PathSource::RightNormal:PathSource::LeftNormal));

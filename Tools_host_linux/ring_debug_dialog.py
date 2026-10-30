@@ -24,7 +24,7 @@ RULES = {
     3: "沿本帧左向中线入环，直到V可靠离场；优先复用已有左边界，仅几何不足时从当前V重获同一左分支。",
     4: "V离场后恢复正常扫线及55行目标；检测到本帧内V后进入5。",
     5: "内V至原图(0,58)补边参与左向中线拟合；保留可信近端，左边界出画时由补边续线，直到内V可靠离场。",
-    6: "外V第二次出现时直行出环，参考当前右边界；V可靠离场后回0。",
+    6: "先沿左向路线转向出口；本帧出环V出现后锁定直行路线，随后漏检也不回选环内左支路；V可靠离场后回0。",
 }
 
 
@@ -416,7 +416,8 @@ class RingDebugDialog(QDialog):
             target = f"有效，偏差{info['deviation']:+.1f}像素，目标原图y={info['target_y']}" if info["valid"] else "无效"
             boundary = {"Left": "左边界", "Right": "右边界", "None": "正常中线"}.get(info.get("selected_boundary"), "未提供")
             straight_label = "入环前直行" if info["stage"]==2 else "出口直行"
-            route = {"left": "左向路线", "straight": straight_label, "right": "右向路线", "none": "正常中线"}.get(info.get("selected_route"))
+            left_label = "出口左转" if info["stage"]==6 else "左向路线"
+            route = {"left": left_label, "straight": straight_label, "right": "右向路线", "none": "正常中线"}.get(info.get("selected_route"))
             choice = f"{route}，参考{boundary}" if route else boundary
             candidate_counts = f"左向候选{info.get('candidate_left_points', 0)}点 / 另一候选{info.get('candidate_right_points', 0)}点"
             if info.get("selected_route") in ("left", "right", "straight"):

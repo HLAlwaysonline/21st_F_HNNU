@@ -13,6 +13,7 @@ int main(int argc,char** argv) {
         {92.115f,74.235f},{64.70f,75.575f}},200,125,{160,120});
     cv::Mat inverse;assert(cv::invert(H,inverse));RingDebugProcessor processor;
     unsigned joined=0,entry_valid=0,exit_valid=0,inside_valid=0;
+    bool exit_seen=false;
     for(unsigned n=1;n<=456;++n) {
         cv::Mat image(120,160,CV_8UC1);input.read(reinterpret_cast<char*>(image.data),19200);assert(input);
         image.rowRange(0,25).setTo(0);image.rowRange(93,120).setTo(0);const auto saved=image.clone();
@@ -35,16 +36,19 @@ int main(int argc,char** argv) {
             ((std::string(f.result.selection_reason)=="INNER_EXIT_PATCH" ||
               std::string(f.result.selection_reason)=="INNER_EXIT_VISIBLE_PATCH")?RingSide::Right:RingSide::Left));
         if(stage==RingPatchStage::FirstSeen || stage==RingPatchStage::Leaving) {
-            assert(f.result.selected_route==RingRoute::Straight && f.result.selected_boundary==RingSide::Right);
-            assert(f.result.guidance.center==f.result.candidate_right.center);
-            assert(f.result.candidate_left.center.empty());
+            if(stage==RingPatchStage::Leaving)exit_seen=exit_seen || f.result.ring.features.outer_v.x>=0;
+            const bool straight=stage==RingPatchStage::FirstSeen || exit_seen;
+            assert(f.result.selected_route==(straight?RingRoute::Straight:RingRoute::Left));
+            assert(f.result.selected_boundary==(straight?RingSide::Right:RingSide::Left));
+            assert(f.result.guidance.center==(straight?f.result.candidate_right.center:f.result.candidate_left.center));
+            assert((straight?f.result.candidate_left.center:f.result.candidate_right.center).empty());
             if(stage==RingPatchStage::Leaving)exit_valid+=f.result.guidance.result.valid;
         }
         if(n==101 || n==339 || n==353 || n==391 || n==410) {
-            const bool leaving=n!=101;
+            const bool leaving=n!=101 && n!=339;
             assert(f.result.selected_route==(leaving?RingRoute::Straight:RingRoute::Left));
             assert(f.result.selected_boundary==(leaving?RingSide::Right:RingSide::Left));
-            if(n!=339)assert(f.result.guidance.result.valid);
+            assert(f.result.guidance.result.valid);
             if(f.result.guidance.result.valid) {
                 assert(f.result.guidance.result.target_y>=55 && f.result.guidance.result.target_y<=80);
                 assert(f.result.guidance.result.source==(leaving?PathSource::RightNormal:PathSource::LeftNormal));

@@ -36,9 +36,10 @@ public:
         const DebugConfig& config, std::uint64_t frame, std::uint64_t timestamp_ms,
         int top_y, bool allow_entry=true, const RingPatchTuning& tuning = {},
         bool collect_candidates=false);
-    void reset() { machine_.reset(); }
+    void reset() { machine_.reset();exit_straight_=false; }
 private:
     RingPatchMachine machine_;
+    bool exit_straight_=false; // 第六阶段当前出环V确认后锁定直行，漏检/断流不退回左支路。
 };
 
 // 绿：特征补边；青：V向左扫出的外环；暗紫/橙：左右候选；红：所选中线；蓝：实际目标。
