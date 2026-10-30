@@ -289,6 +289,7 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
         cv::Point p(x,y),first_next;int back=2,first_back=-1;
         int min_x=x,max_x=x,min_y=y,max_y=y;
         const auto known=[&]() {
+            if(far_a && max_y-min_y<tuning.p_prominence*scale)return false;
             for(int row=min_y;row<=max_y;++row)for(int col=min_x;col<=max_x;++col)
                 if(pixel(col,row)==kRoadInvalid)return false;
             return true;
@@ -402,9 +403,19 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
     }
     result.reason=RingAPReason::NoP;
     if(far_a) {
-        // 远处仍检查封闭且突出的黑岛和对侧直边，避免十字误判；不保留P或生成AP。
+        // 远处小岛可能只有几行高，不能先要求近处P的同行突出峰和A/P间距。
+        // 只补查被原8行间距排除的近A区域，不让远离A的其他黑块替代P证据。
+        const bool distant_island=py<0;
+        for(int y=from.y-5*scale;py<0 && y>=std::max(top_y+scale,from.y-2*support);--y)
+            if(px[y]>0 && black_width[y]>=tuning.island_width*scale && black_width[y]<px[y] &&
+                enclosed(px[y]-1,y))py=y;
         if(py>=0) {
             result.reason=straight_outer(py);
+            // 前弯接入口时，远端轮廓可已转向；留足A下方20行余量再验近端直边。
+            // 仍保留原容差和至少8行支撑，缺行/未知输入不走此回退。
+            const int near_y=from.y+5*support;
+            if(distant_island && result.reason==RingAPReason::OuterCurved && near_y<=start.y-2*support)
+                result.reason=straight_segment(near_y,start.y);
             if(result.reason==RingAPReason::Ready)result.reason=RingAPReason::Approach;
         }
         return result;

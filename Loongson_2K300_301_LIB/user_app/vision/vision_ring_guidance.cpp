@@ -368,27 +368,6 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     }
     auto segment=retained_border(inner,binary.size(),ring_left);
     turn_path=candidate(segment,ring_left);
-    // 出环转弯时环侧边界可能刚出画，只剩两三个可信点。仅以本帧连续白色画框作可见界限，
-    // 不把画外当实测道路，也不越过黑/Unknown；仍完整核验偏移后的中线和目标。
-    const auto observed=observed_border_size(inner);
-    if(leaving && !turn_path.result.valid && observed && inner.frame_edge_samples>0 &&
-        inner.invalid_samples==inner.frame_edge_samples &&
-        (ring_left?inner.points[observed-1].x<=1:inner.points[observed-1].x>=binary.cols-2)) {
-        BorderTrace visible;
-        visible.points.assign(inner.points.begin(),inner.points.begin()+observed);
-        const int edge=ring_left?0:binary.cols-1,neighbour=ring_left?1:binary.cols-2;
-        for(int y=visible.points.back().y-1;y>=kRingLookaheadNearY;--y) {
-            if(road_pixel_at(binary,edge,y)!=kRoadWhite || road_pixel_at(binary,neighbour,y)!=kRoadWhite)break;
-            visible.points.emplace_back(edge,y);
-        }
-        visible.stop_reason=BorderStopReason::ReachedLimit;
-        auto continued=candidate(visible,ring_left);
-        if(continued.result.valid && (ring_left?continued.result.center_x2<start.left_x+start.right_x:
-            continued.result.center_x2>start.left_x+start.right_x)) {
-            turn_path=std::move(continued);
-            output.selection_reason=ring_left?"EXIT_TURN_LEFT_VISIBLE":"EXIT_TURN_RIGHT_VISIBLE";
-        }
-    }
     // 近端环侧边界画外/过短时，用当前V沿环向重获同一外环，绝不改跟直行支路。
     if(entry && !turn_path.result.valid &&
         (segment.points.empty() || segment.points.front().y-segment.points.back().y<start.y-kRingTargetMaxY) &&
@@ -401,6 +380,32 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
             output.selection_reason=ring_left?"LEFT_OUTER_REACQUIRED":"RIGHT_OUTER_REACQUIRED";
         }
         else ring.outer_trace={};
+    }
+    // 入/出环转弯时，实测环侧及V外环均不足，再复用连续白色画框作当前可见界限。
+    // 不把画外当实测道路，不越过黑/Unknown；入环须有当前V，目标须沿本环转向。
+    const auto observed=observed_border_size(inner);
+    const int edge=ring_left?0:binary.cols-1,neighbour=ring_left?1:binary.cols-2;
+    const auto visible_count=observed?observed:
+        entry && !inner.points.empty() && inner.points.front()==cv::Point(edge,start.y) &&
+        road_pixel_at(binary,edge,start.y)==kRoadWhite &&
+        road_pixel_at(binary,neighbour,start.y)==kRoadWhite?1u:0u;
+    if((leaving || (entry && ring.features.entry_v.x>=0)) && !turn_path.result.valid && visible_count &&
+        inner.frame_edge_samples>0 && inner.invalid_samples==inner.frame_edge_samples &&
+        (ring_left?inner.points[visible_count-1].x<=1:inner.points[visible_count-1].x>=binary.cols-2)) {
+        BorderTrace visible;
+        visible.points.assign(inner.points.begin(),inner.points.begin()+visible_count);
+        for(int y=visible.points.back().y-1;y>=kRingLookaheadNearY;--y) {
+            if(road_pixel_at(binary,edge,y)!=kRoadWhite || road_pixel_at(binary,neighbour,y)!=kRoadWhite)break;
+            visible.points.emplace_back(edge,y);
+        }
+        visible.stop_reason=BorderStopReason::ReachedLimit;
+        auto continued=candidate(visible,ring_left);
+        if(continued.result.valid && (ring_left?continued.result.center_x2<start.left_x+start.right_x:
+            continued.result.center_x2>start.left_x+start.right_x)) {
+            turn_path=std::move(continued);
+            output.selection_reason=entry?(ring_left?"ENTRY_LEFT_VISIBLE":"ENTRY_RIGHT_VISIBLE"):
+                ring_left?"EXIT_TURN_LEFT_VISIBLE":"EXIT_TURN_RIGHT_VISIBLE";
+        }
     }
     if(entry && ring.features.entry_v.x<0 && !ring.v_departing) {
         turn_path.result.valid=turn_path.result.target_found=false;
