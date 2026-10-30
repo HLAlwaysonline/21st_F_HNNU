@@ -180,20 +180,32 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
                     (a_index<0 || cx(p.x)>cx(inner.points[a_index].x))) a_index=i;
             }
         }
+        int min_y=start.y;
+        for(int i=0;i<=a_index;++i) {
+            min_y=std::min(min_y,inner.points[i].y);
+            if(inner.points[i].y-min_y>scale) {a_index=-1;break;}
+        }
+        // 斜向入口可能没有同行突跳；仅在原检查缺A时复用已扫轮廓找至少直角的内折。
+        // 点积/叉积避免三角函数；仍由下方黑岛、外侧直边及持续确认判别环岛。
+        min_y=start.y;
+        if(a_index<0)for(int i=0;i+support<int(observed_border_size(inner));++i) {
+            min_y=std::min(min_y,inner.points[i].y);
+            if(inner.points[i].y-min_y>scale)break; // 绕回后的上支路不能冒充入口A。
+            if(i<support)continue;
+            const auto p=inner.points[i],before=inner.points[i-support],after=inner.points[i+support];
+            const int ux=cx(p.x)-cx(before.x),uy=p.y-before.y,
+                vx=cx(after.x)-cx(p.x),vy=after.y-p.y;
+            if(uy<=-2*scale && ux>=0 && vx<=-3*scale && vy>=-2*scale &&
+                ux*vx+uy*vy<=0 && ux*vy-uy*vx<0 && p.y<=start.y-8*scale &&
+                (a_index<0 || cx(p.x)>cx(inner.points[a_index].x)))a_index=i;
+        }
         if(a_index>=0 && following) {
             const auto a=inner.points[a_index];
             if(std::abs(a.x-previous_a.x)>search || a.y<previous_a.y-support || a.y>previous_a.y+search)
                 a_index=-1;
         }
         if (a_index<0 && !points_only && !following) return result;
-        int min_y=start.y;
-        bool forward=true;
-        for (int i=0; i<=a_index; ++i)
-        {
-            min_y=std::min(min_y,inner.points[i].y);
-            if (inner.points[i].y-min_y>scale) forward=false;
-        }
-        if (a_index>=0 && forward)
+        if (a_index>=0)
         {
             from=inner.points[a_index];
             result.features.a=from;
@@ -345,6 +357,8 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
     int py=-1;
     // 阶段3/6只找同形支路V，不运行P候选/黑岛闭合检查。
     const int p_bottom=tracking_p?start.y-gap:from.y-8*scale;
+    // A已接近时容许黑岛仅在环侧裁出画；轮廓仍须在ROI上下沿之间闭合且全部已知。
+    const bool clipped_island=result.features.a.y>=tuning.a_near_y*scale;
     // 初见须封闭且突出；确认后沿局部凸缘追踪同一P，容许岛边变平或离开裁剪区。
     // 追踪窗口限制每帧位移及反向跳变；当前P缺失时不返回旧P。
     for (int y=p_bottom; !entry && (tracking_p || !result.features.a_held) && y>=top_y+gap; --y)
@@ -357,9 +371,9 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
                 y<previous_p.y-std::min(tuning.p_track_step*scale,2*gap) ||
                 y>previous_p.y+tuning.p_track_step*scale)continue;
             // 仍取本帧黑岛凸点；相对最后实际P限位，允许连续小幅纠偏。
-            if((py<0 || px[y]>px[py]) && enclosed(px[y]-1,y,result.features.a_held))py=y;
+            if((py<0 || px[y]>px[py]) && enclosed(px[y]-1,y,result.features.a_held || clipped_island))py=y;
         } else if(px[y]-std::max(px[y-gap],px[y+gap])>=tuning.p_prominence*scale &&
-            (py<0 || px[y]>px[py]) && enclosed(px[y]-1,y)) py=y;
+            (py<0 || px[y]>px[py]) && enclosed(px[y]-1,y,clipped_island)) py=y;
     }
     result.reason=RingAPReason::NoP;
     if(far_a) {
