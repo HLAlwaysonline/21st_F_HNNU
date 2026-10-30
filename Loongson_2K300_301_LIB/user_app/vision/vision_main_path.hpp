@@ -12,9 +12,9 @@ struct MainPathFrame {
     std::vector<CornerType> left_types,right_types;
     RoadTrace trace;
     CrossStraightPath cross;
-    RingGuidanceFrame ring; // guidance始终为主程序实际输出；active()表示左环接管。
+    RingGuidanceFrame ring; // guidance始终为主程序实际输出；active()表示环岛接管。
 };
-// 主程序每帧只扫一次左右边界；左环接管时跳过十字/普通自适应与预测。
+// 主程序每帧只扫一次左右边界；环岛接管时跳过十字/普通自适应与预测。
 class MainPathProcessor {
 public:
     MainPathFrame update(const cv::Mat& binary,const DebugConfig& config,

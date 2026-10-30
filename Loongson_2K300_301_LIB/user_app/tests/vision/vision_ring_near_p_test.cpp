@@ -22,13 +22,24 @@ vision::RingPatchFrame feed(vision::RingPatchMachine& machine,const cv::Mat& ima
 }
 int main(int argc,char** argv) {
     using namespace vision;
-    RingPatchMachine tracking;assert(tracking.start(RingSide::Left));
-    assert(tracking.advance(RingPatchStage::FirstSeen));
-    const auto p=feed(tracking,scene(false),1);assert(p.features.p==cv::Point(82,40));
-    const auto v=feed(tracking,scene(true),34);
-    if(v.features.p.x>=0)std::cerr<<"attached entry branch incorrectly retained as P: "<<v.features.p<<'\n';
-    assert(v.features.p.x<0 && v.patch.points.empty());
-    assert(feed(tracking,scene(false),67).features.p==cv::Point(82,40));
+    for(bool mirrored:{false,true}) {
+        const auto view=[&](cv::Mat image) {if(mirrored)cv::flip(image,image,1);return image;};
+        RingPatchMachine tracking;assert(tracking.start(mirrored?RingSide::Right:RingSide::Left));
+        assert(tracking.advance(RingPatchStage::FirstSeen));
+        const cv::Point point(mirrored?77:82,40);
+        assert(feed(tracking,view(scene(false)),1).features.p==point);
+        const auto v=feed(tracking,view(scene(true)),34);
+        assert(v.features.p.x<0 && v.patch.points.empty());
+        assert(feed(tracking,view(scene(false)),67).features.p==point);
+        // P缺失时仍找当前入口V；不能先把无效x=-1作右环坐标反射。
+        auto branch=scene(false);branch.rowRange(25,93).setTo(0);
+        for(int y=25;y<=92;++y)branch.row(y).colRange(20,131-(92-y)/2).setTo(255);
+        cv::rectangle(branch,{0,25},{70,58},cv::Scalar(0),cv::FILLED);
+        const auto current=view(branch);
+        const auto missing=feed(tracking,current,100);
+        assert(missing.features.p.x<0 && missing.features.entry_v.x>=0 && missing.features.a_held);
+        assert(feed(tracking,current,180).status.stage==RingPatchStage::InitialEntry);
+    }
     assert(argc==3);std::ifstream input(argv[1],std::ios::binary);assert(input);
     const auto H=make_ground_homography({{67.245f,62.945f},{88.815f,62.285f},
         {92.115f,74.235f},{64.70f,75.575f}},200,125,{160,120});

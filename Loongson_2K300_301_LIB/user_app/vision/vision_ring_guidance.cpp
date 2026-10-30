@@ -208,7 +208,7 @@ BorderTrace retained_border(const BorderTrace& raw,cv::Size size,bool left_side,
     return select_guidance_border({raw,path,corners,types},size);
 }
 
-// 第五阶段保留当前右边界的近端，至当前内V后接有限补边，再统一偏移生成左向中线。
+// 第五阶段保留当前外边界的近端，至当前内V后接有限补边，再统一偏移生成环向中线。
 // 不改二值图、不重扫图；只在可信观测前缀内定位V，不能越过Unknown接到回绕段。
 BorderTrace inner_exit_border(const BorderTrace& raw,cv::Point v,const RingPatch& patch)
 {
@@ -236,23 +236,26 @@ BorderTrace inner_exit_border(const BorderTrace& raw,cv::Point v,const RingPatch
     return out;
 }
 
-// 左侧道路出画且固定宽度法线退化时，取当前可见通道中点；画框不冒充实测左边界。
-// 只遍历已有补后右边界和每行一个左缘像素，不另扫整图；后续仍核验整条中线三白。
-BorderTrace visible_inner_center(const cv::Mat& binary,const BorderTrace& right,const StartLine& start)
+// 环侧道路出画且法线退化时，取当前可见通道中点；画框不冒充实测边界。
+// 只遍历已有外边界和每行一个侧缘像素，不另扫整图；后续仍核验整条中线三白。
+BorderTrace visible_channel_center(const cv::Mat& binary,const BorderTrace& outer,const StartLine& start,
+    bool outer_left)
 {
     BorderTrace out;
-    if(start.left_x!=0 || right.points.size()<2) return out;
+    const int edge=outer_left?binary.cols-1:0;
+    const auto cx=[&](int x) {return outer_left?binary.cols-1-x:x;};
+    if((outer_left?start.right_x!=edge:start.left_x!=edge) || outer.points.size()<2) return out;
     std::array<int,240> rows;rows.fill(-1);
-    for(std::size_t i=1;i<right.points.size();++i) {
-        cv::LineIterator line(binary,right.points[i-1],right.points[i],8);
+    for(std::size_t i=1;i<outer.points.size();++i) {
+        cv::LineIterator line(binary,outer.points[i-1],outer.points[i],8);
         for(int j=0;j<line.count;++j,++line) {
             const auto p=line.pos();auto& x=rows[p.y];
-            x=x<0?p.x:std::min(x,p.x);
+            x=x<0?cx(p.x):std::min(x,cx(p.x));
         }
     }
     for(int y=start.y;y>=kRingLookaheadNearY;--y) {
-        if(rows[y]<4 || road_pixel_at(binary,0,y)!=kRoadWhite) break;
-        out.points.emplace_back((rows[y]+1)/2,y);
+        if(rows[y]<4 || road_pixel_at(binary,edge,y)!=kRoadWhite) break;
+        out.points.emplace_back(cx((rows[y]+1)/2),y);
     }
     out.stop_reason=BorderStopReason::ReachedLimit;
     return out;
@@ -274,11 +277,15 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     auto& guidance=output.guidance;
     guidance.result.frame=number;guidance.result.timestamp_ms=timestamp;
     guidance.result.target_y=kRingLookaheadNearY;guidance.reason="RING_UNAVAILABLE";
-    if(ring.status.side==RingSide::Right)
-    {guidance.reason="RING_RIGHT_CLASSIFIED";return output;}
     if(!start.valid || !valid_debug_config(config,binary.rows) ||
         ring.reason==RingFrameReason::BadInput || ring.reason==RingFrameReason::UntrustedBorder) return output;
     const auto stage=ring.status.stage;
+    const bool ring_left=ring.status.side==RingSide::Left;
+    const auto inner_side=ring.status.side,outer_side=ring_left?RingSide::Right:RingSide::Left;
+    const auto& inner=ring_left?left:right;
+    const auto& outer=ring_left?right:left;
+    auto& turn_path=ring_left?output.candidate_left:output.candidate_right;
+    auto& straight_path=ring_left?output.candidate_right:output.candidate_left;
     if(stage==RingPatchStage::Inside)
     {guidance.reason="RING_NORMAL_SCAN";return output;}
     const bool entry=stage==RingPatchStage::InitialEntry;
@@ -288,116 +295,121 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     if(!leaving)exit_straight_=false;
     else if(ring.features.outer_v.x>=0 && ring.reason==RingFrameReason::Ready)exit_straight_=true;
     const bool straight=distant || approach || (leaving && exit_straight_);
-    output.selected_route=straight?RingRoute::Straight:RingRoute::Left;
-    output.selected_boundary=straight?RingSide::Right:RingSide::Left;
-    output.selection_reason=entry?"ENTRY_KEEP_LEFT":leaving?(straight?"EXIT_STRAIGHT":"EXIT_TURN_LEFT"):
-        distant?"APPROACH_RIGHT_55":approach?"APPROACH_STRAIGHT":"INNER_EXIT_LEFT";
+    output.selected_route=straight?RingRoute::Straight:ring_left?RingRoute::Left:RingRoute::Right;
+    output.selected_boundary=straight?outer_side:inner_side;
+    output.selection_reason=entry?(ring_left?"ENTRY_KEEP_LEFT":"ENTRY_KEEP_RIGHT"):
+        leaving?(straight?"EXIT_STRAIGHT":ring_left?"EXIT_TURN_LEFT":"EXIT_TURN_RIGHT"):
+        distant?(ring_left?"APPROACH_RIGHT_55":"APPROACH_LEFT_55"):
+        approach?"APPROACH_STRAIGHT":ring_left?"INNER_EXIT_LEFT":"INNER_EXIT_RIGHT";
     const auto candidate=[&](const BorderTrace& segment,bool left_side,const RingPatch* limit=nullptr,
                              bool limit_left=true) {
         const auto ground=anchor_center(normal_center(segment,left_side,H,binary.size(),top_y,start.y),
             start,H,inverse,binary.size());
         return checked_candidate(binary,start,ground,left_side,inverse,number,timestamp,top_y,limit,limit_left);
     };
-    // 第六阶段先延续左向出口弯；本帧出环V确认后才锁定直行，失效不退回环内左支路。
+    // 第六阶段先延续环向出口弯；本帧出环V确认后才锁定直行，失效不退回环内支路。
     // 板端只计算当前路线，离线双候选不参与选择。
     if(straight) {
         const bool ap_limit=approach && ring.patch.reason==RingPatchReason::Ready &&
             ring.patch.points.size()>1 && ring.patch.points.front().y>ring.patch.points.back().y;
-        const auto right_segment=retained_border(right,binary.size(),false,true);
-        output.candidate_right=candidate(right_segment,false,ap_limit?&ring.patch:nullptr);
-        // 出口道路左侧裁出画、只剩近处白段时，固定宽度法线可能全部投到画外。
-        // 复用内V阶段的当前可见通道中点，当前出环补边作为左限位；仍逐点三白核验。
-        if(leaving && !output.candidate_right.result.valid && start.left_x==0 &&
-            left.frame_edge_samples>0 && left.invalid_samples==left.frame_edge_samples) {
-            const auto visible=visible_inner_center(binary,right_segment,start);
+        const auto outer_segment=retained_border(outer,binary.size(),!ring_left,true);
+        straight_path=candidate(outer_segment,!ring_left,ap_limit?&ring.patch:nullptr,ring_left);
+        // 出口环侧裁出画、只剩近处白段时，复用当前可见通道及有限补边限位。
+        const bool clipped=ring_left?start.left_x==0:start.right_x==binary.cols-1;
+        if(leaving && !straight_path.result.valid && clipped &&
+            inner.frame_edge_samples>0 && inner.invalid_samples==inner.frame_edge_samples) {
+            const auto visible=visible_channel_center(binary,outer_segment,start,!ring_left);
             const auto ground=process_ground_border(project_border_to_ground(
                 visible,H,{0,top_y,binary.cols,start.y-top_y+1},binary.size()));
             const RingPatch* limit=ring.patch.reason==RingPatchReason::Ready && ring.patch.points.size()>1?
                 &ring.patch:nullptr;
-            auto continued=checked_candidate(binary,start,ground,false,inverse,number,timestamp,top_y,limit,true);
+            auto continued=checked_candidate(binary,start,ground,!ring_left,inverse,number,timestamp,top_y,limit,ring_left);
             if(continued.result.valid) {
-                output.candidate_right=std::move(continued);
+                straight_path=std::move(continued);
                 output.selection_reason="EXIT_STRAIGHT_VISIBLE";
             }
         }
-        if(approach && !ap_limit)output.selection_reason="APPROACH_RIGHT_P_MISSING";
-        if(distant && output.candidate_right.result.target_y!=kRingLookaheadNearY) {
-            output.candidate_right.result.valid=output.candidate_right.result.target_found=false;
-            output.candidate_right.result.source=PathSource::None;
-            output.candidate_right.reason="RING_APPROACH_55_MISSING";
+        if(approach && !ap_limit)output.selection_reason=ring_left?"APPROACH_RIGHT_P_MISSING":"APPROACH_LEFT_P_MISSING";
+        if(distant && straight_path.result.target_y!=kRingLookaheadNearY) {
+            straight_path.result.valid=straight_path.result.target_found=false;
+            straight_path.result.source=PathSource::None;
+            straight_path.reason="RING_APPROACH_55_MISSING";
         }
-        if(leaving && ring.features.outer_v.x<0 && !ring.v_departing && !output.candidate_right.result.valid) {
-            output.candidate_right.reason="RING_EXIT_V_MISSING";
+        if(leaving && ring.features.outer_v.x<0 && !ring.v_departing && !straight_path.result.valid) {
+            straight_path.reason="RING_EXIT_V_MISSING";
         }
-        if(collect_candidates) output.candidate_left=candidate(retained_border(left,binary.size(),true),true);
-        guidance=output.candidate_right;
+        if(collect_candidates) turn_path=candidate(retained_border(inner,binary.size(),ring_left),ring_left);
+        guidance=straight_path;
         return output;
     }
     if(stage==RingPatchStage::InnerExit && ring.features.inner_v.x>=0) {
-        // 优先保留同一左向通道的可信近端，补边作为右限位参与逐点拟合校验。
-        // 近端左边界画外时，改由当前右边界至内V、接有限补边统一生成中线。
+        // 保留同一环向通道的可信近端，补边作为外侧限位参与逐点拟合校验。
+        // 环侧边界画外时，由当前外边界至内V、接有限补边统一生成中线。
         output.selection_reason="INNER_EXIT_NEAR_PATCH";
-        output.candidate_left=candidate(retained_border(left,binary.size(),true),true,&ring.patch,false);
-        if(!output.candidate_left.result.valid) {
-            const auto patched=inner_exit_border(right,ring.features.inner_v,ring.patch);
-            output.candidate_left=candidate(patched,false,&ring.patch,false);
-            output.selected_boundary=RingSide::Right;
+        turn_path=candidate(retained_border(inner,binary.size(),ring_left),ring_left,&ring.patch,!ring_left);
+        if(!turn_path.result.valid) {
+            const auto patched=inner_exit_border(outer,ring.features.inner_v,ring.patch);
+            turn_path=candidate(patched,!ring_left,&ring.patch,!ring_left);
+            output.selected_boundary=outer_side;
             output.selection_reason="INNER_EXIT_PATCH";
-            if(!output.candidate_left.result.valid) {
-                const auto visible=visible_inner_center(binary,patched,start);
+            if(!turn_path.result.valid) {
+                const auto visible=visible_channel_center(binary,patched,start,!ring_left);
                 const auto ground=process_ground_border(project_border_to_ground(
                     visible,H,{0,top_y,binary.cols,start.y-top_y+1},binary.size()));
-                output.candidate_left=checked_candidate(binary,start,ground,false,inverse,number,timestamp,
-                    top_y,&ring.patch,false);
+                turn_path=checked_candidate(binary,start,ground,!ring_left,inverse,number,timestamp,
+                    top_y,&ring.patch,!ring_left);
                 output.selection_reason="INNER_EXIT_VISIBLE_PATCH";
             }
         }
         if(collect_candidates)
-            output.candidate_right=candidate(retained_border(right,binary.size(),false),false);
-        guidance=output.candidate_left;
+            straight_path=candidate(retained_border(outer,binary.size(),!ring_left),!ring_left);
+        guidance=turn_path;
         return output;
     }
-    auto segment=retained_border(left,binary.size(),true);
-    output.candidate_left=candidate(segment,true);
-    // 出环左转时左边界可能刚出画，只剩两三个可信点。仅以本帧连续白色画框作可见界限，
+    auto segment=retained_border(inner,binary.size(),ring_left);
+    turn_path=candidate(segment,ring_left);
+    // 出环转弯时环侧边界可能刚出画，只剩两三个可信点。仅以本帧连续白色画框作可见界限，
     // 不把画外当实测道路，也不越过黑/Unknown；仍完整核验偏移后的中线和目标。
-    const auto observed=observed_border_size(left);
-    if(leaving && !output.candidate_left.result.valid && observed && left.frame_edge_samples>0 &&
-        left.invalid_samples==left.frame_edge_samples && left.points[observed-1].x<=1) {
+    const auto observed=observed_border_size(inner);
+    if(leaving && !turn_path.result.valid && observed && inner.frame_edge_samples>0 &&
+        inner.invalid_samples==inner.frame_edge_samples &&
+        (ring_left?inner.points[observed-1].x<=1:inner.points[observed-1].x>=binary.cols-2)) {
         BorderTrace visible;
-        visible.points.assign(left.points.begin(),left.points.begin()+observed);
+        visible.points.assign(inner.points.begin(),inner.points.begin()+observed);
+        const int edge=ring_left?0:binary.cols-1,neighbour=ring_left?1:binary.cols-2;
         for(int y=visible.points.back().y-1;y>=kRingLookaheadNearY;--y) {
-            if(road_pixel_at(binary,0,y)!=kRoadWhite || road_pixel_at(binary,1,y)!=kRoadWhite)break;
-            visible.points.emplace_back(0,y);
+            if(road_pixel_at(binary,edge,y)!=kRoadWhite || road_pixel_at(binary,neighbour,y)!=kRoadWhite)break;
+            visible.points.emplace_back(edge,y);
         }
         visible.stop_reason=BorderStopReason::ReachedLimit;
-        auto continued=candidate(visible,true);
-        if(continued.result.valid && continued.result.center_x2<start.left_x+start.right_x) {
-            output.candidate_left=std::move(continued);
-            output.selection_reason="EXIT_TURN_LEFT_VISIBLE";
+        auto continued=candidate(visible,ring_left);
+        if(continued.result.valid && (ring_left?continued.result.center_x2<start.left_x+start.right_x:
+            continued.result.center_x2>start.left_x+start.right_x)) {
+            turn_path=std::move(continued);
+            output.selection_reason=ring_left?"EXIT_TURN_LEFT_VISIBLE":"EXIT_TURN_RIGHT_VISIBLE";
         }
     }
-    // 近端左边界确实画外/过短时，用同一当前V向左外环重获左分支，绝不改跟直行支路。
-    if(entry && !output.candidate_left.result.valid &&
+    // 近端环侧边界画外/过短时，用当前V沿环向重获同一外环，绝不改跟直行支路。
+    if(entry && !turn_path.result.valid &&
         (segment.points.empty() || segment.points.front().y-segment.points.back().y<start.y-kRingTargetMaxY) &&
         ring.features.entry_v.x>=0) {
         ring.outer_trace=trace_ring_outer(binary,ring.features.entry_v,ring.status.side,top_y,start.y);
-        auto reacquired=candidate(ring.outer_trace,false);
+        auto reacquired=candidate(ring.outer_trace,!ring_left);
         if(reacquired.result.valid) {
-            output.candidate_left=std::move(reacquired);
-            output.selected_boundary=RingSide::Right; // 同一左向路线的外边界位于右侧。
-            output.selection_reason="LEFT_OUTER_REACQUIRED";
+            turn_path=std::move(reacquired);
+            output.selected_boundary=outer_side;
+            output.selection_reason=ring_left?"LEFT_OUTER_REACQUIRED":"RIGHT_OUTER_REACQUIRED";
         }
         else ring.outer_trace={};
     }
     if(entry && ring.features.entry_v.x<0 && !ring.v_departing) {
-        output.candidate_left.result.valid=output.candidate_left.result.target_found=false;
-        output.candidate_left.result.source=PathSource::None;
-        output.candidate_left.reason="RING_ENTRY_V_MISSING";
+        turn_path.result.valid=turn_path.result.target_found=false;
+        turn_path.result.source=PathSource::None;
+        turn_path.reason="RING_ENTRY_V_MISSING";
     }
     if(collect_candidates)
-        output.candidate_right=candidate(retained_border(right,binary.size(),false),false);
-    guidance=output.candidate_left;
+        straight_path=candidate(retained_border(outer,binary.size(),!ring_left),!ring_left);
+    guidance=turn_path;
     return output;
 }
 

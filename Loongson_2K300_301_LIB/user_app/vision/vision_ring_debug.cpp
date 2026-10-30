@@ -52,11 +52,7 @@ RingDebugFrame RingDebugProcessor::update(const cv::Mat& binary,const DebugConfi
     f.start=find_start_line(binary,config.bottom_skip,config.min_width);
     trace_borders(binary,f.start,f.left,f.right,top_y);
     f.result=guidance_.update(binary,f.start,f.left,f.right,H,inverse,config,frame,timestamp,top_y,true,tuning,collect_candidates);
-    if(f.result.ring.status.side==RingSide::Right) {
-        f.result.guidance.result.frame=frame;f.result.guidance.result.timestamp_ms=timestamp;
-        f.reason="RIGHT_CLASSIFIED_NOT_ENABLED";
-    }
-    else if(!f.result.active() || f.result.ring.status.stage==RingPatchStage::Inside) {
+    if(!f.result.active() || f.result.ring.status.stage==RingPatchStage::Inside) {
         // 普通道路/环内使用主程序相同的边界处理和中线选择，不重复扫图。
         const auto lp=process_border(f.left,binary.size()),rp=process_border(f.right,binary.size());
         const auto lc=find_corner_candidates(calculate_border_turns(lp),true),
@@ -93,7 +89,7 @@ std::string ring_debug_json(const RingDebugFrame& f,bool board) {
     s<<"},\"selected_boundary\":\""<<(ring.selected_boundary==RingSide::Left?"Left":
         ring.selected_boundary==RingSide::Right?"Right":"None")
      <<"\",\"selected_route\":\""<<(ring.selected_route==RingRoute::Left?"left":
-        ring.selected_route==RingRoute::Straight?"straight":"none")
+        ring.selected_route==RingRoute::Straight?"straight":ring.selected_route==RingRoute::Right?"right":"none")
      <<"\",\"selection_reason\":\""<<ring.selection_reason<<'"'
      <<",\"candidate_left_points\":"<<ring.candidate_left.center.size()
      <<",\"candidate_right_points\":"<<ring.candidate_right.center.size()

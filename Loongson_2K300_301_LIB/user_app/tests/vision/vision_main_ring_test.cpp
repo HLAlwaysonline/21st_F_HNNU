@@ -35,7 +35,7 @@ int main(int argc,char** argv) {
         {92.115f,74.235f},{64.70f,75.575f}},200,125,{160,120});
     cv::Mat inverse;assert(cv::invert(H,inverse));const auto config=camera_debug_config();
     std::ifstream raw(argv[1],std::ios::binary);assert(raw);MainPathProcessor main,right_only;RingDebugProcessor debug;
-    Ordinary old_right;unsigned counts[7]={};
+    RingDebugProcessor right_debug;unsigned counts[7]={};
     for(unsigned n=1;n<=456;++n) {
         cv::Mat image(120,160,CV_8UC1);raw.read(reinterpret_cast<char*>(image.data),19200);assert(raw);
         image.rowRange(0,25).setTo(0);image.rowRange(93,120).setTo(0);const auto saved=image.clone();
@@ -52,16 +52,24 @@ int main(int argc,char** argv) {
         } else if(f.ring.guidance.result.valid)assert(f.ring.guidance.result.target_y>=45 && f.ring.guidance.result.target_y<=61);
         cv::Mat mirrored;cv::flip(image,mirrored,1);
         const auto r=right_only.update(mirrored,config,H,inverse,n,t,25);
-        assert(!r.ring.active());same(r.ring.guidance,old_right.update(mirrored,config,H,inverse,n,t));
+        const auto rd=right_debug.update(mirrored,config,{},H,inverse,n,t,25);
+        assert(unsigned(r.ring.ring.status.stage)==stage);
+        if(r.ring.active()) {
+            assert(r.ring.ring.status.side==RingSide::Right);same(r.ring.guidance,rd.result.guidance);
+        }
         assert(cv::norm(saved,image,cv::NORM_INF)==0);
     }
     for(unsigned stage=1;stage<=6;++stage)assert(counts[stage]>0);
-    MainPathProcessor negative;Ordinary ordinary;std::ifstream cross(argv[2],std::ios::binary);assert(cross);
+    MainPathProcessor negative,negative_mirror;Ordinary ordinary,ordinary_mirror;
+    std::ifstream cross(argv[2],std::ios::binary);assert(cross);
     for(unsigned n=1;n<=162;++n) {
         cv::Mat image(120,160,CV_8UC1);cross.read(reinterpret_cast<char*>(image.data),19200);assert(cross);
         image.rowRange(0,25).setTo(0);image.rowRange(93,120).setTo(0);const auto t=1+std::llround((n-1)*1000./30);
         const auto f=negative.update(image,config,H,inverse,n,t,25);assert(!f.ring.active());
         same(f.ring.guidance,ordinary.update(image,config,H,inverse,n,t));
+        cv::Mat mirrored;cv::flip(image,mirrored,1);
+        const auto r=negative_mirror.update(mirrored,config,H,inverse,n,t,25);assert(!r.ring.active());
+        same(r.ring.guidance,ordinary_mirror.update(mirrored,config,H,inverse,n,t));
     }
-    std::cout<<"PASS actual main processor: full left ring matches debug; no debug ownership; single border scan; right/162 cross outputs unchanged\n";
+    std::cout<<"PASS actual main processor: left/right rings match debug; no debug ownership; single border scan; 162 cross outputs unchanged\n";
 }

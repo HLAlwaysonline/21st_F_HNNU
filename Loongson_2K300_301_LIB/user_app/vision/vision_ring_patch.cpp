@@ -217,7 +217,7 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
         while (r<limit && white(r+1,y)) ++r;
         if (pixel(r+1,y)!=kRoadBlack) { outside[y]=-1; continue; }
         outside[y]=r;
-        if (!tracking_p && y>from.y-5*scale) continue;
+        if (!following && y>from.y-5*scale) continue; // 已接近入口时，P丢失也要保留近端行供当前V续查。
         int x=r;
         while (x>=0 && white(x,y)) --x;
         if (x<5*scale || r-x<6*scale || pixel(x,y)!=kRoadBlack) continue;
@@ -380,7 +380,7 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
             for(int y=bottom;y>=top_y+2*scale;--y) {
                 const int x=px[y];
                 if(x<3*scale || x>binary.cols-1-scale ||
-                    (first && x<cx(result.features.p.x)+support) ||
+                    (first && result.features.p.x>=0 && x<cx(result.features.p.x)+support) ||
                     !upper_support(x-1,y))continue;
                 bool below=true;
                 for(int dy=1;dy<=2*scale && below;++dy)for(int dx=-3*scale;dx<=scale;++dx)
@@ -575,7 +575,7 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
     bool event=false;
     switch(stage) {
     case RingPatchStage::Discover:
-        event=status_.side==RingSide::Left && f.a.y>=tuning.a_near_y*scale &&
+        event=f.a.y>=tuning.a_near_y*scale &&
             !f.a_held && identified(ap) && stable_p;break;
     case RingPatchStage::FirstSeen:
         // a_held仅表示本帧没找到A；每帧重查，A重新可见就取消入环确认。

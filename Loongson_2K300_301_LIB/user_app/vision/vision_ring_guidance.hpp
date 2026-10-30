@@ -7,12 +7,12 @@
 namespace vision
 {
 constexpr int kRingLookaheadNearY = 55; // 环岛55～80行策略独立于普通循迹自动前瞻。
-enum class RingRoute : std::uint8_t {None,Left,Straight};
+enum class RingRoute : std::uint8_t {None,Left,Straight,Right};
 struct RingGuidanceFrame
 {
     RingPatchFrame ring;
     GuidancePath guidance;
-    GuidancePath candidate_left, candidate_right; // 左向路线及另一候选；重获外环时参考侧可不同。
+    GuidancePath candidate_left, candidate_right; // 环向路线与对侧直行候选；按左右环选择。
     RingSide selected_boundary=RingSide::None;
     RingRoute selected_route=RingRoute::None; // 出口直行不等于跟随右转支路。
     const char* selection_reason="NORMAL_55";
@@ -25,8 +25,8 @@ struct RingGuidanceFrame
 BorderTrace trace_ring_outer(const cv::Mat& binary, cv::Point entry_v,
     RingSide side, int top_y, int bottom_y, int max_steps=1200);
 
-// 只启用左环六阶段路径；右环保留分类显示，不生成环岛中线。
-// allow_entry=false时不抢占已确认的十字；进入左环后独立完成1..6流程。
+// 左右环共用六阶段、候选生成和质量检查；只切换内外侧，不复制或翻转整图。
+// allow_entry=false时不抢占已确认的十字；进入环岛后独立完成1..6流程。
 class RingGuidance
 {
 public:

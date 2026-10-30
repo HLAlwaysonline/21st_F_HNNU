@@ -22,8 +22,8 @@ SOURCES = [Path(__file__).with_name("ring_debug_native.cpp")] + [
         "vision_guidance", "vision_cross", "vision_lookahead",
     )
 ] + [APP / "control/cruise_control.cpp"]
-STAGES = ("普通道路 / 等待入口", "发现并判别左右环", "A/P补线保持直行", "沿左中线入环",
-          "入环正常扫线", "内V出口择线", "左转对准后直行出环")
+STAGES = ("普通道路 / 等待入口", "发现并判别左右环", "A/P补线保持直行", "沿环向中线入环",
+          "入环正常扫线", "内V出口择线", "转向出口后直行出环")
 # key, caption, upper bound. Defaults are read directly from C++, never duplicated here.
 PARAMETERS = {
     1: (("a_drop", "A点边界突变量（像素）", 80),

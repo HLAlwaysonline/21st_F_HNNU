@@ -19,12 +19,12 @@ from mjpeg_stream import MjpegStream
 from ring_debug_core import PARAMETERS, STAGES, PARAMETER_FILE, MINIMUMS, LIMITS
 
 RULES = {
-    1: "由A点、封闭黑岛和对侧直边判别左右环；左环先沿右边线直行，A到设定行后才确认P，确认前不锁P、不补AP。右环暂只分类。",
-    2: "A/P补线期间选择直行路线，中线不能穿到A-P左侧；本帧A消失且V出现，经确认后进入阶段3向左入环。",
-    3: "沿本帧左向中线入环，直到V可靠离场；优先复用已有左边界，仅几何不足时从当前V重获同一左分支。",
+    1: "由A点、封闭黑岛和对侧直边判别左右环；左环沿右边线、右环沿左边线直行接近，A到设定行后才确认P，确认前不锁P、不补AP。",
+    2: "A/P补线期间选择直行路线，中线不穿向AP的环内一侧；本帧A消失且V出现，经确认后进入阶段3。",
+    3: "左环沿当前左向中线、右环沿右向中线入环，直到V可靠离场；几何不足时从当前V重获同一环向外边界。",
     4: "V离场后恢复正常扫线及55行目标；检测到本帧内V后进入5。",
-    5: "内V至原图(0,58)补边参与左向中线拟合；保留可信近端，左边界出画时由补边续线，直到内V可靠离场。",
-    6: "先沿左向路线转向出口；本帧出环V出现后锁定直行路线，随后漏检也不回选环内左支路；V可靠离场后回0。",
+    5: "内V至画面环侧边缘补边：左环(0,58)、右环(159,58)，参与中线拟合；保留可信近端，直到内V可靠离场。",
+    6: "左环先左转、右环先右转对准出口；本帧出环V出现后锁定直行，随后漏检也不回选环内支路；V可靠离场后回0。",
 }
 
 
@@ -33,7 +33,7 @@ class RingDebugDialog(QDialog):
 
     def __init__(self, canvas_class, parent=None, debug_port=8091, image_port=8081):
         super().__init__(parent)
-        self.setWindowTitle("环岛六阶段调试（左环择线）")
+        self.setWindowTitle("环岛六阶段调试（左右环择线）")
         self.setWindowFlag(Qt.Window, True)
         self.resize(1200, 780)
         self.debug_port, self.image_port = debug_port, image_port
@@ -393,7 +393,7 @@ class RingDebugDialog(QDialog):
                 raise ValueError("结果来源或阶段无效")
             if info["side"] not in ("left", "right", "none") or type(info["p_held"]) is not bool:
                 raise ValueError("环岛种类或P沿用标志无效")
-            if info["side"]=="right" and info["stage"]!=1 or info["p_held"] and info["stage"]!=6:
+            if info["p_held"] and info["stage"]!=6:
                 raise ValueError("环岛种类或P沿用阶段无效")
             if type(info["outer_points"]) is not int or info["outer_points"]<0:
                 raise ValueError("外环扫线点数无效")
@@ -411,15 +411,16 @@ class RingDebugDialog(QDialog):
             self._drive_state(info.get("drive"))
             self.applied = info["values"]
             self.applied_scan = info["scan"]
-            side = {"left":"左环", "right":"右环（后续补线未启用）", "none":"未判别"}[info["side"]]
+            side = {"left":"左环", "right":"右环", "none":"未判别"}[info["side"]]
             self.stage_label.setText(f"当前板端阶段：{info['stage']} · {STAGES[info['stage']]} · {side}")
             target = f"有效，偏差{info['deviation']:+.1f}像素，目标原图y={info['target_y']}" if info["valid"] else "无效"
             boundary = {"Left": "左边界", "Right": "右边界", "None": "正常中线"}.get(info.get("selected_boundary"), "未提供")
-            straight_label = "入环前直行" if info["stage"]==2 else "出口直行"
+            straight_label = "入环前直行" if info["stage"] in (1,2) else "出口直行"
             left_label = "出口左转" if info["stage"]==6 else "左向路线"
-            route = {"left": left_label, "straight": straight_label, "right": "右向路线", "none": "正常中线"}.get(info.get("selected_route"))
+            right_label = "出口右转" if info["stage"]==6 else "右向路线"
+            route = {"left": left_label, "straight": straight_label, "right": right_label, "none": "正常中线"}.get(info.get("selected_route"))
             choice = f"{route}，参考{boundary}" if route else boundary
-            candidate_counts = f"左向候选{info.get('candidate_left_points', 0)}点 / 另一候选{info.get('candidate_right_points', 0)}点"
+            candidate_counts = f"左候选{info.get('candidate_left_points', 0)}点 / 右候选{info.get('candidate_right_points', 0)}点"
             if info.get("selected_route") in ("left", "right", "straight"):
                 candidate_counts += "（板端仅计算所选路线）"
             self.result_label.setText(f"板端中线{info['center_points']}点 · 特征辅助线{info['patch_points']}点 · 外环扫线{info['outer_points']}点\n"

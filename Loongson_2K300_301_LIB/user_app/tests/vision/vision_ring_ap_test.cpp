@@ -57,8 +57,7 @@ int main()
             RingPatchTuning near;near.a_near_y=60;
             machine.update(input,s,bl,br,160,25,near);
             const auto confirmed=machine.update(input,s,bl,br,240,25,near);
-            if(mirror)assert(confirmed.status.stage==RingPatchStage::Discover && confirmed.patch.points.empty());
-            else assert(confirmed.status.stage==RingPatchStage::FirstSeen && confirmed.reason==RingFrameReason::Ready && !confirmed.patch.points.empty());
+            assert(confirmed.status.stage==RingPatchStage::FirstSeen && confirmed.reason==RingFrameReason::Ready && !confirmed.patch.points.empty());
             assert(cv::norm(input,before,cv::NORM_INF)==0);
         }
     }

@@ -9,9 +9,6 @@ MainPathFrame MainPathProcessor::update(const cv::Mat& binary,const DebugConfig&
     trace_borders(binary,f.start,f.left,f.right,top);
     f.ring=ring_.update(binary,f.start,f.left,f.right,H,inverse,config,number,timestamp,
         top,cross_.phase()==CrossPhase::Normal,tuning);
-    if(f.ring.ring.status.side==RingSide::Right) {
-        ring_.reset();f.ring={}; // 右环不接管普通道路/十字流程。
-    }
     if(f.ring.active()) {
         cross_={};predictor_={};lookahead_={};
         if(f.ring.ring.status.stage!=RingPatchStage::Inside)return f;

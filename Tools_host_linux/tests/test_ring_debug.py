@@ -104,6 +104,22 @@ class RingCoreTests(unittest.TestCase):
         for frame in (np.zeros((10,10),np.uint8), np.full((120,160),127,np.uint8)):
             with self.assertRaises(ValueError):self.engine.process(frame,1)
 
+    def test_right_mirror_runs_all_six_stages_with_right_route_json(self):
+        source=DATA.parent / "ring-six-stages-20261029/reference-input-128.bin"
+        if not source.is_file():self.skipTest("需要原始参考二值录像帧")
+        states=[];exit_seen=False
+        for i,frame in enumerate(np.fromfile(source,np.uint8).reshape(-1,120,160)):
+            image=np.ascontiguousarray(frame[:,::-1]);image[:25]=0;image[93:]=0
+            info=self.engine.process(image,1+round(i*1000/30))[1]
+            if not states or states[-1]!=info["stage"]:states.append(info["stage"])
+            if info["stage"]:
+                self.assertEqual(info["side"],"right");self.assertTrue(info["valid"])
+            if info["stage"] in (3,5):self.assertEqual(info["selected_route"],"right")
+            if info["stage"]==6:
+                exit_seen=exit_seen or info["features"]["OV"][0]>=0
+                self.assertEqual(info["selected_route"],"straight" if exit_seen else "right")
+        self.assertEqual(states,[0,1,2,3,4,5,6,0])
+
 
 class BoardHandler(__import__("socketserver").StreamRequestHandler):
     def handle(self):
@@ -210,7 +226,7 @@ class RingDialogTests(unittest.TestCase):
         self.connect()
         self.assertIn("出口左转，参考左边界",self.dialog.result_label.text())
         self.assertNotIn("出口直行",self.dialog.result_label.text())
-        self.assertIn("左转对准后直行出环",self.dialog.stage_label.text())
+        self.assertIn("转向出口后直行出环",self.dialog.stage_label.text())
 
     def test_ap_phase_displays_straight_before_entry(self):
         self.server.result.update(stage=2,selected_route="straight",selected_boundary="Right",
@@ -273,15 +289,20 @@ class RingDialogTests(unittest.TestCase):
         self.assertIsNone(self.dialog.last_info);self.assertFalse(self.dialog._ready)
         self.assertFalse(any(c.startswith("RING_SET") for c in self.server.commands))
 
-    def test_right_classification_and_exit_v_are_shown_as_board_results(self):
-        self.server.result.update(stage=1,side="right",valid=False,a_held=False,reason="RIGHT_CLASSIFIED_NOT_ENABLED")
+    def test_right_entry_and_exit_v_are_shown_as_board_results(self):
+        self.server.result.update(stage=3,side="right",valid=True,a_held=False,reason="RING_SELECTED_55",
+            selected_route="right",selected_boundary="Right",selection_reason="ENTRY_KEEP_RIGHT")
         self.connect();d=self.dialog
-        self.assertIn("右环（后续补线未启用）",d.stage_label.text())
-        self.server.result.update(stage=6,side="left",p_held=False,outer_points=17)
+        self.assertIn("右环",d.stage_label.text());self.assertNotIn("未启用",d.stage_label.text())
+        self.assertIn("右向路线，参考右边界",d.result_label.text())
+        self.server.result.update(stage=6,side="right",p_held=False,outer_points=17,selection_reason="EXIT_TURN_RIGHT")
         self.wait_for(lambda:d.last_info is not None and d.last_info["stage"]==6)
+        self.assertIn("出口右转，参考右边界",d.result_label.text())
         self.assertIn("出环V",d.feature_label.text());self.assertNotIn("P=",d.feature_label.text())
         self.assertIn("外环扫线17点",d.result_label.text())
         self.assertTrue(d.spins["exit_p_track_step"].isHidden())
+        self.server.result.update(selected_route="straight",selected_boundary="Left",selection_reason="EXIT_STRAIGHT")
+        self.wait_for(lambda:"出口直行，参考左边界" in d.result_label.text())
 
     def test_close_releases_mode_and_stops_polling(self):
         self.connect();d=self.dialog
