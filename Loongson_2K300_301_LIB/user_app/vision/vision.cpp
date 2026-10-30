@@ -1,7 +1,5 @@
 #include "vision.hpp"
-#include "vision_cross.hpp"
-#include "vision_guidance.hpp"
-#include "vision_lookahead.hpp"
+#include "vision_main_path.hpp"
 #include "vision_debug_server.hpp"
 #include "vision_binary_capture.hpp"
 #include "lq_camera_ex.hpp"
@@ -44,9 +42,7 @@ bool stream_gray_http(void (*on_frame)(),
                 std::cerr << "[vision] debug services 8080/8081/8091 start failed\n";
                 return false;
             }
-            CrossTracker cross_tracker;
-            GuidancePredictor predictor;
-            AdaptiveLookahead lookahead;
+            MainPathProcessor main_path;
             RingDebugProcessor ring_debug;
             unsigned ring_revision=0;
             bool was_ring_debug=false;
@@ -76,9 +72,7 @@ bool stream_gray_http(void (*on_frame)(),
                         std::cerr << "[vision] camera stream restart failed\n";
                         return false;
                     }
-                    cross_tracker = {};
-                    predictor = {};
-                    lookahead = {};
+                    main_path.reset();
                 }
                 cv::Mat gray = camera.get_frame_gray();
                 if (gray.empty()) continue;
@@ -101,7 +95,7 @@ bool stream_gray_http(void (*on_frame)(),
                 if(ring_request.active!=was_ring_debug ||
                     (ring_request.active && ring_revision!=ring_request.revision))
                 {
-                    ring_debug.reset();cross_tracker={};predictor={};lookahead={};
+                    ring_debug.reset();main_path.reset();
                     ring_revision=ring_request.revision;was_ring_debug=ring_request.active;
                 }
                 if (config.threshold != previous_config.threshold ||
@@ -110,9 +104,7 @@ bool stream_gray_http(void (*on_frame)(),
                     config.min_width != previous_config.min_width ||
                     config.lookahead != previous_config.lookahead || config.max_shift != previous_config.max_shift)
                 {
-                    cross_tracker = CrossTracker{};
-                    predictor = GuidancePredictor{};
-                    lookahead = AdaptiveLookahead{};
+                    main_path.reset();
                 }
                 previous_config = config;
 
@@ -141,32 +133,19 @@ bool stream_gray_http(void (*on_frame)(),
                     ++frame_number;
                     continue; // 普通/十字的扫线、角点、中线、自适应前瞻和预测均不再执行。
                 }
-                const auto start = find_start_line(binary, config.bottom_skip, config.min_width);
                 const int border_top_y = roi.y;
-                BorderTrace left_border, right_border;
-                trace_borders(binary, start, left_border, right_border, border_top_y);
-                const auto left_path = process_border(left_border,binary.size());
-                const auto right_path = process_border(right_border,binary.size());
-                const auto left_corners = find_corner_candidates(calculate_border_turns(left_path), true);
-                const auto right_corners = find_corner_candidates(calculate_border_turns(right_path), false);
-                const auto left_types = classify_corners(left_path, left_corners);
-                const auto right_types = classify_corners(right_path, right_corners);
-                const auto trace = make_road_trace(
-                    left_border, right_border, left_path, right_path, start, binary.cols, config, border_top_y);
-                CrossStraightPath cross;
-                auto guidance = lookahead.select(
-                        binary, start, trace, cross_tracker, cross,
-                        {left_border, left_path, left_corners, left_types},
-                        {right_border, right_path, right_corners, right_types},
-                        ground_H, ground_inverse, config, frame_number + 1, timestamp_ms, border_top_y);
+                const auto result=main_path.update(binary,config,ground_H,ground_inverse,
+                    frame_number+1,timestamp_ms,border_top_y,ring_request.tuning);
+                const auto& start=result.start;
+                const auto& cross=result.cross;
+                const auto& guidance=result.ring.guidance;
                 DebugConfig selected = config;
                 if (guidance.result.target_y >= border_top_y && guidance.result.target_y <= start.y)
                     selected.lookahead = start.y - guidance.result.target_y;
-                predictor.update(binary, start, cross, selected, guidance, border_top_y);
                 const auto& path = guidance.result;
                 if (on_result) on_result(path);
 
-                auto diagnostic = diagnose_elements(trace, start, selected);
+                auto diagnostic = diagnose_elements(result.trace, start, selected);
                 diagnostic.frame = frame_number + 1;
                 diagnostic.threshold_used = static_cast<int>(std::lround(threshold));
                 if (diagnostic.candidate != 1) diagnostic.candidate = 0;
@@ -186,6 +165,7 @@ bool stream_gray_http(void (*on_frame)(),
                             << " guide=" << guidance.reason
                             << " cross=" << cross_reason_name(cross.reason)
                             << " cross_phase=" << cross_phase_name(cross.phase)
+                            << " ring_stage=" << static_cast<unsigned>(result.ring.ring.status.stage)
                             << " valid=" << path.valid
                             << " deviation_px=" << (path.valid ? path.deviation_x2 / 2.0 : 0) << '\n';
                 }
@@ -199,16 +179,18 @@ bool stream_gray_http(void (*on_frame)(),
                     {
                         cv::Mat overlay;
                         cv::cvtColor(binary, overlay, cv::COLOR_GRAY2BGR);
-                        draw_guidance_path(overlay, left_border, right_border, trace, cross, guidance);
-                        draw_detected_corners(overlay, left_path, left_corners, left_types, true);
-                        draw_detected_corners(overlay, right_path, right_corners, right_types, false);
+                        draw_guidance_path(overlay, result.left, result.right, result.trace, cross, guidance);
+                        if(result.ring.active())draw_ring_guidance(overlay,result.ring);
+                        draw_detected_corners(overlay, result.left_path, result.left_corners, result.left_types, true);
+                        draw_detected_corners(overlay, result.right_path, result.right_corners, result.right_types, false);
                         auto cropped_overlay = overlay(roi);
                         cv::putText(cropped_overlay, std::string("GUIDE ") + guidance.reason,
                             {3, 8}, cv::FONT_HERSHEY_SIMPLEX, 0.25,
                             path.valid && path.source != PathSource::TrendPrediction ?
                                 cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 1);
-                        const std::string element = std::string("CROSS ") +
-                            cross_phase_name(cross.phase) + "/" + cross_reason_name(cross.reason);
+                        const std::string element = result.ring.active()?
+                            "RING "+std::to_string(static_cast<unsigned>(result.ring.ring.status.stage))+"/"+result.ring.selection_reason:
+                            std::string("CROSS ")+cross_phase_name(cross.phase)+"/"+cross_reason_name(cross.reason);
                         cv::putText(cropped_overlay, element,
                             {3, 17}, cv::FONT_HERSHEY_SIMPLEX, 0.25, cv::Scalar(255, 255, 255), 1);
                         const std::string deviation = path.valid

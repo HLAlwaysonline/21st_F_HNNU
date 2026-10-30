@@ -63,7 +63,11 @@ int main() {
     assert(updated.target_mps==.97 && updated.max_turn_mps==.07);
     assert(updated.turn_kp==4.5 && updated.turn_kd==.12);
     assert(left==1100 && right==900); // 复用修改后的速度PID与左右限幅。
-    in.vision_valid=false;tick();assert(left==0 && right==0 && !session.motor_state(now).ring_cruise);
+    in.vision_valid=false;assert(tick().status==Status::VisionGrace && session.motor_state(now).ring_cruise);
+    in.vision_valid=true;tick();assert(session.motor_state(now).ring_cruise);
+    in.vision_valid=false;
+    for(unsigned i=0;i<100;++i) {tick();if(i%20==0 && i<90)assert(!session.ring_heartbeat(now));}
+    assert(left==0 && right==0 && !session.motor_state(now).ring_cruise);
     in.vision_valid=true;tick();assert(left==0 && right==0); // 中线恢复不能复活。
     assert(session.ring_heartbeat(now));assert(!arm());tick();
     in.ring_vision=false;tick();assert(left==0 && right==0);

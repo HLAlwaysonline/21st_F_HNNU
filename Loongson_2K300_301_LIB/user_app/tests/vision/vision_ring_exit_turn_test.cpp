@@ -55,7 +55,9 @@ int main(int argc,char** argv) {
                 assert(missing.result.ring.features.outer_v.x<0);
                 assert(missing.result.selected_route==RingRoute::Straight);
                 assert(missing.result.selected_boundary==RingSide::Right);
-                assert(!missing.result.guidance.result.valid);
+                // 已选直行后，V短失不否决本帧真实右边界中线，也不返回左支路。
+                if(missing.result.guidance.result.valid)
+                    assert(missing.result.guidance.result.source==PathSource::RightNormal);
             }
         }
         for(std::size_t i=0;i<path.center.size();++i) {

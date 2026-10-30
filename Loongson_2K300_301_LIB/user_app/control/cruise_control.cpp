@@ -529,9 +529,8 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
     auto output = speed_test_ ? controller_.speed_test_step(input, now) :
         yaw_test_ ? controller_.yaw_test_step(input, now) : controller_.step(input, now);
     if (!period_ok) output.status = Status::BadPeriod;
-    // 环岛调试不采用普通巡航500ms丢线续行；失去本帧目标/来源或窗口心跳即停。
-    if(armed_ && ring_ && (!input.ring_vision || !input.vision_valid || input.vision_predicted ||
-        !fresh(input.vision_ns,now,100000000)))output.status=Status::BadVision;
+    // 短暂漏目标/停帧复用普通巡航已有500ms缓降；错误来源/预测和窗口失联仍立即停。
+    if(armed_ && ring_ && (!input.ring_vision || input.vision_predicted))output.status=Status::BadVision;
     if(armed_ && ring_ && !fresh(ring_keep_ns_,now,500000000))output.status=Status::BadVision;
     if (output.status != Status::Ready && output.status != Status::VisionGrace && !manual_)
     {

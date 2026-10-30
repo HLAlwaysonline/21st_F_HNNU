@@ -303,17 +303,30 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     if(straight) {
         const bool ap_limit=approach && ring.patch.reason==RingPatchReason::Ready &&
             ring.patch.points.size()>1 && ring.patch.points.front().y>ring.patch.points.back().y;
-        output.candidate_right=candidate(retained_border(right,binary.size(),false,true),false,
-            ap_limit?&ring.patch:nullptr);
+        const auto right_segment=retained_border(right,binary.size(),false,true);
+        output.candidate_right=candidate(right_segment,false,ap_limit?&ring.patch:nullptr);
+        // 出口道路左侧裁出画、只剩近处白段时，固定宽度法线可能全部投到画外。
+        // 复用内V阶段的当前可见通道中点，当前出环补边作为左限位；仍逐点三白核验。
+        if(leaving && !output.candidate_right.result.valid && start.left_x==0 &&
+            left.frame_edge_samples>0 && left.invalid_samples==left.frame_edge_samples) {
+            const auto visible=visible_inner_center(binary,right_segment,start);
+            const auto ground=process_ground_border(project_border_to_ground(
+                visible,H,{0,top_y,binary.cols,start.y-top_y+1},binary.size()));
+            const RingPatch* limit=ring.patch.reason==RingPatchReason::Ready && ring.patch.points.size()>1?
+                &ring.patch:nullptr;
+            auto continued=checked_candidate(binary,start,ground,false,inverse,number,timestamp,top_y,limit,true);
+            if(continued.result.valid) {
+                output.candidate_right=std::move(continued);
+                output.selection_reason="EXIT_STRAIGHT_VISIBLE";
+            }
+        }
         if(approach && !ap_limit)output.selection_reason="APPROACH_RIGHT_P_MISSING";
         if(distant && output.candidate_right.result.target_y!=kRingLookaheadNearY) {
             output.candidate_right.result.valid=output.candidate_right.result.target_found=false;
             output.candidate_right.result.source=PathSource::None;
             output.candidate_right.reason="RING_APPROACH_55_MISSING";
         }
-        if(leaving && ring.features.outer_v.x<0 && !ring.v_departing) {
-            output.candidate_right.result.valid=output.candidate_right.result.target_found=false;
-            output.candidate_right.result.source=PathSource::None;
+        if(leaving && ring.features.outer_v.x<0 && !ring.v_departing && !output.candidate_right.result.valid) {
             output.candidate_right.reason="RING_EXIT_V_MISSING";
         }
         if(collect_candidates) output.candidate_left=candidate(retained_border(left,binary.size(),true),true);
