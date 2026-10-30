@@ -4,6 +4,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <string>
 
 int main(int argc,char** argv) {
     using namespace vision;assert(argc==2);
@@ -18,23 +19,24 @@ int main(int argc,char** argv) {
         const auto f=processor.update(image,camera_debug_config(),{},H,inverse,n,
             1+std::llround((n-1)*1000./30),25);
         const auto stage=f.result.ring.status.stage;
-        if(stage==RingPatchStage::FirstSeen || stage==RingPatchStage::InitialEntry || stage==RingPatchStage::InnerExit) {
+        if(stage==RingPatchStage::InitialEntry || stage==RingPatchStage::InnerExit) {
             assert(f.result.selected_route==RingRoute::Left);
             assert(f.result.guidance.center==f.result.candidate_left.center);
             assert(f.result.candidate_right.center.empty());
         }
         if(stage==RingPatchStage::InitialEntry) {
-            assert(f.result.selected_boundary==RingSide::Left);
-            assert(f.result.ring.outer_trace.points.empty());
+            const bool reacquired=std::string(f.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
+            assert(f.result.selected_boundary==(reacquired?RingSide::Right:RingSide::Left));
+            assert(reacquired || f.result.ring.outer_trace.points.empty());
             entry_valid+=f.result.guidance.result.valid;
         }
         if(stage==RingPatchStage::Inside) inside_valid+=f.result.guidance.result.valid;
         if(stage==RingPatchStage::InnerExit) assert(f.result.selected_boundary==RingSide::Left);
-        if(stage==RingPatchStage::Leaving) {
+        if(stage==RingPatchStage::FirstSeen || stage==RingPatchStage::Leaving) {
             assert(f.result.selected_route==RingRoute::Straight && f.result.selected_boundary==RingSide::Right);
             assert(f.result.guidance.center==f.result.candidate_right.center);
             assert(f.result.candidate_left.center.empty());
-            exit_valid+=f.result.guidance.result.valid;
+            if(stage==RingPatchStage::Leaving)exit_valid+=f.result.guidance.result.valid;
         }
         if(n==101 || n==339 || n==353 || n==391 || n==410) {
             const bool leaving=n!=101;
@@ -87,6 +89,6 @@ int main(int argc,char** argv) {
         }
         assert(cv::norm(image,saved,cv::NORM_INF)==0);++joined;
     }
-    assert(joined==3 && entry_valid==42 && inside_valid==73 && exit_valid>=65);
+    assert(joined==3 && entry_valid==109 && inside_valid==73 && exit_valid>=65);
     std::cout<<"PASS: 456 frames; continuous left entry, dynamic 55..80 target; stage6 selects straight exit; black/Unknown rejected\n";
 }

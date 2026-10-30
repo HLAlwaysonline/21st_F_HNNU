@@ -155,9 +155,16 @@ void check_views(const std::vector<cv::Mat>& images,const cv::Mat& H,const cv::M
             if(f.result.ring.status.stage!=vision::RingPatchStage::FirstSeen) { gap=0;continue; }
             const auto& ring=f.result.ring;
             check_patch(ring,image,checks,yaw,i);
-            const bool reacquired=std::string(f.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
-            check_center(f.result.guidance,image,reacquired?vision::PathSource::RightNormal:
-                vision::PathSource::LeftNormal,checks,yaw,i);
+            checks.require(f.result.selected_route==vision::RingRoute::Straight &&
+                f.result.selected_boundary==vision::RingSide::Right && f.result.candidate_left.center.empty(),
+                "stage2 must keep the straight route using its right boundary",yaw,i);
+            check_center(f.result.guidance,image,vision::PathSource::RightNormal,checks,yaw,i);
+            if(ring.patch.points.size()>1) {
+                const auto a=ring.patch.points.front(),b=ring.patch.points.back();
+                for(auto p:f.result.guidance.center) if(p.y>=b.y && p.y<=a.y)
+                    checks.require((p.x-1-a.x)*(a.y-b.y)>(b.x-a.x)*(a.y-p.y),
+                        "stage2 center must remain on the road side of AP",yaw,i);
+            }
             if(i>=kBenchmarkFrames)continue;
             ++stage2;
             if(ring.features.a.x>=0 && ring.features.p.x>=0) ++ap;

@@ -69,7 +69,7 @@ void check_guidance(const cv::Mat& image,const GuidancePath& path,RingPatchStage
         for(auto p:path.center)if(cvRound(p.y)>=55 && cvRound(p.y)<target_y) {
             target_y=cvRound(p.y);expected=p;
         }
-        assert(target_y<=80 && target.source==((reacquired || stage==RingPatchStage::Leaving)?
+        assert(target_y<=80 && target.source==((reacquired || stage==RingPatchStage::Leaving || stage==RingPatchStage::FirstSeen)?
             PathSource::RightNormal:PathSource::LeftNormal));
         assert(target.target_y==target_y && target.center_x2==cvRound(2*expected.x));
         white_pixel(image,{cvRound(tx),target.target_y},true);
@@ -220,13 +220,13 @@ int main(int argc,char** argv) {
         if(f.result.guidance.result.valid)++valid[stage];
         const bool reacquired=std::string(f.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
         if(stage>=1)check_guidance(image,f.result.guidance,ring.status.stage,n,time,reacquired);
-        if(stage==2 || stage==3 || stage==5) {
+        if(stage==3 || stage==5) {
             assert(f.result.selected_route==RingRoute::Left);
             assert(f.result.selected_boundary==(reacquired?RingSide::Right:RingSide::Left));
             assert(f.result.guidance.center==f.result.candidate_left.center);
             assert(f.result.candidate_right.center.empty());
             if(reacquired) {
-                assert((stage==2 || stage==3) && ring.features.entry_v.x>=0);
+                assert(stage==3 && ring.features.entry_v.x>=0);
                 const auto count=observed_border_size(ring.outer_trace);
                 assert(count>1 && ring.outer_trace.points.front()==ring.features.entry_v);
                 assert(ring.outer_trace.points[1].x<ring.features.entry_v.x);
@@ -241,9 +241,9 @@ int main(int argc,char** argv) {
                 }
             } else assert(ring.outer_trace.points.empty());
         }
-        if(stage==6) {
+        if(stage==2 || stage==6) {
             assert(f.result.selected_route==RingRoute::Straight && f.result.selected_boundary==RingSide::Right);
-            assert(std::string(f.result.selection_reason)=="EXIT_STRAIGHT" && !reacquired);
+            assert(std::string(f.result.selection_reason)==(stage==2?"APPROACH_STRAIGHT":"EXIT_STRAIGHT") && !reacquired);
             assert(f.result.guidance.center==f.result.candidate_right.center && f.result.candidate_left.center.empty());
             assert(ring.outer_trace.points.empty());
         }
@@ -280,7 +280,7 @@ int main(int argc,char** argv) {
         assert(cv::norm(image,saved,cv::NORM_INF)==0);
     }
     assert(previous==0 && first[0]==421 && first[1]>0 && first[2]>first[1]);
-    assert(first[3]>=121 && first[3]<=122 && patch_count[3]==39);
+    assert(first[3]==54 && patch_count[3]==106); // A于F51缺失且V可见，经过80ms确认。
     assert(first[4]>=163 && first[4]<=166 && count[4]>50);
     assert(first[5]>=233 && first[5]<=237);
     assert(first[6]>=337 && first[6]<=339);

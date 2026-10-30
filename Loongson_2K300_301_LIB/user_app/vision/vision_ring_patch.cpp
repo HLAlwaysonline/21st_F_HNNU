@@ -36,7 +36,7 @@ bool RingPatchMachine::start(RingSide side)
     if(status_.stage!=RingPatchStage::Normal || (side!=RingSide::Left && side!=RingSide::Right))return false;
     status_={RingPatchStage::Discover,side};confirming_=false;
     first_a_=first_p_=last_v_=initial_v_={-1,-1};
-    first_a_held_=v_moved_=false;return true;
+    v_moved_=false;return true;
 }
 bool RingPatchMachine::advance(RingPatchStage next)
 {
@@ -46,7 +46,7 @@ bool RingPatchMachine::advance(RingPatchStage next)
     if(next!=expected)return false;
     status_.stage=next;confirming_=false;
     last_v_=initial_v_={-1,-1};v_moved_=false;
-    if(next!=RingPatchStage::FirstSeen) {first_a_=first_p_={-1,-1};first_a_held_=false;}
+    if(next!=RingPatchStage::FirstSeen) first_a_=first_p_={-1,-1};
     if(next==RingPatchStage::Normal)status_.side=RingSide::None;
     return true;
 }
@@ -108,7 +108,7 @@ const char* ring_ap_reason_name(RingAPReason reason)
 static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& start,
     const BorderTrace& left, const BorderTrace& right, const RingPatchStatus& status, int top_y,
     bool points_only=false, const RingPatchTuning& tuning = {},
-    cv::Point previous_a={-1,-1}, cv::Point previous_p={-1,-1}, bool inferred_boundary=false, bool hold_a=false,
+    cv::Point previous_a={-1,-1}, cv::Point previous_p={-1,-1}, bool inferred_boundary=false,
     cv::Point previous_v={-1,-1})
 {
     // ponytail: 单帧候选；自动入环前另验时序，Ready不能直接触发状态切换。
@@ -161,11 +161,7 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
         }
     const bool following=first && previous_a.x>=0 && previous_p.x>=0;
     cv::Point from(side==RingSide::Left?start.right_x:start.left_x,start.y);
-    if(first && hold_a)
-    {
-        from=previous_a;result.features.a=previous_a;result.features.a_held=true;
-    }
-    else if (first)
+    if (first)
     {
         int a_index=-1;
         result.reason=RingAPReason::NoA;
@@ -353,7 +349,8 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
     {
         if(!points_only && (first || leaving)) {
             // 首次交接也接受细尖端/较长支路；沿已有行索引找，不另扫整图。
-            const int bottom=first?std::min(start.y-support,result.features.p.y-2*support):start.y-support;
+            const int bottom=first && result.features.p.x>=0?
+                std::min(start.y-support,result.features.p.y-2*support):start.y-support;
             for(int y=bottom;y>=top_y+2*scale;--y) {
                 const int x=px[y];
                 if(x<3*scale || x>binary.cols-1-scale ||
@@ -442,7 +439,7 @@ RingAPResult locate_ring_entry(const cv::Mat& binary, const StartLine& start,
     const RingPatchTuning& tuning,cv::Point previous_v)
 {
     if (status.stage!=RingPatchStage::InitialEntry && status.stage!=RingPatchStage::Leaving) return {};
-    return locate_ring_points(binary,start,left,right,status,top_y,false,tuning,{-1,-1},{-1,-1},true,false,previous_v);
+    return locate_ring_points(binary,start,left,right,status,top_y,false,tuning,{-1,-1},{-1,-1},true,previous_v);
 }
 
 namespace {
@@ -489,7 +486,7 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
         left.points.front()!=cv::Point(start.left_x,start.y) || right.points.front()!=cv::Point(start.right_x,start.y) ||
         (timed_ && now<=last_ms_)) {confirming_=false;return frame;}
     if(timed_ && now-last_ms_>500) {
-        confirming_=v_moved_=first_a_held_=false;
+        confirming_=v_moved_=false;
         first_a_=first_p_=last_v_=initial_v_={-1,-1};
     }
     timed_=true;last_ms_=now;
@@ -517,7 +514,7 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
         this->start(side);frame.transitioned=true;f=ap.features;
     } else if(status_.stage==RingPatchStage::Discover || status_.stage==RingPatchStage::FirstSeen) {
         ap=locate_ring_points(binary,start,left,right,{RingPatchStage::FirstSeen,status_.side},top,false,tuning,
-            first_a_,first_p_,true,first_a_held_);
+            first_a_,first_p_,true);
         if(ap.reason==RingAPReason::BadInput) {confirming_=false;return frame;}
         f=ap.features;
     } else if(status_.stage==RingPatchStage::InitialEntry || status_.stage==RingPatchStage::Leaving) {
@@ -534,7 +531,6 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
     const auto stage=status_.stage;
     if(stage==RingPatchStage::Discover || stage==RingPatchStage::FirstSeen) {
         if(f.a.x>=0 && !f.a_held)first_a_=f.a;
-        if(f.a_held)first_a_held_=true;
         if(f.p.x>=0)first_p_={status_.side==RingSide::Left?f.p.x:binary.cols-1-f.p.x,f.p.y};
     }
     const cv::Point v=stage==RingPatchStage::InitialEntry?f.entry_v:
@@ -557,8 +553,8 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
     switch(stage) {
     case RingPatchStage::Discover: event=status_.side==RingSide::Left && identified(ap);break;
     case RingPatchStage::FirstSeen:
-        event=f.p.x>=0 && f.entry_v.x>=0 &&
-            (f.p.y>=start.y-tuning.p_exit_margin*scale || f.entry_v.y>=top+20*scale);break;
+        // a_held仅表示本帧没找到A；每帧重查，A重新可见就取消入环确认。
+        event=f.a_held && f.entry_v.x>=0;break;
     case RingPatchStage::InitialEntry:case RingPatchStage::InnerExit:event=departed();break;
     case RingPatchStage::Inside:event=f.inner_v.x>=0;break;
     case RingPatchStage::Leaving:event=departed();break;

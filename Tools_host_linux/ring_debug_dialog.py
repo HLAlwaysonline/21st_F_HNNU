@@ -20,11 +20,11 @@ from ring_debug_core import PARAMETERS, STAGES, PARAMETER_FILE, MINIMUMS, LIMITS
 
 RULES = {
     1: "发现环岛并锁定左右种类；右环暂只分类，后续路径尚未启用。",
-    2: "A/P识别入口；选择向左路线，左边界不足时只重获同一左分支，直到进入V点阶段。绿色A-P只辅助观察特征。",
+    2: "A/P补线期间选择直行路线，中线不能穿到A-P左侧；本帧A消失且V出现，经确认后进入阶段3向左入环。",
     3: "沿本帧左向中线入环，直到V可靠离场；优先复用已有左边界，仅几何不足时从当前V重获同一左分支。",
     4: "V离场后恢复正常扫线及55行目标；检测到本帧内V后进入5。",
     5: "本帧内V确认出口阶段；选择左边界候选。绿色内V至(0,30)线只辅助观察特征。",
-    6: "保持左边界中线；必要时从当前出环V截取真实远端左边界，先向左出环再随道路回正；V可靠离场后回0。",
+    6: "外V第二次出现时直行出环，参考当前右边界；V可靠离场后回0。",
 }
 
 
@@ -143,7 +143,7 @@ class RingDebugDialog(QDialog):
             for key, caption, maximum in parameters:
                 spin = QSpinBox(page); spin.setRange(MINIMUMS.get(key,1), maximum)
                 spin.valueChanged.connect(self._dirty)
-                if key == "exit_p_track_step":
+                if key in ("exit_p_track_step", "p_exit_margin"):
                     spin.hide()  # 保持v2参数顺序/旧文件兼容；不再提供无效的P调节项。
                 else:
                     form.addRow(caption, spin)
@@ -408,7 +408,8 @@ class RingDebugDialog(QDialog):
             self.stage_label.setText(f"当前板端阶段：{info['stage']} · {STAGES[info['stage']]} · {side}")
             target = f"有效，偏差{info['deviation']:+.1f}像素，目标原图y={info['target_y']}" if info["valid"] else "无效"
             boundary = {"Left": "左边界", "Right": "右边界", "None": "正常中线"}.get(info.get("selected_boundary"), "未提供")
-            route = {"left": "左向路线", "straight": "出口直行", "right": "右向路线", "none": "正常中线"}.get(info.get("selected_route"))
+            straight_label = "入环前直行" if info["stage"]==2 else "出口直行"
+            route = {"left": "左向路线", "straight": straight_label, "right": "右向路线", "none": "正常中线"}.get(info.get("selected_route"))
             choice = f"{route}，参考{boundary}" if route else boundary
             candidate_counts = f"左向候选{info.get('candidate_left_points', 0)}点 / 另一候选{info.get('candidate_right_points', 0)}点"
             if info.get("selected_route") in ("left", "right", "straight"):

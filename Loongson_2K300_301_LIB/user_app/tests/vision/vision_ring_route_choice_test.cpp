@@ -59,6 +59,9 @@ int main(int argc,char** argv) {
             assert(f.result.selected_route==RingRoute::Straight && f.result.selected_boundary==RingSide::Right);
             assert(std::string(f.result.selection_reason)=="EXIT_STRAIGHT");
             assert(selected.center==f.result.candidate_right.center && f.result.candidate_left.center.empty());
+        } else if(f.result.ring.status.stage==RingPatchStage::FirstSeen) {
+            assert(f.result.selected_route==RingRoute::Straight && f.result.selected_boundary==RingSide::Right);
+            assert(selected.center==f.result.candidate_right.center && f.result.candidate_left.center.empty());
         } else assert(f.result.candidate_right.center.empty());
         assert(cv::norm(image,saved,cv::NORM_INF)==0);
         if(n!=101 && n!=339 && n!=391 && n!=410)continue;

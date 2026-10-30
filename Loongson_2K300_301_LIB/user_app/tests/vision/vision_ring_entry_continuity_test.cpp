@@ -92,10 +92,13 @@ int main(int argc,char** argv) {
         }
         if(ring.status.stage==RingPatchStage::InitialEntry) {
             ++entry_frames;if(!entry)entry=n;
-            assert(f.result.selected_boundary==RingSide::Left);
+            const bool reacquired=std::string(f.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
+            assert(f.result.selected_route==RingRoute::Left);
+            assert(f.result.selected_boundary==(reacquired?RingSide::Right:RingSide::Left));
             assert(f.result.guidance.center==f.result.candidate_left.center);
             assert(f.result.candidate_right.center.empty());
-            assert(ring.outer_trace.points.empty()); // 复用原始左边界，不再二次扫V外环。
+            if(reacquired)assert(!ring.outer_trace.points.empty() && ring.outer_trace.points.front()==ring.features.entry_v);
+            else assert(ring.outer_trace.points.empty());
             if(n<=159) {
                 assert(ring.features.entry_v.x>=0);
                 assert(ring.reason==RingFrameReason::Ready && !ring.patch.points.empty());

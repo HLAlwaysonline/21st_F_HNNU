@@ -22,7 +22,7 @@ SOURCES = [Path(__file__).with_name("ring_debug_native.cpp")] + [
         "vision_guidance", "vision_cross", "vision_lookahead",
     )
 ] + [APP / "control/cruise_control.cpp"]
-STAGES = ("普通道路 / 等待入口", "发现并判别左右环", "A/P入口向左择线", "沿左中线入环",
+STAGES = ("普通道路 / 等待入口", "发现并判别左右环", "A/P补线保持直行", "沿左中线入环",
           "入环正常扫线", "内V出口择线", "第二次外V直行出环")
 # key, caption, upper bound. Defaults are read directly from C++, never duplicated here.
 PARAMETERS = {
@@ -30,7 +30,7 @@ PARAMETERS = {
         ("p_prominence", "P点突出量（像素）", 80),
         ("island_width", "封闭黑岛最小宽度（像素）", 120),
         ("outer_tolerance", "外侧直线允许误差（像素）", 40)),
-    2: (("p_exit_margin", "P近端交接余量（像素）", 30),
+    2: (("p_exit_margin", "旧P余量（兼容保留，不参与切换）", 30),
         ("p_track_step", "同一P每帧允许追踪位移（像素）", 80)),
     3: (("entry_move", "V离场前最小位移（像素）", 80),
         ("entry_track_step", "同一V每帧允许追踪位移（像素）", 80)),
@@ -45,7 +45,7 @@ for _stage in PARAMETERS:
     PARAMETERS[_stage] = ((f"confirm_{_stage}", "转段确认时间（毫秒）" if _stage != 1
                           else "入口及转段确认时间（毫秒）", 2000),) + PARAMETERS[_stage]
 LIMITS = {key: maximum for rows in PARAMETERS.values() for key, _, maximum in rows}
-MINIMUMS = {"p_exit_margin": 3}  # P点形状核验需要上下各3行支持。
+MINIMUMS = {"p_exit_margin": 3}  # 保留RING v2旧字段的合法范围。
 
 
 def build_engine() -> None:

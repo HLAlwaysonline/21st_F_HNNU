@@ -118,7 +118,7 @@ std::vector<cv::Point2f> anchor_center(const std::vector<cv::Point2f>& center,
 
 GuidancePath checked_candidate(const cv::Mat& binary,const StartLine& start,
     const std::vector<cv::Point2f>& ground,bool left_side,
-    const cv::Mat& inverse,std::uint64_t frame,std::uint64_t time,int top)
+    const cv::Mat& inverse,std::uint64_t frame,std::uint64_t time,int top,const RingPatch* left_limit=nullptr)
 {
     GuidancePath out;
     out.result.frame=frame;out.result.timestamp_ms=time;out.result.target_y=kRingLookaheadNearY;
@@ -126,8 +126,13 @@ GuidancePath checked_candidate(const cv::Mat& binary,const StartLine& start,
     if(binary.type()!=CV_8UC1 || !supported_image_size(binary.size())) return out;
     const auto pixels=ground_path_to_image(ground,inverse,binary.size());
     if(pixels.size()<2) return out;
+    const auto a=left_limit?left_limit->points.front():cv::Point2f{};
+    const auto b=left_limit?left_limit->points.back():cv::Point2f{};
     const auto white=[&](cv::Point p) {
         if(p.x<1 || p.x>binary.cols-2 || p.y<top || p.y>start.y) return false;
+        // AP为本阶段有限左边界。连线及三白检查窗均不得穿到AP左侧。
+        if(left_limit && p.y>=b.y && p.y<=a.y &&
+            (p.x-1-a.x)*(a.y-b.y)<=(b.x-a.x)*(a.y-p.y)) return false;
         const auto row=binary.ptr<unsigned char>(p.y);
         for(int dx=-1;dx<=1;++dx)
             if(row[p.x+dx]!=kRoadWhite || vehicle_occluded(p.x+dx,p.y,binary.size())) return false;
@@ -220,20 +225,26 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     const bool entry=stage==RingPatchStage::InitialEntry;
     const bool approach=stage==RingPatchStage::FirstSeen;
     const bool leaving=stage==RingPatchStage::Leaving;
-    output.selected_route=leaving?RingRoute::Straight:RingRoute::Left;
-    output.selected_boundary=leaving?RingSide::Right:RingSide::Left;
+    const bool straight=approach || leaving;
+    output.selected_route=straight?RingRoute::Straight:RingRoute::Left;
+    output.selected_boundary=straight?RingSide::Right:RingSide::Left;
     output.selection_reason=entry?"ENTRY_KEEP_LEFT":leaving?"EXIT_STRAIGHT":
-        approach?"APPROACH_LEFT":"INNER_EXIT_LEFT";
-    const auto candidate=[&](const BorderTrace& segment,bool left_side) {
+        approach?"APPROACH_STRAIGHT":"INNER_EXIT_LEFT";
+    const auto candidate=[&](const BorderTrace& segment,bool left_side,const RingPatch* limit=nullptr) {
         const auto ground=anchor_center(normal_center(segment,left_side,H,binary.size(),top_y,start.y),
             start,H,inverse,binary.size());
-        return checked_candidate(binary,start,ground,left_side,inverse,number,timestamp,top_y);
+        return checked_candidate(binary,start,ground,left_side,inverse,number,timestamp,top_y,limit);
     };
     // 六阶段次序已区分两次外V：第一次入环，第二次直接沿出口走。
     // 板端只计算当前路线，离线双候选不参与选择；出口失效时也不回到环内左支路。
-    if(leaving) {
-        output.candidate_right=candidate(retained_border(right,binary.size(),false,true),false);
-        if(ring.features.outer_v.x<0 && !ring.v_departing) {
+    if(straight) {
+        if(approach && (ring.patch.reason!=RingPatchReason::Ready || ring.patch.points.size()<2 ||
+            ring.patch.points.front().y<=ring.patch.points.back().y)) {
+            guidance.reason="RING_APPROACH_AP_MISSING";return output;
+        }
+        output.candidate_right=candidate(retained_border(right,binary.size(),false,true),false,
+            approach?&ring.patch:nullptr);
+        if(leaving && ring.features.outer_v.x<0 && !ring.v_departing) {
             output.candidate_right.result.valid=output.candidate_right.result.target_found=false;
             output.candidate_right.result.source=PathSource::None;
             output.candidate_right.reason="RING_EXIT_V_MISSING";
@@ -245,7 +256,7 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     auto segment=retained_border(left,binary.size(),true);
     output.candidate_left=candidate(segment,true);
     // 近端左边界确实画外/过短时，用同一当前V向左外环重获左分支，绝不改跟直行支路。
-    if((approach || entry) && !output.candidate_left.result.valid &&
+    if(entry && !output.candidate_left.result.valid &&
         (segment.points.empty() || segment.points.front().y-segment.points.back().y<start.y-kRingTargetMaxY) &&
         ring.features.entry_v.x>=0) {
         ring.outer_trace=trace_ring_outer(binary,ring.features.entry_v,ring.status.side,top_y,start.y);

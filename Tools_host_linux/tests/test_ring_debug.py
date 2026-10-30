@@ -168,6 +168,14 @@ class RingDialogTests(unittest.TestCase):
         self.assertIn("板端仅计算所选路线",self.dialog.result_label.text())
         self.assertIn("出环V=(59, 50)",self.dialog.feature_label.text())
 
+    def test_ap_phase_displays_straight_before_entry(self):
+        self.server.result.update(stage=2,selected_route="straight",selected_boundary="Right",
+            selection_reason="APPROACH_STRAIGHT",candidate_left_points=0,candidate_right_points=43)
+        self.connect()
+        self.assertIn("入环前直行，参考右边界",self.dialog.result_label.text())
+        self.assertIn("A/P补线保持直行",self.dialog.stage_label.text())
+        self.assertTrue(self.dialog.spins["p_exit_margin"].isHidden())
+
     def test_apply_sends_all_thresholds_then_waits_for_board_revision(self):
         self.connect();d=self.dialog
         d.spins["entry_move"].setValue(19)

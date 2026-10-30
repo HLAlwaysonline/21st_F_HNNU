@@ -23,7 +23,8 @@ int main(int argc,char** argv) {
         const auto frame=processor.update(image,config,{},H,inverse,n,1+std::llround((n-1)*1000./30),25);
         const auto& ring=frame.result.ring;const auto& path=frame.result.guidance;
         assert(cv::norm(image,saved,cv::NORM_INF)==0);++frames;
-        if(n==57)assert(ring.status.stage==RingPatchStage::FirstSeen && !path.center.empty());
+        if(n==49)assert(ring.status.stage==RingPatchStage::FirstSeen && !path.center.empty());
+        if(n==54)assert(ring.status.stage==RingPatchStage::InitialEntry);
         if(ring.status.stage==RingPatchStage::Discover) {
             ++discovery;assert(ring.patch.points.empty());
         }
@@ -46,9 +47,12 @@ int main(int argc,char** argv) {
         }
         if(path.result.valid) {
             ++valid;
-            const bool reacquired=std::string(frame.result.selection_reason)=="LEFT_OUTER_REACQUIRED";
-            assert(path.result.target_found && frame.result.selected_route==RingRoute::Left);
-            assert(path.result.source==(reacquired?PathSource::RightNormal:PathSource::LeftNormal));
+            assert(path.result.target_found && frame.result.selected_route==RingRoute::Straight);
+            assert(path.result.source==PathSource::RightNormal);
+            assert(frame.result.candidate_left.center.empty() && ring.outer_trace.points.empty());
+            const auto a=ring.patch.points.front(),b=ring.patch.points.back();
+            for(auto p:path.center) if(p.y>=b.y && p.y<=a.y)
+                assert((p.x-1-a.x)*(a.y-b.y)>(b.x-a.x)*(a.y-p.y));
             int target_y=81;
             cv::Point2f expected(-1,-1);
             for(auto p:path.center)if(cvRound(p.y)>=55 && cvRound(p.y)<target_y) {

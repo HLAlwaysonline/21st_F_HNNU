@@ -11,7 +11,8 @@ struct RingPatchStatus {RingPatchStage stage=RingPatchStage::Normal;RingSide sid
 struct RingPatchTuning {
     std::array<int,7> confirm_ms{{80,80,80,80,80,80,80}};
     int a_drop=6,p_prominence=2,island_width=6,outer_tolerance=4;
-    int p_exit_margin=18,p_track_step=18;
+    int p_exit_margin=18; // RING v2兼容字段；阶段2→3改由当前A缺失与V出现确认。
+    int p_track_step=18;
     int entry_move=6,entry_track_step=12;
     int inner_v_prominence=3,inner_move=4,inner_track_step=12;
     int outer_move=4,outer_track_step=12;
@@ -51,7 +52,7 @@ public:
     void reset();
 private:
     RingPatchStatus status_;
-    bool timed_=false,confirming_=false,first_a_held_=false,v_moved_=false;
+    bool timed_=false,confirming_=false,v_moved_=false;
     std::uint64_t last_ms_=0,confirm_ms_=0;
     RingSide confirming_side_=RingSide::None;
     cv::Point first_a_{-1,-1},first_p_{-1,-1};
