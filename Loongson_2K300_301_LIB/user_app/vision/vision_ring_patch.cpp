@@ -34,7 +34,7 @@ cv::Point blocked_patch_pixel(const cv::Mat& binary, const RingPatch& patch, Rin
 bool RingPatchMachine::start(RingSide side)
 {
     if(status_.stage!=RingPatchStage::Normal || (side!=RingSide::Left && side!=RingSide::Right))return false;
-    status_={RingPatchStage::Discover,side};confirming_=false;
+    status_={RingPatchStage::Discover,side};confirming_=false;discovery_by_runs_=false;
     first_a_=first_p_=last_v_=initial_v_={-1,-1};
     v_moved_=false;return true;
 }
@@ -45,6 +45,7 @@ bool RingPatchMachine::advance(RingPatchStage next)
         static_cast<RingPatchStage>(static_cast<unsigned>(status_.stage)+1);
     if(next!=expected)return false;
     status_.stage=next;confirming_=false;
+    discovery_by_runs_=false;
     last_v_=initial_v_={-1,-1};v_moved_=false;
     if(next!=RingPatchStage::FirstSeen) first_a_=first_p_={-1,-1};
     if(next==RingPatchStage::Normal)status_.side=RingSide::None;
@@ -490,6 +491,71 @@ cv::Point later_v(const BorderTrace& border,cv::Size size,RingSide side,int prom
     return best;
 }
 
+// 只供普通道路的入环判别：同行突跳不足时，从已扫前向轮廓补查下拐点。
+// 保留4像素支撑与来向55度限制；整数比较外转至少45度，不再平滑/重采样。
+cv::Point discovery_a(const BorderTrace& border,const StartLine& start,int width,RingSide side) {
+    const int scale=width/160,gap=4*scale;
+    const auto x=[&](cv::Point p) {return side==RingSide::Right?width-1-p.x:p.x;};
+    int min_y=start.y;
+    for(int i=0;i+gap<int(observed_border_size(border));++i) {
+        const auto p=border.points[i];min_y=std::min(min_y,p.y);
+        if(p.y>min_y+scale)break; // 绕回后的远支路不算当前下拐点。
+        if(i<gap || p.y>start.y-2*scale)continue; // 近下沿的第二个下角同样必须否决。
+        const auto before=border.points[i-gap],after=border.points[i+gap];
+        const int ux=x(p)-x(before),uy=p.y-before.y,vx=x(after)-x(p),vy=after.y-p.y;
+        const int cross=ux*vy-uy*vx,dot=ux*vx+uy*vy;
+        if(uy<=-2*scale && std::abs(ux)*7<=-uy*10 && vx<=-3*scale && vy>=-2*scale &&
+            cross<0 && -cross>=dot)return p;
+    }
+    return {-1,-1};
+}
+
+bool right_entry_runs(const cv::Mat& image,const StartLine& start,const BorderTrace& left,cv::Point a,int top) {
+    const int scale=image.cols/160,minimum=2*scale;
+    if(a.x<0 || a.y>start.y-8*scale)return false; // 入环候选仍保留原近端余量。
+    if(observed_border_size(left)<9u*scale)return false;
+    std::array<int,240> rows;rows.fill(-1);
+    int opposite_y=start.y;
+    for(std::size_t i=0;i<observed_border_size(left);++i) {
+        const auto p=left.points[i];
+        if(p.y>opposite_y+scale)break;
+        opposite_y=std::min(opposite_y,p.y);
+        if(rows[p.y]<0)rows[p.y]=p.x;
+    }
+    if(opposite_y>a.y-4*scale)return false;
+    const auto column=[&](int x,int bottom,int first,int count) {
+        int color=first,length=0,run=0,white_bottom=-1,island_y=-1;
+        for(int y=bottom;y>=top;--y) {
+            const int value=image.ptr<unsigned char>(y)[x];
+            if(value!=kRoadBlack && value!=kRoadWhite)return false;
+            if(value==color) {
+                ++length;
+            } else {
+                if(length<minimum || run==count-1)return false;
+                if((count==5 && run==2) || (count==4 && run==1))island_y=y+(length+1)/2;
+                color=value;length=1;++run;
+                if(count==5 && run==1)white_bottom=y;
+                // 第一段白须覆盖本次A，中央黑岛在A前方，不能拼上另一处支路图案。
+                if(count==5 && run==2 && (y>=a.y || a.y>white_bottom))return false;
+            }
+        }
+        // 最后一黑须连续到ROI上沿，不能在另一条白色支路前提前宣布成功。
+        if(run!=count-1 || length<minimum || island_y<top || rows[island_y]<0)return false;
+        const auto row=image.ptr<unsigned char>(island_y);int edge=rows[island_y];
+        while(edge<image.cols && row[edge]==kRoadWhite)++edge;
+        if(edge-rows[island_y]<6*scale || edge>x)return false;
+        // 中央黑段必须是从本帧左边线穿过白色主赛道遇到的第一段黑，不能跨其他支路。
+        for(int col=edge;col<=x;++col)if(row[col]!=kRoadBlack)return false;
+        return true;
+    };
+    // 两相邻列同时满足，避免单列噪点；只查右侧，逐2比例像素取列，不分配图像/容器。
+    for(int x=std::max(start.right_x+scale,a.x);x+scale<image.cols;x+=2*scale)
+        if(column(x,start.y,kRoadBlack,5) && column(x+scale,start.y,kRoadBlack,5))return true;
+    for(int x=a.x;x+scale<image.cols;x+=2*scale)
+        if(column(x,a.y-scale,kRoadWhite,4) && column(x+scale,a.y-scale,kRoadWhite,4))return true;
+    return false;
+}
+
 }
 void RingPatchMachine::reset() {*this=RingPatchMachine{};}
 RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& start,
@@ -524,13 +590,18 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
         auto l=locate_ring_points(binary,start,left,right,{RingPatchStage::Discover,RingSide::Left},top,false,tuning);
         auto r=locate_ring_points(binary,start,left,right,{RingPatchStage::Discover,RingSide::Right},top,false,tuning);
         if(l.reason==RingAPReason::BadInput || r.reason==RingAPReason::BadInput) {confirming_=false;return frame;}
+        const auto la=l.features.a.x>=0?l.features.a:discovery_a(left,start,binary.cols,RingSide::Left);
+        const auto ra=r.features.a.x>=0?r.features.a:discovery_a(right,start,binary.cols,RingSide::Right);
+        if(la.x>=0 && ra.x>=0) {confirming_=false;frame.reason=RingFrameReason::Ambiguous;return frame;}
         const bool lc=identified(l) || l.reason==RingAPReason::Approach,
-            rc=identified(r) || r.reason==RingAPReason::Approach;
+            complete_right=identified(r) || r.reason==RingAPReason::Approach,
+            rc=complete_right || right_entry_runs(binary,start,left,ra,top);
         if(lc==rc) {confirming_=false;frame.reason=lc?RingFrameReason::Ambiguous:RingFrameReason::Ordinary;return frame;}
         const auto side=lc?RingSide::Left:RingSide::Right;
         ap=lc?std::move(l):std::move(r);
+        if(!lc && ap.features.a.x<0)ap.features.a=ra;
         if(!confirm(true,side,1)) {frame.reason=RingFrameReason::Ordinary;return frame;}
-        this->start(side);frame.transitioned=true;f=ap.features;
+        this->start(side);discovery_by_runs_=!lc && !complete_right;frame.transitioned=true;f=ap.features;
     } else if(status_.stage==RingPatchStage::Discover || status_.stage==RingPatchStage::FirstSeen) {
         ap=locate_ring_points(binary,start,left,right,status_,top,false,tuning,
             status_.stage==RingPatchStage::Discover?cv::Point(-1,-1):first_a_,
@@ -599,6 +670,7 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
     }
     if(status_.stage==RingPatchStage::Discover)f.p={-1,-1}; // 待确认P不作为已锁定点回显或补线。
     frame.status=status_;frame.features=f;
+    frame.discovery_by_runs=discovery_by_runs_ && status_.stage==RingPatchStage::Discover;
     if(status_.stage==RingPatchStage::Normal || status_.stage==RingPatchStage::Discover || status_.stage==RingPatchStage::Inside) {
         frame.reason=RingFrameReason::Ordinary;return frame;
     }

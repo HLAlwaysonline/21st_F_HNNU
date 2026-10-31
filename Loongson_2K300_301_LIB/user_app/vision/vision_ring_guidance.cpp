@@ -335,6 +335,8 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
             straight_path.result.source=PathSource::None;
             straight_path.reason="RING_APPROACH_55_MISSING";
         }
+        // 新游程只负责提前发现；A/P尚未确认时，不能以不可用单边路线抢占普通寻迹。
+        if(distant && ring.discovery_by_runs && !straight_path.result.valid) {reset();return {};}
         if(leaving && ring.features.outer_v.x<0 && !ring.v_departing && !straight_path.result.valid) {
             straight_path.reason="RING_EXIT_V_MISSING";
         }

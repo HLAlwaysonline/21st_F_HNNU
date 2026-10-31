@@ -39,6 +39,7 @@ struct RingPatchFrame {
     RingFrameReason reason=RingFrameReason::BadInput;
     cv::Point blocked{-1,-1};
     bool transitioned=false;
+    bool discovery_by_runs=false; // 仅游程证据的阶段1，尚未确认A/P。
     bool v_departing=false; // 本帧V缺失，且已具备位移与ROI边缘离场证据；非普通漏检。
     RingSide follow_boundary=RingSide::None;
 };
@@ -54,6 +55,7 @@ public:
 private:
     RingPatchStatus status_;
     bool timed_=false,confirming_=false,v_moved_=false;
+    bool discovery_by_runs_=false;
     std::uint64_t last_ms_=0,confirm_ms_=0;
     RingSide confirming_side_=RingSide::None;
     cv::Point first_a_{-1,-1},first_p_{-1,-1};
