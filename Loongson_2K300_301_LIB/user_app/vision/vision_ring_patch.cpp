@@ -10,6 +10,7 @@ namespace vision
 {
 namespace
 {
+cv::Point discovery_a(const BorderTrace&,const StartLine&,int,RingSide);
 // 同一像素取整/白区检查供AP、阶段2和自动回放共用；不改二值图。
 cv::Point blocked_patch_pixel(const cv::Mat& binary, const RingPatch& patch, RingSide side)
 {
@@ -111,7 +112,7 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
     const BorderTrace& left, const BorderTrace& right, const RingPatchStatus& status, int top_y,
     bool points_only=false, const RingPatchTuning& tuning = {},
     cv::Point previous_a={-1,-1}, cv::Point previous_p={-1,-1}, bool inferred_boundary=false,
-    cv::Point previous_v={-1,-1})
+    cv::Point previous_v={-1,-1}, bool partial_island=false)
 {
     // ponytail: 单帧候选；自动入环前另验时序，Ready不能直接触发状态切换。
     RingAPResult result;
@@ -180,6 +181,13 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
                     after.y>=p.y-2*scale && p.y<=start.y-8*scale &&
                     (a_index<0 || cx(p.x)>cx(inner.points[a_index].x))) a_index=i;
             }
+        }
+        // 游程已确认的右环继续复用同一斜视A检测，不把发现和AP交接割开。
+        if(partial_island && mirrored && discovering && a_index<0) {
+            const auto a=discovery_a(inner,start,binary.cols,side);
+            if(a.x>=0 && a.y<=start.y-8*scale)
+                for(int i=0;i<int(observed_border_size(inner));++i)
+                    if(inner.points[i]==a) {a_index=i;break;}
         }
         if(a_index>=0 && following) {
             const auto a=inner.points[a_index];
@@ -357,10 +365,11 @@ static RingAPResult locate_ring_points(const cv::Mat& binary, const StartLine& s
                 px[y]>previous_p.x+std::min(tuning.p_track_step*scale,support) ||
                 y<previous_p.y-std::min(tuning.p_track_step*scale,2*gap) ||
                 y>previous_p.y+tuning.p_track_step*scale)continue;
-            // 仍取本帧黑岛凸点；相对最后实际P限位，允许连续小幅纠偏。
-            if((py<0 || px[y]>px[py]) && enclosed(px[y]-1,y,result.features.a_held))py=y;
+            // 仍取本帧黑岛凸点；已确认的右P允许同一岛边裁出右侧，追踪窗及上下沿保护不变。
+            if((py<0 || px[y]>px[py]) && enclosed(px[y]-1,y,result.features.a_held || mirrored))py=y;
         } else if(px[y]-std::max(px[y-gap],px[y+gap])>=tuning.p_prominence*scale &&
-            (py<0 || px[y]>px[py]) && enclosed(px[y]-1,y)) py=y;
+            // 仅已确认游程的右环阶段1可容许岛边裁出右侧；上下沿/对侧/Unknown仍拒绝。
+            (py<0 || px[y]>px[py]) && enclosed(px[y]-1,y,partial_island && mirrored && discovering)) py=y;
     }
     result.reason=RingAPReason::NoP;
     if(far_a) {
@@ -491,7 +500,7 @@ cv::Point later_v(const BorderTrace& border,cv::Size size,RingSide side,int prom
     return best;
 }
 
-// 只供普通道路的入环判别：同行突跳不足时，从已扫前向轮廓补查下拐点。
+// 同行突跳不足时，从已扫前向轮廓补查下拐点；用于发现及已确认右环的AP交接。
 // 保留4像素支撑与来向55度限制；整数比较外转至少45度，不再平滑/重采样。
 cv::Point discovery_a(const BorderTrace& border,const StartLine& start,int width,RingSide side) {
     const int scale=width/160,gap=4*scale;
@@ -605,7 +614,7 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
     } else if(status_.stage==RingPatchStage::Discover || status_.stage==RingPatchStage::FirstSeen) {
         ap=locate_ring_points(binary,start,left,right,status_,top,false,tuning,
             status_.stage==RingPatchStage::Discover?cv::Point(-1,-1):first_a_,
-            status_.stage==RingPatchStage::Discover?cv::Point(-1,-1):first_p_,true);
+            status_.stage==RingPatchStage::Discover?cv::Point(-1,-1):first_p_,true,{-1,-1},discovery_by_runs_);
         if(ap.reason==RingAPReason::BadInput) {confirming_=false;return frame;}
         f=ap.features;
     } else if(status_.stage==RingPatchStage::InitialEntry || status_.stage==RingPatchStage::Leaving) {

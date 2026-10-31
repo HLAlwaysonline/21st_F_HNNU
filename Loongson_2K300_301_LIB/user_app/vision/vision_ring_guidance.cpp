@@ -402,7 +402,29 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
             output.selected_boundary=outer_side;
             output.selection_reason=ring_left?"LEFT_OUTER_REACQUIRED":"RIGHT_OUTER_REACQUIRED";
         }
-        else ring.outer_trace={};
+        // 环侧裁出画面时，固定车道宽度的法线可能落到画外。
+        // 将有限补边接到本帧V外环，只取连续可见白区中点，仍逐点核验补边限位及三白窗。
+        else if(inner.frame_edge_samples>0 && inner.invalid_samples==inner.frame_edge_samples &&
+            ring.patch.reason==RingPatchReason::Ready && ring.patch.points.size()>1 &&
+            ring.outer_trace.points.size()>1) {
+            BorderTrace joined;
+            joined.points.reserve(ring.patch.points.size()+ring.outer_trace.points.size());
+            for(auto p:ring.patch.points)joined.points.emplace_back(cvRound(p.x),cvRound(p.y));
+            joined.points.insert(joined.points.end(),ring.outer_trace.points.begin(),ring.outer_trace.points.end());
+            const auto visible=visible_channel_center(binary,joined,start,!ring_left);
+            const auto ground=process_ground_border(project_border_to_ground(
+                visible,H,{0,top_y,binary.cols,start.y-top_y+1},binary.size()));
+            auto continued=checked_candidate(binary,start,ground,!ring_left,inverse,number,timestamp,
+                top_y,&ring.patch,!ring_left);
+            if(continued.result.valid && (ring_left?
+                continued.result.center_x2<start.left_x+start.right_x:
+                continued.result.center_x2>start.left_x+start.right_x)) {
+                turn_path=std::move(continued);
+                output.selected_boundary=outer_side;
+                output.selection_reason=ring_left?"LEFT_ENTRY_VISIBLE_PATCH":"RIGHT_ENTRY_VISIBLE_PATCH";
+            }
+        }
+        if(!turn_path.result.valid)ring.outer_trace={};
     }
     if(entry && ring.features.entry_v.x<0 && !ring.v_departing) {
         turn_path.result.valid=turn_path.result.target_found=false;
