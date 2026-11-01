@@ -430,6 +430,7 @@ class VisionHost(QMainWindow):
             ("保存原始帧", self.save_raw_frame),
             ("使用手册", self.show_manual),
             ("环岛分阶段调试", self.show_ring_debug),
+            ("目标板绕障分阶段调试", self.show_board_debug),
         )):
             button = QPushButton(title)
             button.clicked.connect(callback)
@@ -1294,6 +1295,14 @@ class VisionHost(QMainWindow):
         layout.addWidget(close_button, alignment=Qt.AlignRight)
         dialog.exec()
 
+    def show_board_debug(self) -> None:
+        from board_debug_dialog import BoardDebugDialog
+        if not hasattr(self, "board_bypass_dialog"):
+            self.board_bypass_dialog = BoardDebugDialog(FrameCanvas, self)
+        self.board_bypass_dialog.show()
+        self.board_bypass_dialog.raise_()
+        self.board_bypass_dialog.activateWindow()
+
     def show_ring_debug(self) -> None:
         from ring_debug_dialog import RingDebugDialog
         if not hasattr(self, "ring_debug_dialog"):
@@ -1321,10 +1330,16 @@ class VisionHost(QMainWindow):
                 self.board_debug_dialog._initial_state = False  # 保留普通参数区尚未应用的编辑。
 
     def closeEvent(self, event) -> None:
+        if hasattr(self, "board_bypass_dialog") and self.board_bypass_dialog.is_building():
+            QMessageBox.information(self, "正在构建", "请等待绕障引擎构建完成后关闭上位机。")
+            event.ignore()
+            return
         self._closing = True
         self._pending_raw_action = None
         if hasattr(self, "ring_debug_dialog"):
             self.ring_debug_dialog.close()
+        if hasattr(self, "board_bypass_dialog"):
+            self.board_bypass_dialog.close()
         self.stream_timer.stop()
         self.board_debug_dialog.close()
         self.teleop_dock.hide_controls()
