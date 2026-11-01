@@ -166,6 +166,7 @@ bool stream_gray_http(void (*on_frame)(),
                             << " cross=" << cross_reason_name(cross.reason)
                             << " cross_phase=" << cross_phase_name(cross.phase)
                             << " ring_stage=" << static_cast<unsigned>(result.ring.ring.status.stage)
+                            << " base_candidate=" << result.board.reason << " base_id=" << result.board.id
                             << " valid=" << path.valid
                             << " deviation_px=" << (path.valid ? path.deviation_x2 / 2.0 : 0) << '\n';
                 }
@@ -183,6 +184,7 @@ bool stream_gray_http(void (*on_frame)(),
                         if(result.ring.active())draw_ring_guidance(overlay,result.ring);
                         draw_detected_corners(overlay, result.left_path, result.left_corners, result.left_types, true);
                         draw_detected_corners(overlay, result.right_path, result.right_corners, result.right_types, false);
+                        draw_board_track(overlay,result.board,border_top_y);
                         auto cropped_overlay = overlay(roi);
                         cv::putText(cropped_overlay, std::string("GUIDE ") + guidance.reason,
                             {3, 8}, cv::FONT_HERSHEY_SIMPLEX, 0.25,

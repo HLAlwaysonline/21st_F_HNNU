@@ -7,6 +7,7 @@ MainPathFrame MainPathProcessor::update(const cv::Mat& binary,const DebugConfig&
     MainPathFrame f;
     f.start=find_start_line(binary,config.bottom_skip,config.min_width);
     trace_borders(binary,f.start,f.left,f.right,top);
+    f.board=board_.update(binary,f.start,number,timestamp,top);
     f.ring=ring_.update(binary,f.start,f.left,f.right,H,inverse,config,number,timestamp,
         top,cross_.phase()==CrossPhase::Normal,tuning);
     if(f.ring.active()) {
