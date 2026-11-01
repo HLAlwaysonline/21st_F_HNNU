@@ -14,6 +14,38 @@ bool input_ok(const cv::Mat& image,const StartLine& s,int top) {
 cv::Point2f midpoint(const cv::Rect& r) {
     return {r.x+(r.width-1)*0.5f,r.y+(r.height-1)*0.5f};
 }
+bool board_graphic_above(const cv::RotatedRect& base,
+    const std::vector<std::vector<cv::Point>>& contours,const cv::Mat& black,float scale,int base_ink) {
+    // 板面图案只作位置证据，不识别类别；沿法线判断，允许斜视时两个外接框交叠。
+    cv::Point2f corners[4];base.points(corners);
+    const auto a=corners[1]-corners[0],b=corners[2]-corners[1];
+    auto along=cv::norm(a)>cv::norm(b)?a:b;
+    const float length=static_cast<float>(cv::norm(along));
+    if(length<1)return false;
+    along*=1.0f/length;
+    cv::Point2f up{-along.y,along.x};if(up.y>0)up=-up;
+    const float half=std::min(base.size.width,base.size.height)*0.5f;
+    // 零星两三个噪点不能给大黑岛提供“板面”证据；图案像素须与底座规模相称。
+    const float required_ink=std::max(2*scale*scale,base_ink*0.20f);
+    for(const auto& contour:contours) {
+        const auto box=cv::boundingRect(contour);
+        if(box.x<=0 || box.y<=0 || box.br().x>=black.cols || box.br().y>=black.rows ||
+            box.area()<required_ink)continue;
+        float lo_a=1e6f,hi_a=-1e6f,lo_n=1e6f,hi_n=-1e6f;
+        for(const auto& p:contour) {
+            const auto delta=cv::Point2f(p)-base.center;
+            const float x=delta.dot(along),y=delta.dot(up);
+            lo_a=std::min(lo_a,x);hi_a=std::max(hi_a,x);
+            lo_n=std::min(lo_n,y);hi_n=std::max(hi_n,y);
+        }
+        const float gap=lo_n-half,longer=length+1;
+        if(hi_a-lo_a>longer*1.5f || std::abs((lo_a+hi_a)*0.5f)>longer*0.7f ||
+            gap<0.5f*scale || gap>std::max(4*scale,longer*0.8f) ||
+            hi_n>std::max(8*scale,longer*1.5f))continue;
+        if(cv::countNonZero(black(box))>=required_ink)return true;
+    }
+    return false;
+}
 }
 std::vector<BoardBase> find_board_bases(const cv::Mat& binary,const StartLine& start,int top) {
     std::vector<BoardBase> bases;
@@ -36,19 +68,19 @@ std::vector<BoardBase> find_board_bases(const cv::Mat& binary,const StartLine& s
     cv::findContours(black,contours,cv::RETR_LIST,cv::CHAIN_APPROX_SIMPLE);
     const float scale=binary.cols/160.0f;
     for(const auto& contour:contours) {
-        if(contour.size()<4)continue;
+        if(contour.size()<2)continue;
         const auto box=cv::boundingRect(contour);
         // 触ROI/画框的黑区不具备闭合底座证据，包括赛道外侧、裁切块和遮挡。
         if(box.x<=1 || box.y<=1 || box.br().x>=roi.width-1 || box.br().y>=roi.height-1)continue;
         const auto rectangle=cv::minAreaRect(contour);
         const float longer=std::max(rectangle.size.width,rectangle.size.height)+1;
         const float shorter=std::min(rectangle.size.width,rectangle.size.height)+1;
-        if(longer<5*scale || longer>45*scale || shorter<2*scale || shorter>12*scale ||
+        if(longer<5*scale || longer>45*scale || shorter<scale || shorter>12*scale ||
             longer/shorter<2 || longer/shorter>12)continue;
-        const double area=cv::contourArea(contour);
-        // 椭圆环岛黑岛也可能有很大的长宽比；再要求较高矩形度。
-        // ponytail: 这是保守几何候选，真实斜视/遮挡召回率须用底座录像标定。
-        if(area/std::max(1.0f,(longer-1)*(shorter-1))<0.85)continue;
+        // 远处底座只有一行，斜视阶梯边缘的轮廓面积也不等于真实像素占比。
+        // 用像素填充率，并沿长边法线核对分离的上方板面图案，避免把图案自身当底座。
+        const int base_ink=cv::countNonZero(black(box));
+        if(!board_graphic_above(rectangle,contours,black,scale,base_ink))continue;
         const int margin=std::max(1,cvRound(scale));
         const cv::Rect halo{box.x-margin,box.y-margin,box.width+2*margin,box.height+2*margin};
         if((halo & cv::Rect(0,0,roi.width,roi.height))!=halo)continue;
@@ -63,8 +95,9 @@ std::vector<BoardBase> find_board_bases(const cv::Mat& binary,const StartLine& s
         BoardBase base;
         base.box=box+cv::Point(0,top);
         base.rectangle=rectangle;base.rectangle.center.y+=top;
-        base.black_fraction=std::min(1.0f,cv::countNonZero(black(box))/(longer*shorter));
-        if(base.black_fraction<0.60f)continue;
+        base.black_fraction=std::min(1.0f,base_ink/(longer*shorter));
+        // 两行厚的小底座偶有单个突出像素，轮廓矩形扩大后仍保留至少半数实测黑像素。
+        if(base.black_fraction<0.50f)continue;
         bases.push_back(base);
     }
     std::sort(bases.begin(),bases.end(),[](const BoardBase& a,const BoardBase& b) {
@@ -221,8 +254,8 @@ BoardBypassStatus BoardBypassMachine::update(const BoardTrack& track,const Board
 void draw_board_track(cv::Mat& image,const BoardTrack& track,int top) {
     if(!track.id)return;
     const cv::Scalar color=track.confirmed?cv::Scalar(0,255,255):cv::Scalar(0,165,255);
-    if(track.observed)cv::rectangle(image,track.current.box,color,1);
-    // 丢失帧只标注状态，不画历史框。
+    if(track.observed && track.confirmed)cv::rectangle(image,track.current.box,color,1);
+    // 待确认噪点只显示确认状态；丢失帧也不画历史框，避免把候选/旧框当作识别结果。
     cv::putText(image,"BASE? #"+std::to_string(track.id)+" "+track.reason,
         {3,top+image_y(52,image.rows)},cv::FONT_HERSHEY_SIMPLEX,0.25,color,1);
 }

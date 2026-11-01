@@ -9,7 +9,10 @@ const StartLine start{true,92,25,134};
 cv::Mat scene(cv::Rect base={70,50,12,4}) {
     cv::Mat image(120,160,CV_8UC1,cv::Scalar(0));
     image(cv::Rect(25,25,110,68)).setTo(255);
-    if(base.area())image(base).setTo(0);
+    if(base.area()) {
+        const cv::Rect graphic{base.x+base.width/4,base.y-6,std::max(2,base.width/2),2};
+        image(graphic).setTo(0);image(base).setTo(0);
+    }
     return image;
 }
 BoardBypassTuning calibrated() {
@@ -30,6 +33,8 @@ void detection_and_tracking() {
         assert(cv::norm(original,image,cv::NORM_INF)==0);
     }
     assert(find_board_bases(scene({}),start,25).empty());
+    auto no_graphic=scene({});no_graphic(cv::Rect(70,50,12,4)).setTo(0);
+    assert(find_board_bases(no_graphic,start,25).empty()); // 孤立黑条不能当作目标板结构。
     assert(find_board_bases(scene({25,50,12,4}),start,25).empty()); // 与赛道外黑区连通。
     assert(find_board_bases(scene({70,25,12,4}),start,25).empty()); // 裁切到ROI顶。
     assert(find_board_bases(scene({70,89,12,4}),start,25).empty()); // 车头遮挡附近裁切。
@@ -41,7 +46,11 @@ void detection_and_tracking() {
     auto diagonal=scene({});cv::Point2f corners[4];cv::RotatedRect({80,50},{16,4},25).points(corners);
     std::vector<cv::Point> polygon;for(auto p:corners)polygon.push_back(p);
     cv::fillConvexPoly(diagonal,polygon,cv::Scalar(0));
+    diagonal(cv::Rect(76,38,8,3)).setTo(0);
     assert(find_board_bases(diagonal,start,25).size()==1);
+    auto sparse=diagonal.clone();sparse(cv::Rect(76,38,8,3)).setTo(255);
+    sparse(cv::Rect(78,39,4,2)).setTo(0);
+    assert(find_board_bases(sparse,start,25).empty()); // 太稀疏的黑点不提供充分板面证据。
     auto island=scene({});cv::ellipse(island,{95,45},{14,4},0,0,360,cv::Scalar(0),-1);
     assert(find_board_bases(island,start,25).empty()); // 细长黑岛不能只凭长宽比当底座。
 
@@ -52,6 +61,9 @@ void detection_and_tracking() {
     cv::Mat overlay;cv::cvtColor(scene(),overlay,cv::COLOR_GRAY2BGR);const auto clean=overlay.clone();
     draw_board_track(overlay,track,25);
     assert(cv::norm(overlay.rowRange(25,52),clean.rowRange(25,52),cv::NORM_INF)>0);
+    auto pending=track;pending.confirmed=false;pending.current.box={70,65,12,4};
+    auto waiting=clean.clone();draw_board_track(waiting,pending,25);
+    assert(cv::norm(waiting(cv::Rect(70,65,12,4)),clean(cv::Rect(70,65,12,4)),cv::NORM_INF)==0);
     track=tracker.update(scene({}),start,4,121,25);
     assert(!track.observed && track.confirmed && track.id==id && track.current.box.empty());
     track=tracker.update(scene({110,52,12,4}),start,5,161,25);
@@ -65,6 +77,7 @@ void detection_and_tracking() {
     track=tracker.update({},start,11,720,25);assert(!track.id);
 
     BoardBaseTracker ambiguous;auto two=scene();two(cv::Rect(100,50,12,4)).setTo(0);
+    two(cv::Rect(103,44,6,2)).setTo(0);
     assert(!ambiguous.update(two,start,1,1,25).id);
     // 不连续看到三次不能确认。
     BoardBaseTracker interrupted;
