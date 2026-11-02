@@ -373,6 +373,11 @@ int lq_camera_ex::stop_collect()
  ********************************************************************************/
 cv::Mat lq_camera_ex::get_frame_raw()
 {
+    return read_frame(false);
+}
+
+cv::Mat lq_camera_ex::read_frame(bool gray)
+{
     static uint32_t tick = 0;
 
     // 初始化为空 Mat 对象
@@ -440,7 +445,9 @@ cv::Mat lq_camera_ex::get_frame_raw()
         uchar* data = static_cast<uchar*>(this->pImpl->bufs[buf.index].data);
         cv::Mat yuv_frame(this->pImpl->height, this->pImpl->width, CV_8UC2, data);
         try {
-            cv::cvtColor(yuv_frame, result, cv::COLOR_YUV2BGR_YUYV);
+            // 在归还V4L2缓冲区前提取到独立Mat，避免下一帧覆盖返回图像。
+            cv::cvtColor(yuv_frame, result,
+                gray ? cv::COLOR_YUV2GRAY_YUYV : cv::COLOR_YUV2BGR_YUYV);
         } catch (const cv::Exception& e) {
             if (lq_get_tick_ms() - tick > 1000) {
                 tick = lq_get_tick_ms();
@@ -450,7 +457,8 @@ cv::Mat lq_camera_ex::get_frame_raw()
     } else {
         this->pImpl->jepg_bufs.assign(static_cast<uchar*>(this->pImpl->bufs[buf.index].data), static_cast<uchar*>(this->pImpl->bufs[buf.index].data) + buf.bytesused);
         try {
-            result = cv::imdecode(this->pImpl->jepg_bufs, cv::IMREAD_COLOR);
+            result = cv::imdecode(this->pImpl->jepg_bufs,
+                gray ? cv::IMREAD_GRAYSCALE : cv::IMREAD_COLOR);
         } catch (const cv::Exception& e) {
             if (lq_get_tick_ms() - tick > 1000) {
                 tick = lq_get_tick_ms();
@@ -469,28 +477,11 @@ cv::Mat lq_camera_ex::get_frame_raw()
 /********************************************************************************
  * @brief   获取一帧灰度图像.
  * @return  成功返回灰度图像, 失败返回空cv::Mat.
- * @note    调用该函数会从摄像头获取一帧原始图像，并转为灰度后返回.
+ * @note    YUYV直接提取Y；MJPEG直接解码为灰度，不经过BGR彩色图.
  ********************************************************************************/
 cv::Mat lq_camera_ex::get_frame_gray()
 {
-    static uint32_t tick = 0;
-    // 获取原始彩色帧数据
-    cv::Mat color_frame = this->get_frame_raw();
-    if (color_frame.empty()) {
-        return cv::Mat();
-    }
-    // 转换为灰度帧数据
-    cv::Mat gray_frame;
-    try {
-        cv::cvtColor(color_frame, gray_frame, cv::COLOR_BGR2GRAY);
-    } catch (const cv::Exception& e) {
-        if (lq_get_tick_ms() - tick > 1000) {
-            tick = lq_get_tick_ms();
-            lq_log_error("灰度转换失败");
-        }
-        return cv::Mat();
-    }
-    return gray_frame;
+    return read_frame(true);
 }
 
 /********************************************************************************

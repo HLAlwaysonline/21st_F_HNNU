@@ -112,7 +112,7 @@ public:
     /********************************************************************************
      * @brief   获取一帧灰度图像.
      * @return  成功返回灰度图像, 失败返回空cv::Mat.
-     * @note    调用该函数会从摄像头获取一帧原始图像，并转为灰度后返回.
+     * @note    YUYV直接提取Y；MJPEG直接解码为灰度，不经过BGR彩色图.
      ********************************************************************************/
     cv::Mat get_frame_gray();
 
@@ -154,6 +154,7 @@ public:
     bool is_cam_opened() const;
 
 private:
+    cv::Mat read_frame(bool gray);             // 共用取帧和缓冲区归还流程
     struct lq_camera_ex_Impl;                   // 类内结构体
     std::unique_ptr<lq_camera_ex_Impl> pImpl;   // 使用智能指针管理
 };
