@@ -655,8 +655,10 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
     bool event=false;
     switch(stage) {
     case RingPatchStage::Discover:
-        event=f.a.y>=tuning.a_near_y*scale &&
-            !f.a_held && identified(ap) && stable_p;break;
+        // 已确认环岛后，可靠的远处黑岛/外直边也累计连续证据；仍不锁定或回显远处P。
+        // 到近端才开始计时会让高速下仅出现一帧的合格AP错过交接。
+        event=f.a.x>=0 && !f.a_held &&
+            (identified(ap) || ap.reason==RingAPReason::Approach) && stable_p;break;
     case RingPatchStage::FirstSeen:
         // a_held仅表示本帧没找到A；每帧重查，A重新可见就取消入环确认。
         event=f.a_held && f.entry_v.x>=0;break;
@@ -665,7 +667,9 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
     case RingPatchStage::Leaving:event=departed();break;
     case RingPatchStage::Normal:break;
     }
-    const bool change=!frame.transitioned && confirm(event,status_.side,static_cast<unsigned>(stage));
+    const bool change=!frame.transitioned && confirm(event,status_.side,static_cast<unsigned>(stage)) &&
+        // 累计证据不等于提前补线：必须本帧A到门槛、P合格，才进入AP阶段。
+        (stage!=RingPatchStage::Discover || (f.a.y>=tuning.a_near_y*scale && identified(ap)));
     if(change) {
         frame.v_departing=false;
         const auto next=stage==RingPatchStage::Leaving?RingPatchStage::Normal:
