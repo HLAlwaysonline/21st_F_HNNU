@@ -9,6 +9,7 @@ bool valid_board_live_tuning(const BoardLiveTuning& t) {
     return s.near_y>=25 && s.near_y<s.side_y && s.side_y<=87 && s.side_pixels>=5 && s.side_pixels<=50 &&
         s.lost_ms>=120 && s.lost_ms<=1000 && s.recover_ms>=200 && s.recover_ms<=3000 &&
         t.vehicle_width_mm>=0 && t.vehicle_width_mm<=600 && t.margin_mm>=0 && t.margin_mm<=150 &&
+        (t.plan_mode==0 || t.plan_mode==1) && valid_board_plan_tuning(t.plan) &&
         (t.direction==BoardDirection::Left || t.direction==BoardDirection::Right);
 }
 std::string board_live_values(const BoardLiveTuning& t) {
@@ -16,7 +17,9 @@ std::string board_live_values(const BoardLiveTuning& t) {
     o<<"{\"near_y\":"<<s.near_y<<",\"side_pixels\":"<<s.side_pixels<<",\"side_y\":"<<s.side_y
      <<",\"lost_ms\":"<<s.lost_ms<<",\"recover_ms\":"<<s.recover_ms
      <<",\"vehicle_width_mm\":"<<t.vehicle_width_mm<<",\"margin_mm\":"<<t.margin_mm
-     <<",\"right\":"<<(t.direction==BoardDirection::Right?1:0)<<'}';return o.str();
+     <<",\"right\":"<<(t.direction==BoardDirection::Right?1:0)<<",\"plan_mode\":"<<t.plan_mode
+     <<",\"angle_deg\":"<<t.plan.angle_deg<<",\"out_cm\":"<<t.plan.out_cm
+     <<",\"pass_cm\":"<<t.plan.pass_cm<<",\"return_cm\":"<<t.plan.return_cm<<'}';return o.str();
 }
 namespace {
 // 用已有地面标定核对横向占用；不是整车长度、动态制动距离或标定准确性的证明。
@@ -69,6 +72,22 @@ BoardLiveFrame BoardLiveProcessor::update(const cv::Mat& image,const DebugConfig
     auto selected=config;selected.lookahead=start.y-55;
     f.path=select_guidance_path(image,start,observed,{},selected,number,ms,top);
     if(f.state.phase==BoardDebugPhase::Uncertain)return invalid("STATE_UNCERTAIN");
+    if(t.plan_mode) {
+        const auto& b=f.state.base;
+        if(!b.observed || !b.confirmed)return invalid("PLAN_WAIT_TARGET");
+        if(b.current.box.br().y-1<t.stages.near_y)return invalid("PLAN_WAIT_ROW");
+        f.plan=make_board_four_point_plan(t.direction,t.plan);
+        // 只取本帧双边中点的局部方向；不足时仍给局部四点示意，不伪造相机投影。
+        cv::Point2f origin,forward;bool have_origin=false,have_forward=false;
+        for(const auto& p:observed.center) {
+            if(p.y>89)continue;
+            if(!have_origin) {origin=p;have_origin=true;}
+            if(p.y<=origin.y-12) {forward=p;have_forward=true;break;}
+        }
+        if(have_forward)project_board_four_point_plan(f.plan,origin,forward,H,inverse);
+        else f.plan.reason="PLAN_NO_GROUND_REFERENCE";
+        return invalid("FOUR_POINT_PREVIEW_ONLY"); // 越界黑地不当成障碍，也不当成已核验可行驶区。
+    }
     // 完成视觉实验后停车，不把新一次障碍或待验证的通过过程自动接成长巡航。
     if(f.state.phase==BoardDebugPhase::Complete)return invalid("EPISODE_COMPLETE_STOP");
     if(f.state.phase==BoardDebugPhase::Return)return invalid("PASS_CLEARANCE_UNVERIFIED");
@@ -120,11 +139,21 @@ std::string board_live_json(const BoardLiveFrame& f) {
      <<"\",\"target_id\":"<<f.state.target_id<<",\"observed\":"<<(b.observed?"true":"false")
      <<",\"confirmed\":"<<(b.confirmed&&b.observed?"true":"false")<<",\"valid\":"<<(r.valid?"true":"false")
      <<",\"deviation\":"<<r.deviation_x2*0.5<<",\"target_y\":"<<r.target_y
-     <<",\"center_points\":"<<f.path.center.size()<<'}';return o.str();
+     <<",\"center_points\":"<<f.path.center.size()<<",\"plan\":{\"generated\":"<<(f.plan.generated?"true":"false")
+     <<",\"projected\":"<<(f.plan.projected?"true":"false")<<",\"current_frame_only\":true,\"reason\":\""<<f.plan.reason
+     <<"\",\"origin\":\"visible_near_road\",\"points_mm\":[";
+    if(f.plan.generated)for(int i=0;i<4;++i) {if(i)o<<',';o<<'['<<f.plan.local[i].x<<','<<f.plan.local[i].y<<']';}
+    o<<"],\"image_points\":[";
+    if(f.plan.generated)for(int i=0;i<4;++i) {
+        if(i)o<<',';
+        if(f.plan.projected && f.plan.visible[i])o<<'['<<f.plan.image[i].x<<','<<f.plan.image[i].y<<']';else o<<"null";
+    }
+    o<<"]}}";return o.str();
 }
 void draw_board_live(cv::Mat& image,const BoardLiveFrame& f,const BoardLiveTuning& t) {
     draw_board_debug(image,f.state,t.stages);
     for(std::size_t i=1;i<f.path.center.size();++i)cv::line(image,f.path.center[i-1],f.path.center[i],{0,0,255});
+    draw_board_four_point_plan(image,f.plan);
     cv::putText(image,f.path.reason,{2,110},cv::FONT_HERSHEY_SIMPLEX,.25,{0,220,255});
 }
 }
