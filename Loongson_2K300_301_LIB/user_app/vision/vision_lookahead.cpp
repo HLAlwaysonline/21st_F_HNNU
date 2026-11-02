@@ -37,7 +37,7 @@ GuidancePath AdaptiveLookahead::select(const cv::Mat& binary, const StartLine& s
         if (p.y == kLookaheadFarY) far_x = p.x;
         if (p.y == kLookaheadNearY) near_x = p.x;
     }
-    // ponytail: 用原图45～61行中线横移作图像方向启发式，不冒充已标定的地面曲率。
+    // ponytail: 用原图43～61行中线横移作图像方向启发式，不冒充已标定的地面曲率。
     // 方向越横向，目标越近；远端缺失先退到61。只有行号有记忆，不缓存旧偏差/路径。
     const int desired = far_x >= 0 && near_x >= 0 ?
         kLookaheadFarY + std::min(kLookaheadNearY-kLookaheadFarY, std::abs(far_x-near_x)) :

@@ -5,8 +5,8 @@
 
 namespace vision
 {
-// 原图45～61，对应保留y=25起的裁切画面20～36行。
-constexpr int kLookaheadFarY = 45;
+// 原图43～61，对应保留y=25起的裁切画面18～36行。
+constexpr int kLookaheadFarY = 43;
 constexpr int kLookaheadNearY = 61;
 
 // 保存的是动态策略的近端基准，实际前瞻逐帧选择，不把上一次目标行保存为固定值。

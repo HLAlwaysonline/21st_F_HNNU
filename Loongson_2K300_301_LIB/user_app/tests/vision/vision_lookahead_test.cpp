@@ -32,21 +32,21 @@ int main()
     const auto run=[&](const cv::Mat& binary,const RoadTrace& t) {
         ++frame;
         auto p=adaptive.select(binary,start,t,tracker,cross,missing,missing,{},{},config,frame,frame*11,25);
-        assert(p.result.target_y>=45 && p.result.target_y<=61);
+        assert(p.result.target_y>=43 && p.result.target_y<=61);
         return p;
     };
-    // 直线逐帧恢复45，前瞻不裁中线；目标变化不使用旧偏差。
-    for(int y=60;y>=45;--y) {
+    // 直线逐帧恢复43，前瞻不裁中线；目标变化不使用旧偏差。
+    for(int y=60;y>=43;--y) {
         const auto p=run(image,trace(0,25));
         assert(p.result.valid && p.result.target_y==y && p.center.back().y==25);
     }
-    const auto turn=run(image,trace(1,45));
+    const auto turn=run(image,trace(1,43));
     assert(turn.result.valid && turn.result.target_y==61);
-    assert(run(image,trace(-1,45)).result.target_y==61); // 左右对称。
+    assert(run(image,trace(-1,43)).result.target_y==61); // 左右对称。
     assert(run(image,trace(0,25)).result.target_y==60);
     assert(run(image,trace(0,55)).result.target_y==61); // 远端中线不足。
     // trace仍报告远端时，实际白通道在58行中断：重新核验61可用，不越过黑区。
-    for(int i=0;i<16;++i) run(image,trace(0,25));
+    for(int i=0;i<18;++i) run(image,trace(0,25));
     auto blocked=image.clone(); blocked.row(58).setTo(0);
     const auto near=run(blocked,trace(0,25));
     assert(near.result.valid && near.result.target_y==61 && near.center.back().y==59);
@@ -74,6 +74,6 @@ int main()
     start.valid=false;
     assert(!run(image,trace(0,25)).result.valid);
     config.bottom_skip=58;
-    assert(!adaptive_lookahead_config(config)); // 起扫61不能覆盖原图45～61（裁切后20～36）完整范围。
-    std::cout<<"PASS: cropped adaptive 20..36 / native 45..61, immediate near/gradual far, current white/cross guards\n";
+    assert(!adaptive_lookahead_config(config)); // 起扫61不能覆盖原图43～61（裁切后18～36）完整范围。
+    std::cout<<"PASS: cropped adaptive 18..36 / native 43..61, immediate near/gradual far, current white/cross guards\n";
 }
