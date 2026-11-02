@@ -14,6 +14,7 @@ struct BoardLiveTuning {
     int plan_mode=0; // 0保留边界偏移联调；1为用户指定的四点几何预览，禁止巡航；2为停车冻结点选后执行。
     BoardPlanTuning plan;
     cruise::BoardRouteCommand route;
+    cv::Mat route_to_image; // 冻结坐标到相机：仅绘制按里程估计的实时P点。
 };
 bool valid_board_live_tuning(const BoardLiveTuning& tuning);
 std::string board_live_values(const BoardLiveTuning& tuning);
@@ -23,6 +24,9 @@ struct BoardLiveFrame {
     GuidancePath path;
     BoardFourPointPlan plan;
     BoardClickSnapshot capture;
+    std::array<cv::Point2f,4> route_image{};
+    std::array<bool,4> route_visible{};
+    int arrival_row=92,route_target=0;
 };
 class BoardLiveProcessor {
 public:

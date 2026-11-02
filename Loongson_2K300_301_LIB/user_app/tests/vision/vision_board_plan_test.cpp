@@ -60,7 +60,7 @@ int main(int argc,char** argv) {
         const auto json=board_live_json(f);assert(json.find("\"plan\":{")!=std::string::npos);
     }
     assert(count==117 && generated>0 && before_near>0 && captures>0);
-    click.route.valid=true;click.route.token=1;click.route.points={{{0,270},{-140,410},{-140,710},{0,850}}};
+    click.route.valid=true;click.route.token=1;click.route.arrival_forward_mm=270;click.route.points={{{0,270},{-140,410},{-140,710},{0,850}}};
     cv::Mat black(120,160,CV_8UC1,cv::Scalar(0));BoardLiveProcessor scoped;
     const auto crossing=scoped.update(black,camera_debug_config(),click,real_H,inverse,200,10000,25);
     assert(crossing.path.result.valid && crossing.path.result.source==PathSource::BoardRoute);

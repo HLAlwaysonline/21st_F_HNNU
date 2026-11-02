@@ -56,21 +56,36 @@ int main() {
         assert(quiet.motor_state(time).motion_epoch>rotated); // 单侧轮动不可被两轮平均掩盖。
         assert(quiet.motor_state(time).motion_age_ms<200);
     }
-    BoardRouteCommand route;route.valid=true;route.token=1;
+    BoardRouteCommand route;route.valid=true;route.token=1;route.arrival_forward_mm=270;
     route.points={{{0,270},{-141.421,411.421},{-141.421,711.421},{0,852.842}}};
-    for(bool right:{false,true})for(double end:{0.,25.,-25.}) {
-        auto r=route;r.final_heading_deg=end;
+    BoardRouteFollower cropped;
+    const auto first=cropped.update(route,.005,0,0,0,.3);
+    assert(first.target==1 && first.y==0); // P0在裁切下沿，不能先让车轴再直走27cm。
+    for(bool right:{false,true})for(double end:{0.,25.,-25.})for(double slope:{0.,.1,-.1}) {
+        auto r=route;r.final_heading_deg=end;r.arrival_slope=slope;
         if(right)for(auto& p:r.points)p.x=-p.x;
-        BoardRouteFollower machine;double v=0,yaw=0;int visited=0;
-        BoardRouteFeedback f;
+        BoardRouteFollower machine;double v=0,yaw=0;int visited=1;
+        BoardRouteFeedback f;int previous_target=0;double previous_speed=0,previous_yaw=0;bool final_seen=false;
         for(int i=0;i<9000;++i) {
             f=machine.update(r,.005,yaw,v,v,.3);
-            assert(f.stage!=RouteStage::Fault);visited|=1<<f.target;
+            assert(f.stage!=RouteStage::Fault && f.stage!=RouteStage::Align);visited|=1<<f.target;
+            if(f.target!=previous_target || (f.stage==RouteStage::FinalAlign && !final_seen)) {
+                const auto p=r.points[previous_target];const double h=f.heading_deg*3.14159265358979323846/180;
+                const double x=(p.x-f.x)*std::cos(h)-(p.y-f.y)*std::sin(h);
+                const double y=(p.x-f.x)*std::sin(h)+(p.y-f.y)*std::cos(h);
+                assert(y-r.arrival_slope*x-r.arrival_forward_mm<=2.01);
+                if(previous_target==1 || previous_target==2)assert(f.speed_mps>0); // 中间切换不停车。
+                previous_target=f.target;
+            }
+            if(f.stage==RouteStage::FinalAlign)final_seen=true;
+            if(f.stage==RouteStage::Drive)assert(std::abs(f.speed_mps-previous_speed)<=.003001);
+            if(f.stage!=RouteStage::Done)assert(std::abs(f.yaw_dps-previous_yaw)<=.45001);
+            previous_speed=f.speed_mps;previous_yaw=f.yaw_dps;
             v=f.speed_mps;yaw=f.yaw_dps;
             if(f.stage==RouteStage::Done)break;
         }
         assert(f.stage==RouteStage::Done && visited==15 && !f.allow_black);
-        assert(std::hypot(f.x-r.points[3].x,f.y-r.points[3].y)<=10.1);
+        assert(std::hypot(f.x-r.points[3].x,f.y-r.points[3].y)>100); // 下沿到点时车轴仍在P3后方。
         assert(std::abs(f.heading_deg-end)<3 && !f.speed_mps && !f.yaw_dps);
         assert(machine.update({},.005,0,0,0,.3).stage==RouteStage::Done);
     }
@@ -89,7 +104,7 @@ int main() {
     assert(session.arm(now,.3,.3,3,5000,5000,0,{2000,4000,0},{},false,false));
     tick();assert(!session.arm(now,.3,.3,3,5000,5000,0,{2000,4000,0},{},false,true));
     for(int i=0;i<20;++i)tick();
-    assert(session.motor_state(now).route.allow_black && left>0 && right>0);
+    assert(session.motor_state(now).route.allow_black && (left!=0 || right!=0));
     in.board_route.valid=false;tick();assert(!left && !right && !session.motor_state(now).board_cruise);
     in.board_route=route;tick();assert(!left && !right); // 不能自动恢复。
     assert(!session.arm(now,.3,.3,3,5000,5000,0,{2000,4000,0},{},false,true));

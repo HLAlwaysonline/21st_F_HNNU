@@ -71,11 +71,26 @@ BoardLiveFrame BoardLiveProcessor::update(const cv::Mat& image,const DebugConfig
             motor.motion_age_ms>=200 && std::isfinite(motor.left_mps) && std::isfinite(motor.right_mps) &&
             std::abs(motor.measured_yaw_dps)<=1 &&
             b.observed && b.confirmed && b.current.box.br().y-1>=t.stages.near_y) {
-            f.capture=capture_board_click(image,H,inverse,number,motor.motion_epoch);
+            f.capture=capture_board_click(image,H,inverse,number,motor.motion_epoch,image.rows-config.bottom_skip-1);
             f.capture.left_position_mm=motor.left_position_mm;f.capture.right_position_mm=motor.right_position_mm;
             f.capture.gyro_motion_epoch=motor.gyro_motion_epoch;
         }
+        const auto pose=motor.route.token==t.route.token?motor.route:cruise::BoardRouteFeedback{};
+        f.arrival_row=image.rows-config.bottom_skip-1;f.route_target=pose.target;
         if(!t.route.valid)return invalid("CLICK_ROUTE_REQUIRED");
+        if(!t.route_to_image.empty()) {
+            std::vector<cv::Point2f> local;const double angle=pose.heading_deg*3.14159265358979323846/180;
+            for(const auto& p:t.route.points) {
+                const double dx=p.x-pose.x,dy=p.y-pose.y;
+                local.emplace_back(dx*std::cos(angle)-dy*std::sin(angle),dx*std::sin(angle)+dy*std::cos(angle));
+            }
+            cv::perspectiveTransform(local,local,t.route_to_image);
+            for(int i=0;i<4;++i) {
+                f.route_image[i]=local[i];const auto& p=local[i];
+                f.route_visible[i]=std::isfinite(p.x) && std::isfinite(p.y) && p.x>=0 && p.x<160 && p.y>=25 && p.y<=f.arrival_row+.5;
+            }
+        }
+
         f.path.result.frame=number;f.path.result.timestamp_ms=ms;
         f.path.result.valid=f.path.result.target_found=true;f.path.result.board_debug=true;
         f.path.result.target_y=55;f.path.result.center_x2=160;f.path.result.source=PathSource::BoardRoute;
@@ -166,14 +181,20 @@ std::string board_live_json(const BoardLiveFrame& f) {
         if(i)o<<',';
         if(f.plan.projected && f.plan.visible[i])o<<'['<<f.plan.image[i].x<<','<<f.plan.image[i].y<<']';else o<<"null";
     }
-    o<<"]},\"click_route\":{\"valid\":"<<(r.board_route.valid?"true":"false")<<",\"final_heading_deg\":"<<r.board_route.final_heading_deg<<",\"points_mm\":[";
+    o<<"]},\"click_route\":{\"valid\":"<<(r.board_route.valid?"true":"false")<<",\"final_heading_deg\":"<<r.board_route.final_heading_deg<<",\"arrival_forward_mm\":"<<r.board_route.arrival_forward_mm<<",\"arrival_slope\":"<<r.board_route.arrival_slope<<",\"arrival_row\":"<<f.arrival_row<<",\"points_mm\":[";
     if(r.board_route.valid)for(int i=0;i<4;++i) {if(i)o<<',';const auto& p=r.board_route.points[i];o<<'['<<p.x<<','<<p.y<<']';}
     o<<"]}}";return o.str();
 }
 void draw_board_live(cv::Mat& image,const BoardLiveFrame& f,const BoardLiveTuning& t) {
     if(t.plan_mode==2) {
         draw_board_track(image,f.state.base,25);
-        cv::putText(image,"IPM CLICK ROUTE",{2,10},cv::FONT_HERSHEY_SIMPLEX,.3,{0,220,255});
+        cv::putText(image,"IPM CROP FOLLOW",{2,10},cv::FONT_HERSHEY_SIMPLEX,.3,{0,220,255});
+        cv::line(image,{0,f.arrival_row},{159,f.arrival_row},{255,220,0},1);
+        for(int i=0;i<4;++i)if(f.route_visible[i]) {
+            const cv::Point p(cvRound(f.route_image[i].x),cvRound(f.route_image[i].y));
+            cv::circle(image,p,i==f.route_target?3:1,{255,0,255},1);
+            cv::putText(image,"P"+std::to_string(i)+" EST",p+cv::Point(2,-2),cv::FONT_HERSHEY_SIMPLEX,.2,{255,0,255});
+        }
     } else draw_board_debug(image,f.state,t.stages);
     for(std::size_t i=1;i<f.path.center.size();++i)cv::line(image,f.path.center[i-1],f.path.center[i],{0,0,255});
     draw_board_four_point_plan(image,f.plan);

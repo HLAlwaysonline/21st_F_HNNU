@@ -73,7 +73,7 @@ std::string DebugServer::board_drive_json() const {
      <<",\"control_age_ms\":"<<motor.control_age_ms<<'}';return s.str();
 }
 std::string DebugServer::board_config_line() const {
-    return "BYPASS_CONFIG 3 {\"revision\":"+std::to_string(board_.revision)+",\"values\":"+
+    return "BYPASS_CONFIG 4 {\"revision\":"+std::to_string(board_.revision)+",\"values\":"+
         board_live_values(board_.tuning)+",\"drive\":"+board_drive_json()+"}\n";
 }
 void DebugServer::publish_board(const BoardLiveFrame& frame,unsigned revision) {
@@ -81,13 +81,13 @@ void DebugServer::publish_board(const BoardLiveFrame& frame,unsigned revision) {
     if(!board_.active || board_.revision!=revision)return;
     if(board_.capture_requested && frame.capture.id && now_ms()<=board_capture_until_ms_) {
         board_capture_=frame.capture;board_capture_motion_=cruise::MotionSource::None;board_.capture_requested=false;
-        board_capture_reply_="BYPASS_CAPTURE 3 "+board_click_json(board_capture_)+"\n";
+        board_capture_reply_="BYPASS_CAPTURE 4 "+board_click_json(board_capture_)+"\n";
     }
-    board_result_="BYPASS 3 "+text+",\"revision\":"+std::to_string(revision)+",\"values\":"+
+    board_result_="BYPASS 4 "+text+",\"revision\":"+std::to_string(revision)+",\"values\":"+
         board_live_values(board_.tuning)+",\"drive\":"+board_drive_json()+"}\n";
 }
 bool DebugServer::board_command(int client,const std::string& line) {
-    if(line=="BYPASS_CLOSE") {close_board();return reply_line(client,"BYPASS_CLOSED 3\n");}
+    if(line=="BYPASS_CLOSE") {close_board();return reply_line(client,"BYPASS_CLOSED 4\n");}
     if(line=="BYPASS_OPEN")close_ring();
     board_request();
     std::string reply;
@@ -121,7 +121,7 @@ bool DebugServer::board_command(int client,const std::string& line) {
             board_driving_=start&&!error;
             if(board_driving_ && board_.tuning.plan_mode==2)board_route_used_=true;
             board_drive_reason_=error?error:start?"running":"stopped";
-            board_until_ms_=now+2000;reply="BYPASS_DRIVE 3 "+board_drive_json()+"\n";
+            board_until_ms_=now+2000;reply="BYPASS_DRIVE 4 "+board_drive_json()+"\n";
         } else if(line=="BYPASS_CAPTURE") {
             const auto m=motor_read_?motor_read_():cruise::MotorState{};
             if(board_.tuning.plan_mode!=2 || board_driving_ || m.mode!=cruise::MotorMode::Stopped)reply="ERR capture_stopped_mode2_required\n";
@@ -131,7 +131,7 @@ bool DebugServer::board_command(int client,const std::string& line) {
                 board_.capture_requested=true;board_capture_until_ms_=now_ms()+1500;board_until_ms_=now_ms()+2000;
                 reply=board_config_line();
             }
-        } else if(line.compare(0,16,"BYPASS_POINTS 3 ")==0) {
+        } else if(line.compare(0,16,"BYPASS_POINTS 4 ")==0) {
             std::istringstream in(line.substr(16));std::uint64_t id=0;std::array<cv::Point2f,4> points;std::string extra;
             bool valid=bool(in>>id);for(auto& p:points)valid=valid && bool(in>>p.x>>p.y);
             const auto m=motor_read_?motor_read_():cruise::MotorState{};
@@ -149,6 +149,10 @@ bool DebugServer::board_command(int client,const std::string& line) {
                 const auto error=calibrate_board_click(board_capture_,points,board_.tuning.direction==BoardDirection::Right,board_.revision+1,route);
                 if(error)reply=std::string("ERR ")+error+'\n';
                 else {
+                    const double gx=board_capture_.origin_x+points[0].x*board_capture_.mm_per_pixel;
+                    const double gy=board_capture_.origin_y+points[0].y*board_capture_.mm_per_pixel;
+                    const cv::Mat local_to_ground=(cv::Mat_<double>(3,3)<<1,0,gx,0,-1,gy+route.points[0].y,0,0,1);
+                    board_.tuning.route_to_image=board_capture_.inverse*local_to_ground;
                     board_.tuning.route=route;++board_.revision;board_control_path_={};board_result_.clear();board_route_used_=false;
                     reply=board_config_line();
                 }
@@ -165,11 +169,11 @@ bool DebugServer::board_command(int client,const std::string& line) {
             else if(board_.capture_requested && now_ms()>board_capture_until_ms_) {
                 board_.capture_requested=false;reply="ERR capture_needs_fresh_stopped_target_at_row\n";
             }
-            else if(board_result_.empty())reply="BYPASS_WAIT 3\n";
+            else if(board_result_.empty())reply="BYPASS_WAIT 4\n";
             else {
                 reply=board_result_;reply.erase(reply.rfind(",\"drive\":"));reply+=",\"drive\":"+board_drive_json()+"}\n";
             }
-        } else if(line.compare(0,13,"BYPASS_SET 3 ")==0) {
+        } else if(line.compare(0,13,"BYPASS_SET 4 ")==0) {
             auto candidate=board_.tuning;auto& s=candidate.stages;int right=-1;std::string extra;
             std::istringstream in(line.substr(13));
             const bool valid=bool(in>>s.near_y>>s.side_pixels>>s.side_y>>s.lost_ms>>s.recover_ms>>

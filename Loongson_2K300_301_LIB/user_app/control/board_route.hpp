@@ -9,9 +9,11 @@ struct BoardRouteCommand {
     std::uint64_t token=0;
     std::array<RoutePoint,4> points{};
     double final_heading_deg=0;
+    double arrival_forward_mm=0,arrival_slope=0; // 裁切下沿在当前车体地面系：y=forward+slope*x。
 };
 enum class RouteStage {Idle,Align,Drive,FinalAlign,Done,Fault};
 struct BoardRouteFeedback {
+    std::uint64_t token=0;
     RouteStage stage=RouteStage::Idle;
     int target=0;
     double x=0,y=0,heading_deg=0,distance_mm=0,heading_error_deg=0;

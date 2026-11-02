@@ -22,22 +22,22 @@ class DebugHandler(socketserver.StreamRequestHandler):
                 s.running=False
                 result="ERR syntax" if s.old else self.config()
             elif cmd=="BYPASS_CLOSE":
-                s.running=False;result="BYPASS_CLOSED 3"
+                s.running=False;result="BYPASS_CLOSED 4"
             elif cmd.startswith("BYPASS_CRUISE "):
-                s.running=cmd.endswith(" 1");s.route_used=s.route_used or s.running and s.values["plan_mode"]==2;result="BYPASS_DRIVE 3 "+json.dumps(self.drive())
-            elif cmd.startswith("BYPASS_SET 3 "):
+                s.running=cmd.endswith(" 1");s.route_used=s.route_used or s.running and s.values["plan_mode"]==2;result="BYPASS_DRIVE 4 "+json.dumps(self.drive())
+            elif cmd.startswith("BYPASS_SET 4 "):
                 values=list(map(int,cmd[13:].split()));s.values=dict(zip(s.values,values));s.revision+=1;result=self.config()
             elif cmd=="BYPASS_CAPTURE":
                 s.capture_pending=True;s.route_ready=False;s.route_used=False;s.revision+=1;result=self.config()
-            elif cmd.startswith("BYPASS_POINTS 3 "):
+            elif cmd.startswith("BYPASS_POINTS 4 "):
                 s.selected=cmd.split()[3:];s.route_ready=True;s.revision+=1;result=self.config()
             elif cmd=="BYPASS_GET" and s.capture_pending:
                 s.capture_pending=False
-                result="BYPASS_CAPTURE 3 "+json.dumps(dict(id=99,motion_epoch=0,width=400,height=400,p0_forward_mm=270,
+                result="BYPASS_CAPTURE 4 "+json.dumps(dict(id=99,motion_epoch=0,width=400,height=400,p0_forward_mm=270,
                     bits_hex=np.packbits(np.ones((400,400),np.uint8)).tobytes().hex()))
             elif cmd=="BYPASS_GET":
                 if not s.freeze:s.frame+=1
-                result="BYPASS 3 "+json.dumps(dict(source="board",frame=s.frame,timestamp_ms=123456,
+                result="BYPASS 4 "+json.dumps(dict(source="board",frame=s.frame,timestamp_ms=123456,
                     stage=1,phase="APPROACH",reason="BASE_CONFIRMED",route_reason=s.route_reason,
                     target_id=1,observed=True,confirmed=True,valid=s.valid,deviation=-12.,target_y=55,
                     center_points=32,revision=s.revision+(1 if s.bad_revision else 0),
@@ -58,7 +58,7 @@ class DebugHandler(socketserver.StreamRequestHandler):
                     image_points=[None]*4 if generated else [])
     def config(self):
         s=self.server
-        return "BYPASS_CONFIG 3 "+json.dumps(dict(revision=s.revision,values=s.values,drive=self.drive(),plan=self.plan(),click_route=dict(valid=s.route_ready,points_mm=[[0,270],[-140,410],[-140,710],[0,850]],final_heading_deg=0)))
+        return "BYPASS_CONFIG 4 "+json.dumps(dict(revision=s.revision,values=s.values,drive=self.drive(),plan=self.plan(),click_route=dict(valid=s.route_ready,points_mm=[[0,270],[-140,410],[-140,710],[0,850]],final_heading_deg=0)))
 
 class ImageHandler(BaseHTTPRequestHandler):
     def log_message(self,*_):pass
@@ -159,7 +159,7 @@ class LiveTests(unittest.TestCase):
         self.wait(lambda:self.panel.revision==2)
         self.panel.timer.start()
         self.wait(lambda:self.panel.applied and self.panel.applied["vehicle_width_mm"]==180)
-        self.assertEqual(sum(c.startswith("BYPASS_SET 3 ") for c in self.debug.commands),1)
+        self.assertEqual(sum(c.startswith("BYPASS_SET 4 ") for c in self.debug.commands),1)
 
     def test_poll_reply_does_not_acknowledge_a_parameter_write(self):
         self.connect();self.panel.timer.stop()
@@ -167,7 +167,7 @@ class LiveTests(unittest.TestCase):
         old_result=dict(self.panel.last_info)
         self.panel.poll();self.panel.spins["vehicle_width_mm"].setValue(180)
         self.panel.apply()
-        self.panel.line("BYPASS 3 "+json.dumps(old_result))
+        self.panel.line("BYPASS 4 "+json.dumps(old_result))
         self.assertTrue(self.panel.pending,"旧轮询回复不能解除参数写入等待")
         self.assertFalse(self.panel.apply_button.isEnabled())
         self.assertFalse(self.panel.start_button.isEnabled())
@@ -299,6 +299,8 @@ class LiveTests(unittest.TestCase):
         self.wait(lambda:self.panel.points_button.isEnabled());self.panel.apply_points()
         self.wait(lambda:self.panel.start_button.isEnabled())
         self.assertEqual(len(self.debug.selected),8);self.assertFalse(self.debug.running)
+        self.wait(lambda:"裁切下沿到点" in self.panel.plan_label.text())
+        self.assertNotIn("先驶到P0",self.panel.click_label.text())
         self.assertEqual(self.http.requests,1)
         self.panel.start_cruise();self.wait(lambda:self.debug.running and not self.panel.drive_pending)
         self.assertFalse(self.panel.capture_button.isEnabled())
@@ -308,11 +310,12 @@ class LiveTests(unittest.TestCase):
     def test_bad_four_point_coordinates_are_rejected(self):
         self.connect();data=dict(self.panel.last_info)
         data["plan"]={**data["plan"],"generated":True,"points_mm":[[0,0],[float("nan"),0],[1,2],[3,4]]}
-        with self.assertRaises(ValueError):self.panel.line("BYPASS 3 "+json.dumps(data))
+        with self.assertRaises(ValueError):self.panel.line("BYPASS 4 "+json.dumps(data))
 
     def test_old_bypass_version_is_rejected(self):
         self.panel.host="127.0.0.1"
-        with self.assertRaises(ValueError):self.panel.line('BYPASS_CONFIG 1 {}')
+        for version in (1,3):
+            with self.assertRaises(ValueError):self.panel.line(f'BYPASS_CONFIG {version} {{}}')
         self.assertFalse(self.panel.start_button.isEnabled())
 
     def test_main_images_stop_and_do_not_resubscribe_until_manual_connect(self):
