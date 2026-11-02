@@ -291,6 +291,14 @@ class BoardLivePanel(QWidget):
         if line.startswith("ERR ") and self.ready and not (self.drive or {}).get("running"):
             self.pending=self.poll_pending=self.drive_pending=False
             reasons={"capture_needs_fresh_stopped_target_at_row":"请保持车辆静止，并让稳定底座到达指定行",
+                "capture_mode_changed":"调试模式已改变，请应用点选模式并重新冻结",
+                "capture_id_mismatch":"冻结图已被重置或不属于当前会话，请重新冻结",
+                "capture_not_stopped":"当前电机控制模式尚未停止，请先停止巡航或遥控",
+                "capture_control_stale":"控制采样超过20毫秒，请等采样恢复后重试应用",
+                "capture_imu_stale":"陀螺仪数据失效或过期，请等数据恢复后重试应用",
+                "capture_wheel_moved":"冻结后编码器检测到轮动，请重新冻结",
+                "capture_yaw_moved":"冻结后检测到持续转动或累计转角，请重新冻结",
+                "capture_moved":"冻结后检测到轮动或累计转角，请重新冻结",
                 "capture_moved_or_expired":"车辆已移动或冻结图已失效，请重新冻结",
                 "click_outside_camera":"选点超出相机可用区域，请重新选择",
                 "endpoint_must_be_white":"P0和P3必须位于白色赛道内",

@@ -50,7 +50,7 @@ std::string DebugServer::board_drive_json() const {
      <<",\"reason\":\""<<board_drive_reason_<<"\",\"left_pwm\":"<<motor.left_pwm<<",\"right_pwm\":"<<motor.right_pwm
      <<",\"yaw_valid\":"<<(motor.yaw_valid?"true":"false")<<",\"yaw_dps\":"<<motor.measured_yaw_dps
      <<",\"left_mps\":"<<motor.left_mps<<",\"right_mps\":"<<motor.right_mps
-     <<",\"motion_epoch\":"<<motor.motion_epoch<<",\"route\":{\"stage\":"<<static_cast<int>(motor.route.stage)
+     <<",\"motion_source\":"<<static_cast<int>(motor.motion_source)<<",\"motion_epoch\":"<<motor.motion_epoch<<",\"route\":{\"stage\":"<<static_cast<int>(motor.route.stage)
      <<",\"target\":"<<motor.route.target<<",\"x_mm\":"<<motor.route.x<<",\"y_mm\":"<<motor.route.y
      <<",\"heading_deg\":"<<motor.route.heading_deg<<",\"distance_mm\":"<<motor.route.distance_mm
      <<",\"allow_black\":"<<(motor.route.allow_black?"true":"false")<<",\"reason\":\""<<motor.route.reason<<"\"}"
@@ -121,8 +121,15 @@ bool DebugServer::board_command(int client,const std::string& line) {
             bool valid=bool(in>>id);for(auto& p:points)valid=valid && bool(in>>p.x>>p.y);
             const auto m=motor_read_?motor_read_():cruise::MotorState{};
             if(!valid || (in>>extra))reply="ERR click_syntax\n";
-            else if(board_driving_ || m.mode!=cruise::MotorMode::Stopped || m.control_age_ms>20 || !m.yaw_valid ||
-                id!=board_capture_.id || m.motion_epoch!=board_capture_.motion_epoch || board_.tuning.plan_mode!=2)reply="ERR capture_moved_or_expired\n";
+            else if(board_.tuning.plan_mode!=2)reply="ERR capture_mode_changed\n";
+            else if(!board_capture_.id || id!=board_capture_.id)reply="ERR capture_id_mismatch\n";
+            else if(board_driving_ || m.mode!=cruise::MotorMode::Stopped)reply="ERR capture_not_stopped\n";
+            else if(m.control_age_ms>20)reply="ERR capture_control_stale\n";
+            else if(!m.yaw_valid)reply="ERR capture_imu_stale\n";
+            else if(m.motion_epoch!=board_capture_.motion_epoch) {
+                reply=m.motion_source==cruise::MotionSource::Encoder?"ERR capture_wheel_moved\n":
+                    m.motion_source==cruise::MotionSource::Gyro?"ERR capture_yaw_moved\n":"ERR capture_moved\n";
+            }
             else {
                 cruise::BoardRouteCommand route;
                 const auto error=calibrate_board_click(board_capture_,points,board_.tuning.direction==BoardDirection::Right,board_.revision+1,route);

@@ -86,6 +86,7 @@ struct Output
 };
 
 enum class MotorMode { Stopped, Manual, Cruise, SpeedTest, YawTest };
+enum class MotionSource { None, Encoder, Gyro };
 struct MotorState
 {
     int left_pwm = 0, right_pwm = 0; // 最后实际提交驱动的门控后指令，不是波形测量。
@@ -105,6 +106,7 @@ struct MotorState
     bool angle_valid = false;
     double target_angle_deg = 0.0, angle_deg = 0.0;
     BoardRouteFeedback route;
+    MotionSource motion_source=MotionSource::None;
     std::uint64_t motion_epoch=0; // 检测到轮速或角速度运动时更新，拒绝移动后的旧点选标定。
 };
 
@@ -204,7 +206,8 @@ private:
     const char* fault_ = nullptr;
     bool fatal_ = false;
     std::uint64_t motion_epoch_=0;
-    double motion_mm_=0,motion_deg_=0;
+    double motion_mm_=0,motion_deg_=0,motion_filtered_yaw_=0;
+    MotionSource motion_source_=MotionSource::None;
     BoardRouteFeedback route_feedback_;
     Output latest_;
     Input input_;

@@ -39,7 +39,15 @@ int main() {
     std::ostringstream points;points<<"BYPASS_POINTS 3 77";
     for(const auto& p:std::array<cv::Point2f,4>{{{80,88},{57,75},{57,58},{80,49}}})
         points<<' '<<(p.x*10-800-frame.capture.origin_x)/frame.capture.mm_per_pixel<<' '<<(p.y*10-frame.capture.origin_y)/frame.capture.mm_per_pixel;
-    ++motor.motion_epoch;assert(ask(fd,points.str())=="ERR capture_moved_or_expired");motor.motion_epoch=3;
+    motor.control_age_ms=21;assert(ask(fd,points.str())=="ERR capture_control_stale");motor.control_age_ms=0;
+    motor.yaw_valid=false;assert(ask(fd,points.str())=="ERR capture_imu_stale");motor.yaw_valid=true;
+    motor.mode=MotorMode::Manual;assert(ask(fd,points.str())=="ERR capture_not_stopped");motor.mode=MotorMode::Stopped;
+    const auto wrong_id=std::string("BYPASS_POINTS 3 78")+points.str().substr(18);
+    assert(ask(fd,wrong_id)=="ERR capture_id_mismatch");
+    ++motor.motion_epoch;assert(ask(fd,points.str())=="ERR capture_moved");
+    motor.motion_source=MotionSource::Encoder;assert(ask(fd,points.str())=="ERR capture_wheel_moved");
+    motor.motion_source=MotionSource::Gyro;assert(ask(fd,points.str())=="ERR capture_yaw_moved");
+    motor.motion_epoch=3;motor.motion_source=MotionSource::None;
     assert(ask(fd,points.str()).find("BYPASS_CONFIG 3 ")==0);
     request=server.board_request();assert(request.tuning.route.valid);
     frame.path.result.board_route=request.tuning.route;frame.path.result.source=PathSource::BoardRoute;

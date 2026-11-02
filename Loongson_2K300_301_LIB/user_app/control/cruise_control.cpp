@@ -484,7 +484,7 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
     // 停车后也报告控制样本年龄，避免采集线程停止后把旧轮速标成实时值。
     state.age_ms = sample && sample <= now ? (now - sample) / 1000000 : 999999;
     state.route=route_feedback_;state.route.allow_black=state.route.allow_black && state.board_cruise;
-    state.motion_epoch=motion_epoch_;
+    state.motion_epoch=motion_epoch_;state.motion_source=motion_source_;
     return state;
 }
 const char* RemoteSession::heartbeat()
@@ -544,10 +544,17 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
     const double motion_dt=updated_ns_ && now>updated_ns_ && now-updated_ns_<=20000000?(now-updated_ns_)*1e-9:0;
     if(std::isfinite(input.left_mps) && std::isfinite(input.right_mps))
         motion_mm_+=(std::abs(input.left_mps)+std::abs(input.right_mps))*.5*1000*motion_dt;
-    if(input.imu_valid && std::isfinite(input.gyro_z_dps))motion_deg_+=std::abs(input.gyro_z_dps)*motion_dt;
-    if(motion_mm_>=1 || motion_deg_>=.5 || std::abs(input.left_mps)>.01 || std::abs(input.right_mps)>.01 ||
-        (input.imu_valid && std::abs(input.gyro_z_dps)>1)) {
-        ++motion_epoch_;motion_mm_=motion_deg_=0;
+    // 仅冻结图的运动检查：200ms平滑、0.2度/秒近零带，再按正负积分。
+    // 不把静止时正负1度/秒噪声整流成持续转动；执行器/转向反馈仍用原始校正样本。
+    if(input.imu_valid && std::isfinite(input.gyro_z_dps) && motion_dt>0) {
+        motion_filtered_yaw_+=motion_dt/(.2+motion_dt)*(input.gyro_z_dps-motion_filtered_yaw_);
+        if(std::abs(motion_filtered_yaw_)>.2)motion_deg_+=motion_filtered_yaw_*motion_dt;
+    }
+    const bool wheels_moved=motion_mm_>=1 || std::abs(input.left_mps)>.01 || std::abs(input.right_mps)>.01;
+    const bool yaw_moved=std::abs(motion_deg_)>=.5 || std::abs(motion_filtered_yaw_)>1;
+    if(wheels_moved || yaw_moved) {
+        ++motion_epoch_;motion_source_=wheels_moved?MotionSource::Encoder:MotionSource::Gyro;
+        motion_mm_=motion_deg_=0;
     }
     auto effective=input;
     effective.board_route.valid=input.board_route.valid && armed_ && board_;

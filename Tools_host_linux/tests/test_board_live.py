@@ -249,6 +249,21 @@ class LiveTests(unittest.TestCase):
         self.assertNotIn("BYPASS_CAPTURE",self.debug.commands)
         self.assertEqual(self.http.requests,1)
 
+    def test_precise_freeze_rejections_keep_points_and_connection(self):
+        self.connect();self.panel.plan_mode.setCurrentIndex(2);self.panel.apply()
+        self.wait(lambda:self.panel.applied and self.panel.applied["plan_mode"]==2)
+        self.wait(lambda:self.panel.capture_button.isEnabled());self.panel.capture()
+        self.wait(lambda:self.panel.snapshot is not None)
+        for x,y in [(200,360),(100,260),(100,130),(200,60)]:self.panel.click_point(x,y)
+        for code,text in [("capture_control_stale","控制采样超过20毫秒"),("capture_imu_stale","陀螺仪数据失效"),
+            ("capture_id_mismatch","不属于当前会话"),("capture_wheel_moved","编码器检测到轮动"),
+            ("capture_yaw_moved","持续转动或累计转角")]:
+            self.panel.line("ERR "+code)
+            self.assertIn(text,self.panel.status.text())
+            self.assertEqual(len(self.panel.click_points),4)
+            self.assertIsNotNone(self.panel.snapshot);self.assertTrue(self.panel.ready)
+        self.assertEqual(self.http.requests,1);self.assertNotIn("BYPASS_CRUISE 1",self.debug.commands)
+
     def test_freeze_failure_stays_visible_after_next_frame(self):
         self.connect();self.panel.plan_mode.setCurrentIndex(2);self.panel.apply()
         self.wait(lambda:self.panel.applied and self.panel.applied["plan_mode"]==2)

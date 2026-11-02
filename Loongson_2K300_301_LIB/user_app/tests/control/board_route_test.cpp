@@ -5,6 +5,25 @@
 #include <iostream>
 int main() {
     using namespace cruise;
+    { // 冻结后留出鼠标点选时间：静止正负噪声不能累计成“车辆移动”。
+        Config config;config.gyro_z_sign=1;
+        RemoteSession quiet(config,false,[](int l,int r){assert(!l && !r);});
+        Input input;input.vision_valid=input.imu_valid=true;std::uint64_t time=1000000000;
+        auto sample=[&](double rate) {time+=5000000;input.vision_ns=input.imu_ns=time;input.gyro_z_dps=rate;quiet.step(input,time);};
+        sample(0);const auto frozen_epoch=quiet.motor_state(time).motion_epoch;
+        for(int i=0;i<18000;++i)sample(i%2?1.:-1.);
+        assert(quiet.motor_state(time).motion_epoch==frozen_epoch);
+        for(int i=0;i<18000;++i)sample(.03);
+        assert(quiet.motor_state(time).motion_epoch==frozen_epoch);
+        std::uint32_t seed=1;
+        for(int i=0;i<18000;++i) {
+            seed=1664525u*seed+1013904223u;
+            sample((double(seed)/4294967296.0*2-1)+.03);
+        }
+        assert(quiet.motor_state(time).motion_epoch==frozen_epoch);
+        for(int i=0;i<700;++i)sample(.3);
+        assert(quiet.motor_state(time).motion_epoch>frozen_epoch && quiet.motor_state(time).motion_source==MotionSource::Gyro); // 低速持续转动仍使旧图失效。
+    }
     BoardRouteCommand route;route.valid=true;route.token=1;
     route.points={{{0,270},{-141.421,411.421},{-141.421,711.421},{0,852.842}}};
     for(bool right:{false,true})for(double end:{0.,25.,-25.}) {
