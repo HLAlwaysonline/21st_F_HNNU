@@ -68,9 +68,13 @@ BoardLiveFrame BoardLiveProcessor::update(const cv::Mat& image,const DebugConfig
         if(t.vehicle_width_mm<=0)return invalid("VEHICLE_WIDTH_REQUIRED");
         const auto& b=f.state.base;
         if(capture && motor.mode==cruise::MotorMode::Stopped && motor.control_age_ms<=20 && motor.yaw_valid &&
-            std::abs(motor.left_mps)<=.01 && std::abs(motor.right_mps)<=.01 && std::abs(motor.measured_yaw_dps)<=1 &&
-            b.observed && b.confirmed && b.current.box.br().y-1>=t.stages.near_y)
+            motor.motion_age_ms>=200 && std::isfinite(motor.left_mps) && std::isfinite(motor.right_mps) &&
+            std::abs(motor.measured_yaw_dps)<=1 &&
+            b.observed && b.confirmed && b.current.box.br().y-1>=t.stages.near_y) {
             f.capture=capture_board_click(image,H,inverse,number,motor.motion_epoch);
+            f.capture.left_position_mm=motor.left_position_mm;f.capture.right_position_mm=motor.right_position_mm;
+            f.capture.gyro_motion_epoch=motor.gyro_motion_epoch;
+        }
         if(!t.route.valid)return invalid("CLICK_ROUTE_REQUIRED");
         f.path.result.frame=number;f.path.result.timestamp_ms=ms;
         f.path.result.valid=f.path.result.target_found=true;f.path.result.board_debug=true;

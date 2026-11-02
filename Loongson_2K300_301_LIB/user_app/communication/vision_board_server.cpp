@@ -3,6 +3,7 @@
 #include <sstream>
 #include <sys/socket.h>
 #include <cerrno>
+#include <cmath>
 namespace vision {
 namespace {
 std::uint64_t now_ms() {
@@ -31,20 +32,33 @@ DebugServer::BoardRequest DebugServer::board_request() {
 void DebugServer::close_board() {
     std::lock_guard<std::mutex> lock(mutex_);
     if(board_.active && board_drive_)board_drive_(cruise::RingDriveAction::Close);
-    board_.active=board_driving_=false;board_control_path_={};board_result_.clear();board_drive_reason_="stopped";board_.tuning.route={};board_.capture_requested=false;board_capture_={};board_capture_reply_.clear();
+    board_.active=board_driving_=false;board_control_path_={};board_result_.clear();board_drive_reason_="stopped";board_.tuning.route={};board_.capture_requested=false;board_capture_={};board_capture_motion_=cruise::MotionSource::None;board_capture_reply_.clear();
 }
 VisionResult DebugServer::board_path(const BoardLiveFrame& frame,unsigned revision) {
     std::lock_guard<std::mutex> lock(mutex_);VisionResult path;
+    const auto motion=capture_motion(motor_read_?motor_read_():cruise::MotorState{});
     if(board_.active && (board_.tuning.plan_mode==0 || (board_.tuning.plan_mode==2 &&
         board_.tuning.route.valid && (board_driving_ || (!board_route_used_ && motor_read_ &&
-        motor_read_().motion_epoch==board_capture_.motion_epoch)))) && board_.revision==revision && now_ms()<board_until_ms_)path=frame.path.result;
+        motion==cruise::MotionSource::None)))) && board_.revision==revision && now_ms()<board_until_ms_)path=frame.path.result;
     if(board_.tuning.plan_mode==2 && (path.source!=PathSource::BoardRoute || !cruise::valid_board_route(path.board_route) ||
         path.board_route.token!=board_.tuning.route.token))path={};
     if(board_.tuning.plan_mode==0 && path.board_route.valid)path={};
     path.board_debug=true;board_control_path_=path;return path;
 }
+cruise::MotionSource DebugServer::capture_motion(const cruise::MotorState& m) const {
+    if(!board_capture_.id)return cruise::MotionSource::None;
+    if(board_capture_motion_==cruise::MotionSource::None) {
+        if(!std::isfinite(m.left_position_mm) || !std::isfinite(m.right_position_mm) ||
+            std::abs(m.left_position_mm-board_capture_.left_position_mm)>=cruise::kStationaryWheelToleranceMm ||
+            std::abs(m.right_position_mm-board_capture_.right_position_mm)>=cruise::kStationaryWheelToleranceMm)
+            board_capture_motion_=cruise::MotionSource::Encoder;
+        else if(m.gyro_motion_epoch!=board_capture_.gyro_motion_epoch)board_capture_motion_=cruise::MotionSource::Gyro;
+    }
+    return board_capture_motion_; // 超限后即使推回原位也须重新冻结。
+}
 std::string DebugServer::board_drive_json() const {
     const auto motor=motor_read_?motor_read_():cruise::MotorState{};std::ostringstream s;
+    const auto motion=capture_motion(motor);
     s<<"{\"supported\":"<<(board_drive_?"true":"false")<<",\"running\":"<<(motor.board_cruise?"true":"false")
      <<",\"powered\":"<<(motor.powered?"true":"false")<<",\"speed_mps\":"<<motor.target_mps
      <<",\"reason\":\""<<board_drive_reason_<<"\",\"left_pwm\":"<<motor.left_pwm<<",\"right_pwm\":"<<motor.right_pwm
@@ -55,7 +69,7 @@ std::string DebugServer::board_drive_json() const {
      <<",\"heading_deg\":"<<motor.route.heading_deg<<",\"distance_mm\":"<<motor.route.distance_mm
      <<",\"allow_black\":"<<(motor.route.allow_black?"true":"false")<<",\"reason\":\""<<motor.route.reason<<"\"}"
      <<",\"route_used\":"<<(board_route_used_?"true":"false")
-     <<",\"route_ready\":"<<(board_.tuning.route.valid && !board_route_used_ && motor.motion_epoch==board_capture_.motion_epoch?"true":"false")
+     <<",\"route_ready\":"<<(board_.tuning.route.valid && !board_route_used_ && motion==cruise::MotionSource::None?"true":"false")
      <<",\"control_age_ms\":"<<motor.control_age_ms<<'}';return s.str();
 }
 std::string DebugServer::board_config_line() const {
@@ -66,7 +80,7 @@ void DebugServer::publish_board(const BoardLiveFrame& frame,unsigned revision) {
     auto text=board_live_json(frame);text.pop_back();std::lock_guard<std::mutex> lock(mutex_);
     if(!board_.active || board_.revision!=revision)return;
     if(board_.capture_requested && frame.capture.id && now_ms()<=board_capture_until_ms_) {
-        board_capture_=frame.capture;board_.capture_requested=false;
+        board_capture_=frame.capture;board_capture_motion_=cruise::MotionSource::None;board_.capture_requested=false;
         board_capture_reply_="BYPASS_CAPTURE 3 "+board_click_json(board_capture_)+"\n";
     }
     board_result_="BYPASS 3 "+text+",\"revision\":"+std::to_string(revision)+",\"values\":"+
@@ -83,7 +97,7 @@ bool DebugServer::board_command(int client,const std::string& line) {
             if(board_.active && board_drive_)board_drive_(cruise::RingDriveAction::Close);
             const auto error=board_drive_?board_drive_(cruise::RingDriveAction::Open):nullptr;
             board_driving_=false;board_result_.clear();board_control_path_={};board_drive_reason_="stopped";
-            board_capture_={};board_capture_reply_.clear();board_route_used_=false;board_.capture_requested=false;
+            board_capture_={};board_capture_motion_=cruise::MotionSource::None;board_capture_reply_.clear();board_route_used_=false;board_.capture_requested=false;
             if(error) {board_.active=false;reply=std::string("ERR ")+error+'\n';}
             else {
                 board_.active=true;++board_.revision;board_.config=config_;board_.tuning={};
@@ -96,8 +110,9 @@ bool DebugServer::board_command(int client,const std::string& line) {
             const bool start=line=="BYPASS_CRUISE 1";const auto now=now_ms();
             const auto& p=board_control_path_;
             const auto motor=motor_read_?motor_read_():cruise::MotorState{};
+            const auto motion=capture_motion(motor);
             const bool mode=board_.tuning.plan_mode==0 || (board_.tuning.plan_mode==2 && !board_route_used_ &&
-                board_.tuning.route.valid && motor.motion_epoch==board_capture_.motion_epoch);
+                board_.tuning.route.valid && motion==cruise::MotionSource::None);
             const bool valid=mode && p.valid && p.target_found && p.board_debug && !p.ring_debug &&
                 p.source!=PathSource::TrendPrediction && p.timestamp_ms<=now && now-p.timestamp_ms<=100;
             const char* error=!board_drive_?"unsupported":start&&!valid?"vision":
@@ -112,7 +127,7 @@ bool DebugServer::board_command(int client,const std::string& line) {
             if(board_.tuning.plan_mode!=2 || board_driving_ || m.mode!=cruise::MotorMode::Stopped)reply="ERR capture_stopped_mode2_required\n";
             else {
                 board_.tuning.route={};++board_.revision;board_result_.clear();board_control_path_={};
-                board_capture_={};board_capture_reply_.clear();board_route_used_=false;
+                board_capture_={};board_capture_motion_=cruise::MotionSource::None;board_capture_reply_.clear();board_route_used_=false;
                 board_.capture_requested=true;board_capture_until_ms_=now_ms()+1500;board_until_ms_=now_ms()+2000;
                 reply=board_config_line();
             }
@@ -126,9 +141,8 @@ bool DebugServer::board_command(int client,const std::string& line) {
             else if(board_driving_ || m.mode!=cruise::MotorMode::Stopped)reply="ERR capture_not_stopped\n";
             else if(m.control_age_ms>20)reply="ERR capture_control_stale\n";
             else if(!m.yaw_valid)reply="ERR capture_imu_stale\n";
-            else if(m.motion_epoch!=board_capture_.motion_epoch) {
-                reply=m.motion_source==cruise::MotionSource::Encoder?"ERR capture_wheel_moved\n":
-                    m.motion_source==cruise::MotionSource::Gyro?"ERR capture_yaw_moved\n":"ERR capture_moved\n";
+            else if(capture_motion(m)!=cruise::MotionSource::None) {
+                reply=board_capture_motion_==cruise::MotionSource::Encoder?"ERR capture_wheel_moved\n":"ERR capture_yaw_moved\n";
             }
             else {
                 cruise::BoardRouteCommand route;
@@ -166,7 +180,7 @@ bool DebugServer::board_command(int client,const std::string& line) {
             if(!valid || !valid_board_live_tuning(candidate))reply="ERR bypass_range\n";
             else if(board_driving_)reply="ERR bypass_running\n";
             else {
-                candidate.route={};board_capture_={};board_capture_reply_.clear();board_.capture_requested=false;board_route_used_=false;
+                candidate.route={};board_capture_={};board_capture_motion_=cruise::MotionSource::None;board_capture_reply_.clear();board_.capture_requested=false;board_route_used_=false;
                 board_.tuning=candidate;++board_.revision;board_result_.clear();board_control_path_={};
                 board_until_ms_=now_ms()+2000;reply=board_config_line();
             }

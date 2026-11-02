@@ -249,6 +249,11 @@ class LiveTests(unittest.TestCase):
         self.assertNotIn("BYPASS_CAPTURE",self.debug.commands)
         self.assertEqual(self.http.requests,1)
 
+    def test_measured_wheel_speed_readout_has_units_and_precision(self):
+        self.connect()
+        self.panel.drive_state({**self.panel.drive,"left_mps":-.04448,"right_mps":.04448})
+        self.assertIn("实测轮速 L/R -0.0445/+0.0445米/秒",self.panel.drive_label.text())
+
     def test_precise_freeze_rejections_keep_points_and_connection(self):
         self.connect();self.panel.plan_mode.setCurrentIndex(2);self.panel.apply()
         self.wait(lambda:self.panel.applied and self.panel.applied["plan_mode"]==2)

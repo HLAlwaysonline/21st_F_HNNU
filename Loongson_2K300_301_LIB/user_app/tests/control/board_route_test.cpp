@@ -24,6 +24,38 @@ int main() {
         for(int i=0;i<700;++i)sample(.3);
         assert(quiet.motor_state(time).motion_epoch>frozen_epoch && quiet.motor_state(time).motion_source==MotionSource::Gyro); // 低速持续转动仍使旧图失效。
     }
+    { // SDK库值±1并非1m/s；停车正反抖动不应整流成位移。
+        Config config;config.gyro_z_sign=1;
+        RemoteSession quiet(config,false,[](int l,int r){assert(!l && !r);});
+        Input input;input.vision_valid=input.imu_valid=true;std::uint64_t time=1000000000;
+        const auto sample=[&] {time+=5000000;input.vision_ns=input.imu_ns=time;quiet.step(input,time);};
+        sample();const auto frozen=quiet.motor_state(time).motion_epoch;
+        for(int i=0;i<18000;++i) {
+            input.left_mps=wheel_speed_mps(i%2?1:-1,512,-1);
+            input.right_mps=wheel_speed_mps(i%2?-1:1,512,1);
+            sample();
+        }
+        assert(quiet.motor_state(time).motion_epoch==frozen);
+        std::uint32_t seed=7;
+        for(int i=0;i<18000;++i) {
+            seed=1664525u*seed+1013904223u;
+            input.left_mps=wheel_speed_mps(int(seed%3)-1,512,-1);
+            input.right_mps=wheel_speed_mps(int((seed>>8)%3)-1,512,1);sample();
+        }
+        assert(quiet.motor_state(time).motion_epoch==frozen);
+        for(int i=0;i<18000;++i) {input.left_mps=.04448;input.right_mps=-.04448;sample();}
+        assert(quiet.motor_state(time).motion_epoch==frozen); // 噪声带内偏向单侧也不漂移。
+        input.left_mps=.06;input.right_mps=-.06;
+        assert(std::abs(quiet.motor_state(time).left_position_mm)<.23);
+        assert(std::abs(quiet.motor_state(time).right_position_mm)<.23);
+        assert(quiet.motor_state(time).motion_age_ms>=90000);
+        for(int i=0;i<20;++i)sample();
+        assert(quiet.motor_state(time).motion_epoch>frozen); // 两轮反向也要识别实际移动。
+        const auto rotated=quiet.motor_state(time).motion_epoch;
+        input.right_mps=0;for(int i=0;i<20;++i)sample();
+        assert(quiet.motor_state(time).motion_epoch>rotated); // 单侧轮动不可被两轮平均掩盖。
+        assert(quiet.motor_state(time).motion_age_ms<200);
+    }
     BoardRouteCommand route;route.valid=true;route.token=1;
     route.points={{{0,270},{-141.421,411.421},{-141.421,711.421},{0,852.842}}};
     for(bool right:{false,true})for(double end:{0.,25.,-25.}) {
@@ -74,8 +106,8 @@ int main() {
     assert(!left && !right && !session.motor_state(now).route.allow_black);
     tick();assert(!left && !right);
     const auto epoch=session.motor_state(now).motion_epoch;
-    in.left_mps=in.right_mps=.001;in.gyro_z_dps=0;
-    for(int i=0;i<210;++i)tick();
-    assert(session.motor_state(now).motion_epoch>epoch); // 慢推也累计位移，不只靠瞬时轮速阈值。
+    in.left_mps=in.right_mps=.06;in.gyro_z_dps=0;
+    for(int i=0;i<20;++i)tick();
+    assert(session.motor_state(now).motion_epoch>epoch); // 超过静止噪声带的持续轮动仍累计位移。
     std::cout<<"PASS route left/right, curved final headings, P0 axle offset, real-motion progression, timeout/change gates, scoped control and stop\n";
 }

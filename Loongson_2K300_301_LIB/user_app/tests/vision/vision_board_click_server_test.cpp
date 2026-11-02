@@ -15,7 +15,7 @@ std::uint64_t ms() {return std::chrono::duration_cast<std::chrono::milliseconds>
 }
 int main() {
     using namespace vision;using namespace cruise;
-    std::atomic<bool> running{true};MotorState motor;motor.powered=motor.yaw_valid=true;motor.control_age_ms=0;motor.motion_epoch=3;
+    std::atomic<bool> running{true};MotorState motor;motor.powered=motor.yaw_valid=true;motor.control_age_ms=0;motor.motion_epoch=3;motor.left_position_mm=100.9;motor.right_position_mm=-42.1;
     int starts=0,stops=0;
     DebugServer server(running,"/dev/null",[&]{return motor;},{},[&](RingDriveAction a)->const char* {
         if(a==RingDriveAction::Start) {++starts;motor.board_cruise=true;motor.mode=MotorMode::Cruise;}
@@ -33,8 +33,14 @@ int main() {
     auto request=server.board_request();assert(request.capture_requested);
     cv::Mat binary(120,160,CV_8UC1,cv::Scalar(0));binary(cv::Rect(60,25,40,68)).setTo(255);
     const cv::Mat H=(cv::Mat_<double>(3,3)<<10,0,-800,0,10,0,0,0,1);cv::Mat inverse;cv::invert(H,inverse);
-    BoardLiveFrame frame;frame.capture=capture_board_click(binary,H,inverse,77,3);
-    server.publish_board(frame,request.revision);
+    BoardLiveFrame frame;
+    auto freeze=[&] {
+        frame.capture=capture_board_click(binary,H,inverse,77,motor.motion_epoch);
+        frame.capture.left_position_mm=motor.left_position_mm;frame.capture.right_position_mm=motor.right_position_mm;
+        frame.capture.gyro_motion_epoch=motor.gyro_motion_epoch;
+        server.publish_board(frame,server.board_request().revision);
+    };
+    freeze();
     const auto response=ask(fd,"BYPASS_GET");assert(response.find("BYPASS_CAPTURE 3 ")==0 && response.size()>40000);
     std::ostringstream points;points<<"BYPASS_POINTS 3 77";
     for(const auto& p:std::array<cv::Point2f,4>{{{80,88},{57,75},{57,58},{80,49}}})
@@ -44,21 +50,30 @@ int main() {
     motor.mode=MotorMode::Manual;assert(ask(fd,points.str())=="ERR capture_not_stopped");motor.mode=MotorMode::Stopped;
     const auto wrong_id=std::string("BYPASS_POINTS 3 78")+points.str().substr(18);
     assert(ask(fd,wrong_id)=="ERR capture_id_mismatch");
-    ++motor.motion_epoch;assert(ask(fd,points.str())=="ERR capture_moved");
-    motor.motion_source=MotionSource::Encoder;assert(ask(fd,points.str())=="ERR capture_wheel_moved");
-    motor.motion_source=MotionSource::Gyro;assert(ask(fd,points.str())=="ERR capture_yaw_moved");
-    motor.motion_epoch=3;motor.motion_source=MotionSource::None;
+    // 冻结前余量不影响冻结后基准：旧全局计数可变化，但±0.23mm不能使四点失效。
+    ++motor.motion_epoch;motor.left_position_mm+=.23;motor.right_position_mm-=.23;
+    assert(ask(fd,points.str()).find("BYPASS_CONFIG 3 ")==0);
+    motor.left_position_mm+=3.1;assert(ask(fd,points.str())=="ERR capture_wheel_moved");
+    motor.left_position_mm=100.9;motor.right_position_mm=-42.1;
+    assert(ask(fd,points.str())=="ERR capture_wheel_moved"); // 推回也不能恢复旧冻结。
+    ask(fd,"BYPASS_CAPTURE");freeze();ask(fd,"BYPASS_GET");
+    ++motor.gyro_motion_epoch;assert(ask(fd,points.str())=="ERR capture_yaw_moved");
+    ask(fd,"BYPASS_CAPTURE");freeze();ask(fd,"BYPASS_GET");
     assert(ask(fd,points.str()).find("BYPASS_CONFIG 3 ")==0);
     request=server.board_request();assert(request.tuning.route.valid);
     frame.path.result.board_route=request.tuning.route;frame.path.result.source=PathSource::BoardRoute;
     frame.path.result.valid=frame.path.result.target_found=true;frame.path.result.timestamp_ms=ms();
     assert(!server.board_path(frame,request.revision+1).valid);
     assert(server.board_path(frame,request.revision).valid);
-    ++motor.motion_epoch;assert(!server.board_path(frame,request.revision).valid);
+    motor.right_position_mm+=3.1;assert(!server.board_path(frame,request.revision).valid);
     assert(ask(fd,"BYPASS_CRUISE 1").find("\"reason\":\"vision\"")!=std::string::npos && !starts);
-    motor.motion_epoch=3;server.board_path(frame,request.revision);
+    motor.right_position_mm-=3.1;assert(!server.board_path(frame,request.revision).valid);
+    ask(fd,"BYPASS_CAPTURE");freeze();ask(fd,"BYPASS_GET");
+    assert(ask(fd,points.str()).find("BYPASS_CONFIG 3 ")==0);
+    request=server.board_request();frame.path.result.board_route=request.tuning.route;
+    frame.path.result.timestamp_ms=ms();server.board_path(frame,request.revision);
     assert(ask(fd,"BYPASS_CRUISE 1").find("\"running\":true")!=std::string::npos && starts==1);
-    ++motor.motion_epoch;assert(server.board_path(frame,request.revision).valid); // 运行后的实际位移不重置已锁定路线。
+    motor.left_position_mm+=20;assert(server.board_path(frame,request.revision).valid); // 运行后的实际位移不重置已锁定路线。
     assert(ask(fd,"BYPASS_CAPTURE")=="ERR capture_stopped_mode2_required");
     ask(fd,"BYPASS_CRUISE 0");assert(!motor.board_cruise);
     assert(!server.board_path(frame,request.revision).valid);

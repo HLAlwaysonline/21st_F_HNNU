@@ -6,7 +6,8 @@
 namespace vision {
 // 仅冻结时生成一张图；TCP回传，不新增实时视频连接。
 struct BoardClickSnapshot {
-    std::uint64_t id=0,motion_epoch=0;
+    std::uint64_t id=0,motion_epoch=0,gyro_motion_epoch=0;
+    double left_position_mm=0,right_position_mm=0; // 冻结瞬间的每轮基准，防止复用冻结前的余量。
     cv::Mat bird,binary,H,inverse;
     double origin_x=0,origin_y=0,mm_per_pixel=0;
 };

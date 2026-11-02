@@ -87,6 +87,7 @@ struct Output
 
 enum class MotorMode { Stopped, Manual, Cruise, SpeedTest, YawTest };
 enum class MotionSource { None, Encoder, Gyro };
+constexpr double kStationaryWheelToleranceMm=3; // 冻结图允许的每轮净位移，不是轮速死区。
 struct MotorState
 {
     int left_pwm = 0, right_pwm = 0; // 最后实际提交驱动的门控后指令，不是波形测量。
@@ -107,7 +108,9 @@ struct MotorState
     double target_angle_deg = 0.0, angle_deg = 0.0;
     BoardRouteFeedback route;
     MotionSource motion_source=MotionSource::None;
-    std::uint64_t motion_epoch=0; // 检测到轮速或角速度运动时更新，拒绝移动后的旧点选标定。
+    std::uint64_t motion_epoch=0,gyro_motion_epoch=0;
+    std::uint64_t motion_age_ms=0; // 最近一次超出静止容差后经过的时间。
+    double left_position_mm=0,right_position_mm=0; // 冻结检查专用近零滤波位移估计，并非行驶里程或硬件累计脉冲。
 };
 
 // SDK 读数按其线数计算转/秒；实际编码器线数、传动比和轮径见 board_config.hpp。
@@ -205,8 +208,9 @@ private:
     std::uint64_t manual_ns_ = 0;
     const char* fault_ = nullptr;
     bool fatal_ = false;
-    std::uint64_t motion_epoch_=0;
-    double motion_mm_=0,motion_deg_=0,motion_filtered_yaw_=0;
+    std::uint64_t motion_epoch_=0,gyro_motion_epoch_=0,motion_ns_=0;
+    double left_position_mm_=0,right_position_mm_=0,motion_left_mm_=0,motion_right_mm_=0;
+    double motion_deg_=0,motion_filtered_yaw_=0;
     MotionSource motion_source_=MotionSource::None;
     BoardRouteFeedback route_feedback_;
     Output latest_;

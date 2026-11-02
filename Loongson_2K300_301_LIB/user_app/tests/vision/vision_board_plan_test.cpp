@@ -33,7 +33,9 @@ int main(int argc,char** argv) {
     const auto real_H=make_ground_homography({{67.245f,62.945f},{88.815f,62.285f},{92.115f,74.235f},{64.70f,75.575f}},200,125,{160,120});
     cv::invert(real_H,inverse);BoardLiveTuning tuning;tuning.plan_mode=1;tuning.vehicle_width_mm=190;
     BoardLiveProcessor engine,click_engine;int generated=0,before_near=0,count=0,captures=0;
-    auto click=tuning;click.plan_mode=2;cruise::MotorState stopped;stopped.yaw_valid=true;stopped.control_age_ms=0;
+    auto click=tuning;click.plan_mode=2;cruise::MotorState stopped;stopped.yaw_valid=true;stopped.control_age_ms=0;stopped.motion_age_ms=200;
+    stopped.left_mps=cruise::wheel_speed_mps(1,512,-1);stopped.right_mps=cruise::wheel_speed_mps(-1,512,1);
+    stopped.left_position_mm=100.9;stopped.right_position_mm=-42.1;stopped.gyro_motion_epoch=5;
     for(;;) {
         cv::Mat image(120,160,CV_8UC1);input.read(reinterpret_cast<char*>(image.data),19200);if(!input)break;
         ++count;image.rowRange(0,25).setTo(0);image.rowRange(93,120).setTo(0);
@@ -48,10 +50,12 @@ int main(int argc,char** argv) {
         assert(!frozen.path.result.valid); // 冻结本身不生成可启动命令。
         if(frozen.capture.id) {
             ++captures;assert(frozen.state.base.observed && frozen.state.base.confirmed);
+            assert(frozen.capture.left_position_mm==stopped.left_position_mm && frozen.capture.right_position_mm==stopped.right_position_mm);
+            assert(frozen.capture.gyro_motion_epoch==5);
             assert(frozen.state.base.current.box.br().y-1>=click.stages.near_y);
-            auto moving=stopped;moving.left_mps=.1;
-            BoardLiveProcessor refused;
-            assert(!refused.update(image,camera_debug_config(),click,real_H,inverse,1,1,25,moving,true).capture.id);
+            auto moving=stopped;moving.motion_age_ms=0;moving.left_mps=.1;
+            auto refused=click_engine;
+            assert(!refused.update(image,camera_debug_config(),click,real_H,inverse,count+1,6+std::llround((count-1)*1000/9.79),25,moving,true).capture.id);
         }
         const auto json=board_live_json(f);assert(json.find("\"plan\":{")!=std::string::npos);
     }

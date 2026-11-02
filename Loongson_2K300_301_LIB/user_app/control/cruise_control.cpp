@@ -10,6 +10,7 @@ namespace cruise
 namespace
 {
 constexpr std::uint64_t kVisionLossGraceNs = 500000000;
+constexpr double kFrozenWheelNoiseMps=.05; // 本车静止SDK库值±1约0.0445m/s；仅冻结检查用。
 // 限幅函数，返回 value 限制在 [low, high] 范围内的值。
 double limit(double value, double low, double high)
     {
@@ -484,7 +485,9 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
     // 停车后也报告控制样本年龄，避免采集线程停止后把旧轮速标成实时值。
     state.age_ms = sample && sample <= now ? (now - sample) / 1000000 : 999999;
     state.route=route_feedback_;state.route.allow_black=state.route.allow_black && state.board_cruise;
-    state.motion_epoch=motion_epoch_;state.motion_source=motion_source_;
+    state.motion_epoch=motion_epoch_;state.gyro_motion_epoch=gyro_motion_epoch_;state.motion_source=motion_source_;
+    state.left_position_mm=left_position_mm_;state.right_position_mm=right_position_mm_;
+    state.motion_age_ms=motion_ns_ && now>=motion_ns_?(now-motion_ns_)/1000000:0;
     return state;
 }
 const char* RemoteSession::heartbeat()
@@ -542,19 +545,26 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
     std::lock_guard<std::mutex> lock(mutex_);
     if (!permitted_) controller_.reset();
     const double motion_dt=updated_ns_ && now>updated_ns_ && now-updated_ns_<=20000000?(now-updated_ns_)*1e-9:0;
-    if(std::isfinite(input.left_mps) && std::isfinite(input.right_mps))
-        motion_mm_+=(std::abs(input.left_mps)+std::abs(input.right_mps))*.5*1000*motion_dt;
+    if(!motion_ns_)motion_ns_=now;
+    if(std::isfinite(input.left_mps) && std::isfinite(input.right_mps)) {
+        // 近零抖动不会因随机正负不平衡而漂移；代价是本检查不识别噪声带内的慢推。
+        if(std::abs(input.left_mps)>kFrozenWheelNoiseMps)left_position_mm_+=input.left_mps*1000*motion_dt;
+        if(std::abs(input.right_mps)>kFrozenWheelNoiseMps)right_position_mm_+=input.right_mps*1000*motion_dt;
+    }
     // 仅冻结图的运动检查：200ms平滑、0.2度/秒近零带，再按正负积分。
     // 不把静止时正负1度/秒噪声整流成持续转动；执行器/转向反馈仍用原始校正样本。
     if(input.imu_valid && std::isfinite(input.gyro_z_dps) && motion_dt>0) {
         motion_filtered_yaw_+=motion_dt/(.2+motion_dt)*(input.gyro_z_dps-motion_filtered_yaw_);
         if(std::abs(motion_filtered_yaw_)>.2)motion_deg_+=motion_filtered_yaw_*motion_dt;
     }
-    const bool wheels_moved=motion_mm_>=1 || std::abs(input.left_mps)>.01 || std::abs(input.right_mps)>.01;
+    const bool wheels_moved=std::abs(left_position_mm_-motion_left_mm_)>=kStationaryWheelToleranceMm ||
+        std::abs(right_position_mm_-motion_right_mm_)>=kStationaryWheelToleranceMm;
     const bool yaw_moved=std::abs(motion_deg_)>=.5 || std::abs(motion_filtered_yaw_)>1;
     if(wheels_moved || yaw_moved) {
         ++motion_epoch_;motion_source_=wheels_moved?MotionSource::Encoder:MotionSource::Gyro;
-        motion_mm_=motion_deg_=0;
+        motion_ns_=now;
+        if(wheels_moved) {motion_left_mm_=left_position_mm_;motion_right_mm_=right_position_mm_;}
+        if(yaw_moved) {++gyro_motion_epoch_;motion_deg_=0;}
     }
     auto effective=input;
     effective.board_route.valid=input.board_route.valid && armed_ && board_;

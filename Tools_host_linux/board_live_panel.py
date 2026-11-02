@@ -281,6 +281,8 @@ class BoardLivePanel(QWidget):
             "busy":"请先停止其他电机控制模式","ring_timeout":"调试心跳超时，已停车",
         }.get(data["reason"],data["reason"])
         self.drive_label.setText(f"板端：{state} · 基础目标 {data['speed_mps']:.3f}米/秒 · PWM {data['left_pwm']}/{data['right_pwm']}")
+        if all(type(data.get(k)) in (int,float) and math.isfinite(data[k]) for k in ("left_mps","right_mps")):
+            self.drive_label.setText(self.drive_label.text()+f" · 实测轮速 L/R {data['left_mps']:+.4f}/{data['right_mps']:+.4f}米/秒")
         if data.get("yaw_valid") is True and type(data.get("yaw_dps")) in (int,float) and math.isfinite(data["yaw_dps"]):
             self.drive_label.setText(self.drive_label.text()+f" · Z角速度 {data['yaw_dps']:+.1f}°/秒")
 
