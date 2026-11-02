@@ -239,12 +239,37 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(self.http.requests,1)
         self.panel.stop();self.assertIsNone(self.panel.plan_canvas._image)
 
+    def test_point_selection_page_has_live_reference_before_freeze(self):
+        self.connect();self.panel.plan_mode.setCurrentIndex(2);self.panel.apply()
+        self.wait(lambda:self.panel.applied and self.panel.applied["plan_mode"]==2 and self.panel.overlay is not None)
+        self.panel.views.setCurrentWidget(self.panel.click_canvas)
+        self.assertIsNotNone(self.panel.click_canvas._image,"实时画面正常，但点选页冻结前仍为空白")
+        self.assertIsNone(self.panel.snapshot)
+        self.panel.click_point(80,80);self.assertEqual(self.panel.click_points,[])
+        self.assertNotIn("BYPASS_CAPTURE",self.debug.commands)
+        self.assertEqual(self.http.requests,1)
+
+    def test_freeze_failure_stays_visible_after_next_frame(self):
+        self.connect();self.panel.plan_mode.setCurrentIndex(2);self.panel.apply()
+        self.wait(lambda:self.panel.applied and self.panel.applied["plan_mode"]==2)
+        self.panel.line("ERR capture_needs_fresh_stopped_target_at_row")
+        frame=self.panel.last_frame
+        self.wait(lambda:self.panel.last_frame>frame)
+        self.assertIn("保持车辆静止",self.panel.status.text(),"冻结失败被普通帧刷新覆盖")
+        self.assertIsNotNone(self.panel.click_canvas._image)
+        self.assertIsNone(self.panel.snapshot)
+        self.assertFalse(self.panel.points_button.isEnabled())
+
     def test_ipm_freeze_four_clicks_apply_manual_start_and_one_feed(self):
         self.connect();self.panel.plan_mode.setCurrentIndex(2);self.panel.apply()
         self.wait(lambda:self.panel.applied and self.panel.applied["plan_mode"]==2)
         self.assertFalse(self.panel.start_button.isEnabled())
         self.wait(lambda:self.panel.capture_button.isEnabled());self.panel.capture()
         self.wait(lambda:self.panel.snapshot is not None)
+        self.assertEqual((self.panel.click_canvas._image.width(),self.panel.click_canvas._image.height()),(400,400))
+        frame=self.panel.last_frame
+        self.wait(lambda:self.panel.last_frame>frame)
+        self.assertEqual((self.panel.click_canvas._image.width(),self.panel.click_canvas._image.height()),(400,400),"后续实时帧覆盖了冻结的逆透视图")
         canvas=self.panel.click_canvas
         for x,y in [(200,360),(100,260),(100,130),(200,60)]:
             pm=canvas.pixmap();left=(canvas.width()-pm.width())/2;top=(canvas.height()-pm.height())/2

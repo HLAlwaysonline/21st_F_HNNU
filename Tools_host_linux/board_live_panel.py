@@ -68,7 +68,7 @@ class BoardLivePanel(QWidget):
         self._owns_connection=False;self.ready=False;self.pending=False;self.poll_pending=False;self.drive_pending=False
         self.buffer=bytearray();self.revision=0;self.applied=None;self.last_info=None;self.drive=None
         self.sequence=0;self.last_frame=-1;self.frame_at=self.image_at=0.;self.sent_at=self.connected_at=0.
-        self.snapshot=None;self.click_points=[];self.frozen_image=None
+        self.snapshot=None;self.click_points=[];self.frozen_image=None;self.operation_error=""
         self.overlay=None;self.writer=None;self.log=None;self.recorded=0;self.record_size=None
         layout=QVBoxLayout(self)
         note=QLabel("板端独立绕障调试：接管调试画面后暂停主窗口与环岛取流。连接不会启动巡航。\n"
@@ -94,6 +94,7 @@ class BoardLivePanel(QWidget):
         self.plan_canvas=canvas_class("选择四点路径预览，等待底座到指定行")
         self.click_canvas=canvas_class("停车冻结逆透视图，再依次点选P0、P1、P2、P3")
         self.click_canvas.clicked.connect(self.click_point)
+        self.click_canvas.setToolTip("冻结前显示实时参考画面；冻结成功后显示逆透视图，才可点选P0～P3")
         self.views.addTab(self.canvas,"实时画面");self.views.addTab(self.plan_canvas,"四点示意（非实车定位）");self.views.addTab(self.click_canvas,"逆透视点选")
         left.addWidget(self.views,1)
         self.plan_label=QLabel("四点：尚未生成");self.plan_label.setWordWrap(True);left.addWidget(self.plan_label)
@@ -181,7 +182,7 @@ class BoardLivePanel(QWidget):
         self.socket.write((command+"\n").encode("ascii"))
         # 只读查询不锁住操作按钮；查询回复也不能确认正在进行的参数/巡航操作。
         if command=="BYPASS_GET":self.poll_pending=True
-        else:self.pending=True
+        else:self.pending=True;self.operation_error=""
         self.sent_at=time.monotonic()
 
     def apply(self):
@@ -225,7 +226,8 @@ class BoardLivePanel(QWidget):
     def capture(self):
         if not self.capture_button.isEnabled():return
         self.stop_recording();self.snapshot=None;self.click_points=[];self.frozen_image=None
-        self.click_canvas.set_frame(None);self.last_info=None
+        self.click_canvas.set_frame(self.overlay);self.last_info=None
+        self.plan_label.setText("正在获取冻结的逆透视图；此时显示的实时参考画面不可点选")
         self.send("BYPASS_CAPTURE");self.controls()
 
     def click_point(self,x,y):
@@ -297,7 +299,8 @@ class BoardLivePanel(QWidget):
                 "end_tangent_missing":"P3附近缺少完整道路，请选择边界清晰的回归点",
                 "route_geometry":"点间距离不符合当前模块范围，请重新选择",
                 "capture_stopped_mode2_required":"请先停车，并应用逆透视点选模式"}
-            self.status.setText("板端拒绝："+reasons.get(line[4:],line[4:])+"；修正后重试")
+            self.operation_error="板端拒绝："+reasons.get(line[4:],line[4:])+"；修正后重试"
+            self.status.setText(self.operation_error)
             self.controls();return
         if line.startswith("ERR "):
             self.stop();self.status.setText("板端拒绝请求："+line+"；旧main需要更新，二档需已标定");return
@@ -308,17 +311,19 @@ class BoardLivePanel(QWidget):
             encoded=bytes.fromhex(data["bits_hex"])
             if len(encoded)!=20000:raise ValueError("冻结逆透视图无效")
             image=cv2.cvtColor(np.unpackbits(np.frombuffer(encoded,np.uint8)).reshape(400,400)*255,cv2.COLOR_GRAY2BGR)
-            self.snapshot=data;self.click_points=[];self.frozen_image=image
+            self.snapshot=data;self.click_points=[];self.frozen_image=image;self.operation_error=""
             self.click_canvas.set_frame(image);self.views.setCurrentWidget(self.click_canvas)
+            self.plan_label.setText("逆透视图已冻结，现在可依次点选P0、P1、P2、P3；冻结后不要移动车辆")
             self.click_label.setText("已冻结，依次点选P0→P1→P2→P3。P0为车轴前27厘米的中心线点；P3选回白色赛道。")
         elif line.startswith("BYPASS_CONFIG 3 "):
             data=json.loads(line[16:]);v=checked_values(data["values"])
             if type(data["revision"]) is not int or data["revision"]<1:raise ValueError("版本无效")
             opening=not self.ready
+            self.operation_error=""
             self.revision=data["revision"];self.applied=None;self.last_info=None
             self.sequence=0 if opening else self.stream.latest(self.sequence)[0]
             self.image_at=self.frame_at=0.;self.overlay=None;self.canvas.set_frame(None)
-            self.plan_canvas.set_frame(None);self.plan_label.setText("等待本帧四点路径")
+            self.plan_canvas.set_frame(None);self.plan_label.setText("冻结前显示实时参考画面，暂不可点选；请停车后点击右侧冻结按钮" if v["plan_mode"]==2 and self.snapshot is None else "等待本帧四点路径")
             for k,s in self.spins.items():s.setValue(v[k])
             self.direction.setCurrentIndex(v["right"]);self.plan_mode.setCurrentIndex(v["plan_mode"]);self.ready=True;self.drive_state(data["drive"])
             if opening:self.views.setCurrentWidget(self.canvas);self.stream.start(f"http://{self.host}:{self.image_port}/stream")
@@ -355,7 +360,8 @@ class BoardLivePanel(QWidget):
             else:self.stage_label.setText(("视觉观察阶段（不代表到点）：" if v["plan_mode"] else "板端阶段：")+STAGES[data["stage"]])
             self.result_label.setText(f"锁定目标 {data['target_id']} · 路线 {'有效' if data['valid'] else '无效'} · 偏差 {data['deviation']:+.1f}像素\n"
                 f"{REASONS.get(data['reason'],data['reason'])} · {ROUTE_REASONS.get(data['route_reason'],data['route_reason'])}")
-            self.status.setText(f"板端帧 {data['frame']} · 参数版本 {self.revision} · 主窗口取流已暂停")
+            status=f"板端帧 {data['frame']} · 参数版本 {self.revision} · 主窗口取流已暂停"
+            self.status.setText(status+(" · "+self.operation_error if self.operation_error else ""))
         elif line!="BYPASS_CLOSED 3":raise ValueError("板端程序版本不匹配，请更新本轮main并重启上位机")
         self.controls()
 
@@ -369,6 +375,7 @@ class BoardLivePanel(QWidget):
             image=cv2.imdecode(np.frombuffer(jpeg,np.uint8),cv2.IMREAD_COLOR)
             if image is not None and image.shape[:2]==(120,160):
                 self.sequence=sequence;self.overlay=image;self.image_at=now;self.canvas.set_frame(image)
+                if self.plan_mode.currentIndex()==2 and self.snapshot is None:self.click_canvas.set_frame(image)
                 self.write_recording(image)
         if self.ready and ((self.frame_at and now-self.frame_at>.5) or (self.image_at and now-self.image_at>.5)):
             self.stop_recording()
@@ -417,7 +424,7 @@ class BoardLivePanel(QWidget):
         self.socket.abort();self.stream.stop();self.stop_recording()
         self.buffer.clear();self.pending=self.poll_pending=self.drive_pending=False;self.applied=self.last_info=self.drive=None
         self.sequence=0;self.last_frame=-1;self.frame_at=self.image_at=0.;self.overlay=None
-        self.snapshot=None;self.click_points=[];self.frozen_image=None;self.click_canvas.set_frame(None)
+        self.snapshot=None;self.click_points=[];self.frozen_image=None;self.operation_error="";self.click_canvas.set_frame(None)
         self.plan_canvas.set_frame(None);self.plan_label.setText("四点：已停止")
         self.canvas.set_frame(None);self.stage_label.setText("板端阶段：—");self.result_label.setText("调试已停止")
         self.drive_label.setText("已断开；重新连接不会自动巡航");self.controls()
