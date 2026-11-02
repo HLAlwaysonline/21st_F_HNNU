@@ -1,4 +1,5 @@
 #include "vision.hpp"
+#include "vision_preview.hpp"
 #include "vision_main_path.hpp"
 #include "vision_debug_server.hpp"
 #include "vision_binary_capture.hpp"
@@ -130,6 +131,7 @@ bool stream_gray_http(void (*on_frame)(),
                         if(debug_stream.has_clients()) {
                             cv::Mat overlay;cv::cvtColor(binary,overlay,cv::COLOR_GRAY2BGR);
                             draw_board_live(overlay,result,board_request.tuning);
+                            draw_birdseye_inset(overlay,upright,ground_H,roi);
                             if(!debug_stream.push_frame(overlay,75))return false;
                         }
                     }
@@ -149,6 +151,7 @@ bool stream_gray_http(void (*on_frame)(),
                         {
                             cv::Mat overlay;cv::cvtColor(binary,overlay,cv::COLOR_GRAY2BGR);
                             draw_ring_debug(overlay,result);
+                            draw_birdseye_inset(overlay,upright,ground_H,roi);
                             if(!debug_stream.push_frame(overlay,75))return false;
                         }
                         if(!raw_server.push_frame(upright,80))return false;
@@ -224,6 +227,7 @@ bool stream_gray_http(void (*on_frame)(),
                         cv::putText(cropped_overlay, deviation + " F" + std::to_string(diagnostic.frame),
                             {3, cropped_overlay.rows-3},
                             cv::FONT_HERSHEY_SIMPLEX, 0.3, cv::Scalar(255, 255, 255), 1);
+                        draw_birdseye_inset(cropped_overlay,upright,ground_H,roi);
                         if (!debug_stream.push_frame(cropped_overlay, 75))
                         {
                             std::cerr << "[vision] debug image push failed\n";
