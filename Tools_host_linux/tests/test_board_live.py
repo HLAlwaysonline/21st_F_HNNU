@@ -30,7 +30,7 @@ class DebugHandler(socketserver.StreamRequestHandler):
             elif cmd=="BYPASS_GET":
                 if not s.freeze:s.frame+=1
                 result="BYPASS 1 "+json.dumps(dict(source="board",frame=s.frame,timestamp_ms=123456,
-                    stage=1,phase="APPROACH",reason="BASE_CONFIRMED",route_reason="BYPASS_LEFT",
+                    stage=1,phase="APPROACH",reason="BASE_CONFIRMED",route_reason=s.route_reason,
                     target_id=1,observed=True,confirmed=True,valid=s.valid,deviation=-12.,target_y=55,
                     center_points=32,revision=s.revision+(1 if s.bad_revision else 0),
                     values=s.values,drive=self.drive()))
@@ -64,8 +64,10 @@ class LiveTests(unittest.TestCase):
     def setUp(self):
         self.debug=socketserver.ThreadingTCPServer(("127.0.0.1",0),DebugHandler);self.debug.daemon_threads=True
         self.debug.commands=[];self.debug.old=False;self.debug.running=False;self.debug.powered=True
-        self.debug.freeze=False;self.debug.valid=True;self.debug.bad_revision=False;self.debug.frame=1;self.debug.revision=1
+        self.debug.freeze=False;self.debug.valid=True;self.debug.route_reason="BYPASS_LEFT"
+        self.debug.bad_revision=False;self.debug.frame=1;self.debug.revision=1
         self.debug.values={k:v for k,_,_,_,v in LIVE_PARAMETERS};self.debug.values["right"]=0
+        self.debug.values["vehicle_width_mm"]=160  # 模拟服务的有效路线条件，不代表实车尺寸。
         self.http=ThreadingHTTPServer(("127.0.0.1",0),ImageHandler);self.http.daemon_threads=True
         self.http.stopping=False;self.http.requests=0
         image=np.zeros((120,160,3),np.uint8);image[25:93,25:135]=255
@@ -127,6 +129,51 @@ class LiveTests(unittest.TestCase):
         self.panel.apply();self.wait(lambda:self.panel.applied and self.panel.applied["vehicle_width_mm"]==180)
         self.assertGreater(self.panel.revision,1)
         self.wait(lambda:self.panel.start_button.isEnabled(),"等待新版参数对应的新图像")
+
+    def test_poll_does_not_disable_apply_or_start_between_replies(self):
+        self.connect();self.panel.timer.stop()
+        self.wait(lambda:not self.panel.pending)
+        for _ in range(3):
+            self.panel.poll()  # 请求已发出，但Qt尚未处理板端回复。
+            self.assertTrue(self.panel.apply_button.isEnabled(),"只读轮询使重置按钮变灰")
+            self.assertTrue(self.panel.start_button.isEnabled(),"只读轮询使启动按钮变灰")
+            self.wait(lambda:not self.panel.poll_pending)
+        self.panel.spins["vehicle_width_mm"].setValue(180)
+        self.panel.poll();QTest.mouseClick(self.panel.apply_button,Qt.LeftButton)
+        self.assertTrue(self.panel.pending,"轮询期间的参数点击应立即发送并等待确认")
+        self.wait(lambda:self.panel.revision==2)
+        self.panel.timer.start()
+        self.wait(lambda:self.panel.applied and self.panel.applied["vehicle_width_mm"]==180)
+        self.assertEqual(sum(c.startswith("BYPASS_SET 1 ") for c in self.debug.commands),1)
+
+    def test_poll_reply_does_not_acknowledge_a_parameter_write(self):
+        self.connect();self.panel.timer.stop()
+        self.wait(lambda:not self.panel.pending)
+        old_result=dict(self.panel.last_info)
+        self.panel.poll();self.panel.spins["vehicle_width_mm"].setValue(180)
+        self.panel.apply()
+        self.panel.line("BYPASS 1 "+json.dumps(old_result))
+        self.assertTrue(self.panel.pending,"旧轮询回复不能解除参数写入等待")
+        self.assertFalse(self.panel.apply_button.isEnabled())
+        self.assertFalse(self.panel.start_button.isEnabled())
+
+    def test_width_rejection_is_visible_and_apply_remains_clickable(self):
+        self.debug.values["vehicle_width_mm"]=0;self.debug.valid=False
+        self.debug.route_reason="VEHICLE_WIDTH_REQUIRED";self.panel.connect_source()
+        self.wait(lambda:"车宽未标定" in self.panel.start_hint.text() and self.panel.overlay is not None)
+        self.panel.timer.stop();self.wait(lambda:not self.panel.pending and not self.panel.poll_pending)
+        self.panel.poll();QTest.mouseClick(self.panel.start_button,Qt.LeftButton)
+        self.assertNotIn("BYPASS_CRUISE 1",self.debug.commands)
+        self.panel.spins["vehicle_width_mm"].setValue(180)
+        QTest.mouseClick(self.panel.apply_button,Qt.LeftButton)
+        self.wait(lambda:self.panel.revision==2)
+        self.assertFalse(self.panel.start_button.isEnabled(),"参数确认不能代替新路线证据")
+        self.debug.valid=True;self.debug.route_reason="BYPASS_LEFT";self.panel.timer.start()
+        self.wait(lambda:self.panel.start_button.isEnabled())
+        self.panel.timer.stop();self.wait(lambda:not self.panel.poll_pending)
+        self.panel.poll();QTest.mouseClick(self.panel.start_button,Qt.LeftButton)
+        self.wait(lambda:self.debug.running and not self.panel.drive_pending)
+        self.assertIn("BYPASS_CRUISE 1",self.debug.commands)
 
     def test_hide_stops_cruise_and_reconnect_does_not_resume(self):
         self.start();self.panel.hide();self.wait(lambda:not self.debug.running)

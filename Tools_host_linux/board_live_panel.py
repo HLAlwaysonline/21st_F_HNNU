@@ -51,7 +51,7 @@ class BoardLivePanel(QWidget):
         self.socket.disconnected.connect(self.disconnected)
         self.socket.errorOccurred.connect(self.error)
         self.timer=QTimer(self);self.timer.setInterval(100);self.timer.timeout.connect(self.poll)
-        self._owns_connection=False;self.ready=False;self.pending=False;self.drive_pending=False
+        self._owns_connection=False;self.ready=False;self.pending=False;self.poll_pending=False;self.drive_pending=False
         self.buffer=bytearray();self.revision=0;self.applied=None;self.last_info=None;self.drive=None
         self.sequence=0;self.last_frame=-1;self.frame_at=self.image_at=0.;self.sent_at=self.connected_at=0.
         self.overlay=None;self.writer=None;self.log=None;self.recorded=0;self.record_size=None
@@ -71,6 +71,7 @@ class BoardLivePanel(QWidget):
         self.record_button=QPushButton("录制实时画面");self.record_button.clicked.connect(self.toggle_recording)
         for w in (self.start_button,self.stop_button,self.record_button):actions.addWidget(w)
         layout.addLayout(actions)
+        self.start_hint=QLabel();self.start_hint.setWordWrap(True);layout.addWidget(self.start_hint)
         self.record_label=QLabel("录像：未录制");self.record_label.setWordWrap(True);layout.addWidget(self.record_label)
         self.drive_label=QLabel("等待板端巡航能力和已应用档位回读");self.drive_label.setWordWrap(True);layout.addWidget(self.drive_label)
         body=QHBoxLayout();left=QVBoxLayout();self.stage_label=QLabel("板端阶段：—");left.addWidget(self.stage_label)
@@ -106,6 +107,18 @@ class BoardLivePanel(QWidget):
         self.record_button.setEnabled(self.writer is not None or self.ready and self.overlay is not None and now-self.image_at<.5)
         self.apply_button.setEnabled(self.ready and not running and not self.drive_pending and not self.pending)
         for w in (*self.spins.values(),self.direction):w.setEnabled(not running and not self.drive_pending)
+        if not self.ready:reason="请先连接实时绕障画面"
+        elif self.pending or self.drive_pending:reason="等待板端确认操作"
+        elif running:reason="绕障巡航运行中"
+        elif not self.last_info:reason="等待当前参数对应的板端新帧"
+        elif self.applied!=self.values():reason="参数已修改，请应用到板端并重置状态"
+        elif not self.last_info["valid"]:
+            route=self.last_info["route_reason"];reason="禁止启动："+ROUTE_REASONS.get(route,route)
+        elif now-self.frame_at>=.5 or now-self.image_at>=.5:reason="禁止启动：等待新鲜的板端状态和实时画面"
+        elif not drive.get("supported"):reason="禁止启动：板端不支持绕障巡航"
+        elif not drive.get("powered"):reason="禁止启动：板端当前为无动力联调模式"
+        else:reason="路线有效，可手动启动绕障巡航"
+        self.start_hint.setText(reason);self.start_button.setToolTip(reason)
 
     def dirty(self,*_):
         if self.drive and self.drive["running"]:self.stop_cruise()
@@ -122,7 +135,11 @@ class BoardLivePanel(QWidget):
         self.timer.start();self.status.setText("正在连接独立绕障调试；主窗口图像已暂停")
 
     def send(self,command):
-        self.socket.write((command+"\n").encode("ascii"));self.pending=True;self.sent_at=time.monotonic()
+        self.socket.write((command+"\n").encode("ascii"))
+        # 只读查询不锁住操作按钮；查询回复也不能确认正在进行的参数/巡航操作。
+        if command=="BYPASS_GET":self.poll_pending=True
+        else:self.pending=True
+        self.sent_at=time.monotonic()
 
     def apply(self):
         if not self.apply_button.isEnabled():return
@@ -171,7 +188,8 @@ class BoardLivePanel(QWidget):
 
     def line(self,line):
         if line=="BOARDVISION 5":return
-        self.pending=False
+        if line.startswith("BYPASS 1 ") or line=="BYPASS_WAIT 1":self.poll_pending=False
+        else:self.pending=False
         if line.startswith("ERR "):
             self.stop();self.status.setText("板端拒绝请求："+line+"；旧main需要更新，二档需已标定");return
         if line.startswith("BYPASS_CONFIG 1 "):
@@ -207,9 +225,9 @@ class BoardLivePanel(QWidget):
 
     def poll(self):
         now=time.monotonic()
-        if self.pending and now-self.sent_at>3 or not self.ready and now-self.connected_at>3:
+        if (self.pending or self.poll_pending) and now-self.sent_at>3 or not self.ready and now-self.connected_at>3:
             self.stop();self.status.setText("绕障连接超时，已停止");return
-        if self.ready and not self.pending:self.send("BYPASS_GET")
+        if self.ready and not self.pending and not self.poll_pending:self.send("BYPASS_GET")
         sequence,jpeg,_=self.stream.latest(self.sequence)
         if jpeg is not None and self.ready and self.last_info:
             image=cv2.imdecode(np.frombuffer(jpeg,np.uint8),cv2.IMREAD_COLOR)
@@ -261,7 +279,7 @@ class BoardLivePanel(QWidget):
         if self.socket.state()==QAbstractSocket.ConnectedState:
             self.socket.write(b"BYPASS_CLOSE\n");self.socket.flush()
         self.socket.abort();self.stream.stop();self.stop_recording()
-        self.buffer.clear();self.pending=self.drive_pending=False;self.applied=self.last_info=self.drive=None
+        self.buffer.clear();self.pending=self.poll_pending=self.drive_pending=False;self.applied=self.last_info=self.drive=None
         self.sequence=0;self.last_frame=-1;self.frame_at=self.image_at=0.;self.overlay=None
         self.canvas.set_frame(None);self.stage_label.setText("板端阶段：—");self.result_label.setText("调试已停止")
         self.drive_label.setText("已断开；重新连接不会自动巡航");self.controls()
