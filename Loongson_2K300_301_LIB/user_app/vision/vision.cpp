@@ -21,7 +21,7 @@ bool stream_gray_http(void (*on_frame)(),
     const std::function<void(const VisionResult&)>& on_result,
     const std::function<cruise::MotorState()>& motor_read,
     const std::function<void(const cv::Mat&)>& binary_preview,
-    const cruise::RingDriveCommand& ring_drive)
+    const cruise::RingDriveCommand& ring_drive,const cruise::RingDriveCommand& board_drive)
     {
         try
         {
@@ -35,7 +35,7 @@ bool stream_gray_http(void (*on_frame)(),
                 << " driver_reported=" << camera.get_camera_width() << 'x' << camera.get_camera_height()
                 << '@' << camera.get_camera_fps() << " stream_target_fps=" << kStreamFps << '\n';
             lq_http_image_server raw_server(8080), debug_stream(8081);
-            DebugServer debug_control(ls_system_running, "", motor_read,ring_drive);
+            DebugServer debug_control(ls_system_running, "", motor_read,ring_drive,board_drive);
             debug_control.publish_camera(0, kCameraFps, camera.get_camera_fps(), true);
             if (!raw_server.is_running() || !debug_stream.is_running() || !debug_control.start())
             {
@@ -44,6 +44,8 @@ bool stream_gray_http(void (*on_frame)(),
             }
             MainPathProcessor main_path;
             RingDebugProcessor ring_debug;
+            BoardLiveProcessor board_debug;
+            unsigned board_revision=0;bool was_board_debug=false;
             unsigned ring_revision=0;
             bool was_ring_debug=false;
             DebugConfig previous_config = debug_control.config();
@@ -91,7 +93,12 @@ bool stream_gray_http(void (*on_frame)(),
                 if (on_frame) on_frame();
 
                 const auto ring_request=debug_control.ring_request();
-                const DebugConfig config = ring_request.active?ring_request.config:debug_control.config();
+                const auto board_request=debug_control.board_request();
+                if(board_request.active!=was_board_debug || (board_request.active && board_request.revision!=board_revision)) {
+                    board_debug.reset();main_path.reset();ring_debug.reset();
+                    board_revision=board_request.revision;was_board_debug=board_request.active;
+                }
+                const DebugConfig config = board_request.active?board_request.config:ring_request.active?ring_request.config:debug_control.config();
                 if(ring_request.active!=was_ring_debug ||
                     (ring_request.active && ring_revision!=ring_request.revision))
                 {
@@ -112,6 +119,22 @@ bool stream_gray_http(void (*on_frame)(),
                 const auto roi = processing_roi(upright.size(), config);
                 const double threshold = threshold_frame(upright, config, binary);
                 if (binary_preview) binary_preview(binary); // 只读显示；不改变识别输入/结果。
+                if(board_request.active)
+                {
+                    const auto result=board_debug.update(binary,config,board_request.tuning,ground_H,
+                        ground_inverse,frame_number+1,timestamp_ms,roi.y);
+                    if(on_result)on_result(debug_control.board_path(result,board_request.revision));
+                    if(stream_cadence.due(timestamp_ns)) {
+                        debug_control.publish_board(result,board_request.revision);
+                        if(!raw_server.push_binary(binary))return false;
+                        if(debug_stream.has_clients()) {
+                            cv::Mat overlay;cv::cvtColor(binary,overlay,cv::COLOR_GRAY2BGR);
+                            draw_board_live(overlay,result,board_request.tuning);
+                            if(!debug_stream.push_frame(overlay,75))return false;
+                        }
+                    }
+                    ++frame_number;continue; // 独立绕障支路不执行普通、十字或环岛处理。
+                }
                 if(ring_request.active)
                 {
                     const auto result=ring_debug.update(binary,config,ring_request.tuning,ground_H,

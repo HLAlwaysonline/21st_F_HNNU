@@ -565,6 +565,7 @@ class VisionHost(QMainWindow):
         self.teleop_dock.show_controls(self.url_edit.text().strip())
 
     def _workspace_changed(self, index: int) -> None:
+        if getattr(self,"_bypass_live_active",False):return
         if self.recording is not None:
             self._stop_recording()
         self.teleop_dock.hide_controls()
@@ -826,6 +827,7 @@ class VisionHost(QMainWindow):
         self._load_frame(frame)
 
     def connect_board_binary(self) -> None:
+        if getattr(self,"_bypass_live_active",False):return
         address = self.url_edit.text().strip()
         try:
             parsed = urlparse(address if "://" in address else "http://" + address)
@@ -858,6 +860,7 @@ class VisionHost(QMainWindow):
         self.camera_settings_button.hide()
 
     def connect_stream(self) -> None:
+        if getattr(self,"_bypass_live_active",False):return
         address = self.url_edit.text().strip()
         if urlparse(address).path == "/binary.pgm" and self.workspace_tabs.currentIndex() != 0:
             self.connect_board_binary()
@@ -1299,11 +1302,38 @@ class VisionHost(QMainWindow):
         from board_debug_dialog import BoardDebugDialog
         if not hasattr(self, "board_bypass_dialog"):
             self.board_bypass_dialog = BoardDebugDialog(FrameCanvas, self)
+            self.board_bypass_dialog.live.connection_active.connect(self._bypass_connection_active)
+        if not self.board_bypass_dialog.live._owns_connection:
+            self.board_bypass_dialog.live.host_edit.setText(
+                self.board_debug_dialog.host_edit.text() or self.url_edit.text())
         self.board_bypass_dialog.show()
         self.board_bypass_dialog.raise_()
         self.board_bypass_dialog.activateWindow()
 
+    def _bypass_connection_active(self,active: bool) -> None:
+        self._bypass_live_active=active
+        if active:
+            if hasattr(self,"ring_debug_dialog"):self.ring_debug_dialog.stop()
+            self._stop_previous_source()
+            self.binary_stream.stop()
+            self.source_mode=None
+            self.stream_timer.stop()
+            self.teleop_dock.hide_controls()
+            self._clear_display()
+            self.board_debug_dialog.canvas.set_frame(None)
+            self.source_label.setText("来源：绕障窗口独占实时画面；主窗口取流已停止")
+            self.board_debug_dialog.status_label.setText("绕障调试中，普通扫线图像与诊断已断开")
+        elif not getattr(self,"_closing",False):
+            self.stream_timer.start(33)
+            self.source_label.setText("来源：绕障调试已结束；需要时手动重新连接主画面")
+        self.workspace_tabs.setEnabled(not active)
+        for widget in (self.open_image_button,self.open_video_button,self.demo_button,self.url_edit,
+            self.connect_button,self.binary_button,self.disconnect_button,self.camera_settings_button,
+            self.record_button):
+            widget.setEnabled(not active)
+
     def show_ring_debug(self) -> None:
+        if hasattr(self,"board_bypass_dialog"):self.board_bypass_dialog.live.stop()
         from ring_debug_dialog import RingDebugDialog
         if not hasattr(self, "ring_debug_dialog"):
             self.ring_debug_dialog = RingDebugDialog(FrameCanvas, self)
@@ -1320,12 +1350,13 @@ class VisionHost(QMainWindow):
     def _ring_connection_active(self, active: bool) -> None:
         # 8091为现有单客户端接口，窗口之间交接诊断连接，不操作遥控/动力连接。
         if active:
+            if hasattr(self,"board_bypass_dialog"):self.board_bypass_dialog.live.stop()
             self._ring_restore_board = self.board_debug_dialog._want_connection
             self.board_debug_dialog.disconnect_board()
             self.board_debug_dialog.status_label.setText("普通扫线已让出连接，正在进行板端环岛调试。")
         elif getattr(self, "_ring_restore_board", False):
             self._ring_restore_board = False
-            if not getattr(self, "_closing", False):
+            if not getattr(self, "_closing", False) and not getattr(self,"_bypass_live_active",False):
                 self.board_debug_dialog.connect_board()
                 self.board_debug_dialog._initial_state = False  # 保留普通参数区尚未应用的编辑。
 

@@ -42,7 +42,7 @@ RingArcTarget sample_ring_arc_target(const cv::Mat& binary,
 GuidancePath make_normal_guidance(const cv::Mat& binary, const StartLine& start,
     const BorderTrace& segment, bool left_side, const cv::Mat& image_to_ground,
     const cv::Mat& ground_to_image, const DebugConfig& config,
-    std::uint64_t frame, std::uint64_t timestamp_ms, int top_y);
+    std::uint64_t frame, std::uint64_t timestamp_ms, int top_y,float road_width_mm=445.0f);
 
 // 本帧中线末段拟合方向；白区允许时续到前瞻，否则仅输出方向等效偏差。
 // 方向兜底不画虚假交点、不续期可靠视觉；控制统一按预测处理。

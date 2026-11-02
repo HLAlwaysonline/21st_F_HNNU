@@ -1,0 +1,192 @@
+"""Actual localhost TCP + MJPEG, GUI ownership, cruise lifecycle and decoded AVI checks."""
+import os
+os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+import sys,json,time,socketserver,threading,tempfile,unittest
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+import cv2,numpy as np
+from PySide6.QtWidgets import QApplication
+from PySide6.QtTest import QTest
+from PySide6.QtCore import Qt
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from app import FrameCanvas,VisionHost
+from board_live_panel import BoardLivePanel,LIVE_PARAMETERS,DATA
+
+class DebugHandler(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.wfile.write(b"BOARDVISION 5\n")
+        for raw in self.rfile:
+            cmd=raw.decode().strip();s=self.server;s.commands.append(cmd)
+            if cmd=="BYPASS_OPEN":
+                s.running=False
+                result="ERR syntax" if s.old else self.config()
+            elif cmd=="BYPASS_CLOSE":
+                s.running=False;result="BYPASS_CLOSED 1"
+            elif cmd.startswith("BYPASS_CRUISE "):
+                s.running=cmd.endswith(" 1");result="BYPASS_DRIVE 1 "+json.dumps(self.drive())
+            elif cmd.startswith("BYPASS_SET 1 "):
+                values=list(map(int,cmd[13:].split()));s.values=dict(zip(s.values,values));s.revision+=1;result=self.config()
+            elif cmd=="BYPASS_GET":
+                if not s.freeze:s.frame+=1
+                result="BYPASS 1 "+json.dumps(dict(source="board",frame=s.frame,timestamp_ms=123456,
+                    stage=1,phase="APPROACH",reason="BASE_CONFIRMED",route_reason="BYPASS_LEFT",
+                    target_id=1,observed=True,confirmed=True,valid=s.valid,deviation=-12.,target_y=55,
+                    center_points=32,revision=s.revision+(1 if s.bad_revision else 0),
+                    values=s.values,drive=self.drive()))
+            else:result="ERR syntax"
+            try:self.wfile.write((result+"\n").encode());self.wfile.flush()
+            except OSError:break
+        self.server.running=False
+    def drive(self):
+        s=self.server
+        return dict(supported=True,running=s.running,powered=s.powered,speed_mps=.3,reason="running" if s.running else "stopped",
+                    left_pwm=100 if s.running else 0,right_pwm=90 if s.running else 0,yaw_valid=True,yaw_dps=5.)
+    def config(self):
+        s=self.server
+        return "BYPASS_CONFIG 1 "+json.dumps(dict(revision=s.revision,values=s.values,drive=self.drive()))
+
+class ImageHandler(BaseHTTPRequestHandler):
+    def log_message(self,*_):pass
+    def do_GET(self):
+        self.server.requests+=1
+        self.send_response(200);self.send_header("Content-Type","multipart/x-mixed-replace; boundary=frame");self.end_headers()
+        try:
+            while not self.server.stopping:
+                data=self.server.jpeg
+                self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "+str(len(data)).encode()+b"\r\n\r\n"+data+b"\r\n")
+                self.wfile.flush();time.sleep(.04)
+        except (OSError,ConnectionError):pass
+
+class LiveTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
+    def setUp(self):
+        self.debug=socketserver.ThreadingTCPServer(("127.0.0.1",0),DebugHandler);self.debug.daemon_threads=True
+        self.debug.commands=[];self.debug.old=False;self.debug.running=False;self.debug.powered=True
+        self.debug.freeze=False;self.debug.valid=True;self.debug.bad_revision=False;self.debug.frame=1;self.debug.revision=1
+        self.debug.values={k:v for k,_,_,_,v in LIVE_PARAMETERS};self.debug.values["right"]=0
+        self.http=ThreadingHTTPServer(("127.0.0.1",0),ImageHandler);self.http.daemon_threads=True
+        self.http.stopping=False;self.http.requests=0
+        image=np.zeros((120,160,3),np.uint8);image[25:93,25:135]=255
+        image[45:50,65:85]=(0,255,0);ok,jpeg=cv2.imencode(".jpg",image);assert ok
+        self.http.jpeg=jpeg.tobytes()
+        for server in (self.debug,self.http):threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.panel=BoardLivePanel(FrameCanvas,debug_port=self.debug.server_address[1],image_port=self.http.server_address[1])
+        self.panel.show();self.panel.host_edit.setText("127.0.0.1")
+    def tearDown(self):
+        self.panel.stop();self.panel.close();self.http.stopping=True
+        self.debug.shutdown();self.debug.server_close();self.http.shutdown();self.http.server_close()
+    def wait(self,predicate,message="条件未就绪",timeout=2500):
+        start=time.monotonic()
+        while time.monotonic()-start<timeout/1000:
+            if predicate():return
+            QTest.qWait(20)
+        self.fail(message+"; "+self.panel.status.text())
+    def connect(self):
+        self.panel.connect_source();self.wait(lambda:self.panel.start_button.isEnabled(),"未收到可启动的真实实时画面")
+    def start(self):
+        self.connect();self.assertFalse(self.debug.running)
+        self.panel.start_cruise();self.wait(lambda:self.debug.running and not self.panel.drive_pending)
+
+    def test_live_uses_one_image_connection_no_automatic_cruise(self):
+        self.connect();self.assertIsNotNone(self.panel.canvas._image)
+        self.assertEqual(self.http.requests,1);self.assertFalse(self.debug.running)
+        self.assertNotIn("BYPASS_CRUISE 1",self.debug.commands)
+        self.panel.stop();self.wait(lambda:not self.debug.running)
+
+    def test_start_stop_invalid_frame_and_no_automatic_resume(self):
+        self.start();self.debug.valid=False
+        self.wait(lambda:self.panel.last_info and not self.panel.last_info["valid"])
+        self.assertFalse(self.panel.start_button.isEnabled())
+        # Board normally stops on its own invalid result; UI sends explicit stop on stale telemetry too.
+        self.debug.freeze=True
+        self.wait(lambda:not self.debug.running,timeout=1800)
+        self.debug.valid=True;self.debug.freeze=False
+        self.wait(lambda:not self.panel.drive_pending and self.panel.start_button.isEnabled())
+        self.assertFalse(self.debug.running)
+
+    def test_recording_decodes_and_stops_on_disconnect(self):
+        self.connect();DATA.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=DATA) as folder:
+            path=Path(folder)/"real-stream.avi";self.panel.start_recording(path)
+            self.wait(lambda:self.panel.recorded>=4);count=self.panel.recorded
+            self.panel.stop();self.assertIsNone(self.panel.writer);self.assertIsNone(self.panel.log)
+            cap=cv2.VideoCapture(str(path));frames=[]
+            while True:
+                ok,image=cap.read()
+                if not ok:break
+                frames.append(image)
+            cap.release();self.assertGreaterEqual(len(frames),count);self.assertEqual(frames[0].shape,(120,160,3))
+            lines=path.with_suffix(".jsonl").read_text().splitlines();self.assertEqual(len(lines),len(frames))
+            self.assertEqual(json.loads(lines[-1])["record_frame"],len(frames))
+
+    def test_parameter_apply_waits_for_new_revision(self):
+        self.connect();self.panel.spins["vehicle_width_mm"].setValue(180)
+        self.assertFalse(self.panel.start_button.isEnabled())
+        self.panel.apply();self.wait(lambda:self.panel.applied and self.panel.applied["vehicle_width_mm"]==180)
+        self.assertGreater(self.panel.revision,1)
+        self.wait(lambda:self.panel.start_button.isEnabled(),"等待新版参数对应的新图像")
+
+    def test_hide_stops_cruise_and_reconnect_does_not_resume(self):
+        self.start();self.panel.hide();self.wait(lambda:not self.debug.running)
+        self.assertFalse(self.panel._owns_connection);self.panel.show();self.connect()
+        self.assertFalse(self.debug.running)
+
+    def test_space_sends_explicit_stop(self):
+        self.start();self.panel.setFocus();QTest.keyClick(self.panel,Qt.Key_Space)
+        self.wait(lambda:not self.debug.running)
+        self.assertIn("BYPASS_CRUISE 0",self.debug.commands)
+
+    def test_switch_to_offline_stops_live_recording_and_cruise(self):
+        from board_debug_dialog import BoardDebugDialog
+        dialog=BoardDebugDialog(FrameCanvas);self.addCleanup(dialog.close);dialog.show()
+        panel=dialog.live;panel.debug_port=self.debug.server_address[1];panel.image_port=self.http.server_address[1]
+        panel.host_edit.setText("127.0.0.1");panel.connect_source()
+        self.wait(lambda:panel.start_button.isEnabled());panel.start_cruise()
+        self.wait(lambda:self.debug.running)
+        with tempfile.TemporaryDirectory(dir=DATA) as folder:
+            panel.start_recording(Path(folder)/"switch.avi");self.assertIsNotNone(panel.writer)
+            dialog.tabs.setCurrentIndex(1)
+            self.wait(lambda:not self.debug.running)
+            self.assertIsNone(panel.writer);self.assertFalse(panel._owns_connection)
+
+    def test_old_board_and_wrong_revision_are_refused(self):
+        self.debug.old=True;self.panel.connect_source()
+        self.wait(lambda:"拒绝" in self.panel.status.text())
+        self.assertFalse(self.panel._owns_connection);self.assertEqual(self.http.requests,0)
+        self.debug.old=False;self.debug.bad_revision=True;self.panel.connect_source()
+        self.wait(lambda:"无效" in self.panel.status.text());self.assertFalse(self.panel._owns_connection)
+        self.assertIsNone(self.panel.last_info)
+
+    def test_check_mode_cannot_start_powered_cruise(self):
+        self.debug.powered=False;self.panel.connect_source()
+        self.wait(lambda:self.panel.last_info is not None and self.panel.overlay is not None)
+        self.assertFalse(self.panel.start_button.isEnabled());self.panel.start_cruise()
+        self.assertNotIn("BYPASS_CRUISE 1",self.debug.commands)
+
+    def test_main_images_stop_and_do_not_resubscribe_until_manual_connect(self):
+        host=VisionHost();self.addCleanup(host.close);host.show_board_debug()
+        panel=host.board_bypass_dialog.live;panel.debug_port=self.debug.server_address[1];panel.image_port=self.http.server_address[1]
+        panel.host_edit.setText("127.0.0.1")
+        image=np.zeros((120,160,3),np.uint8)
+        host.raw_canvas.set_frame(image);host.board_debug_dialog.canvas.set_frame(image);host.source_mode="live"
+        with patch.object(host.stream,"stop") as stop_raw,patch.object(host.stream,"start") as start_raw:
+            panel.connect_source()
+            self.wait(lambda:panel.overlay is not None)
+            stop_raw.assert_called();self.assertFalse(host.stream_timer.isActive());self.assertFalse(host.workspace_tabs.isEnabled())
+            self.assertIsNone(host.raw_canvas._image);self.assertIsNone(host.board_debug_dialog.canvas._image)
+            host.connect_stream();start_raw.assert_not_called()
+            panel.stop();self.assertTrue(host.workspace_tabs.isEnabled());self.assertIsNone(host.source_mode)
+            start_raw.assert_not_called()
+
+    def test_existing_ring_window_takeover_releases_bypass(self):
+        host=VisionHost();self.addCleanup(host.close);host.show_board_debug()
+        panel=host.board_bypass_dialog.live;panel.debug_port=self.debug.server_address[1];panel.image_port=self.http.server_address[1]
+        panel.host_edit.setText("127.0.0.1");panel.connect_source()
+        self.wait(lambda:panel.overlay is not None)
+        host._ring_connection_active(True)
+        self.assertFalse(panel._owns_connection);self.assertFalse(panel.timer.isActive())
+        self.assertIsNone(panel.overlay)
+
+if __name__=="__main__":unittest.main()

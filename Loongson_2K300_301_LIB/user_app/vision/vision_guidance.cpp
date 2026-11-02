@@ -340,7 +340,7 @@ GuidancePath make_normal_guidance(const cv::Mat& binary, const StartLine& start,
                          const BorderTrace& segment, bool left_side,
                          const cv::Mat& H, const cv::Mat& inverse,
                          const DebugConfig& config, std::uint64_t frame,
-                         std::uint64_t timestamp, int top_y)
+                         std::uint64_t timestamp, int top_y,float road_width_mm)
 {
     GuidancePath output;
     output.result.frame = frame; output.result.timestamp_ms = timestamp;
@@ -348,7 +348,7 @@ GuidancePath make_normal_guidance(const cv::Mat& binary, const StartLine& start,
     const auto ground = project_border_to_ground(segment, H,
         cv::Rect(0, top_y, binary.cols, start.y - top_y + 1), binary.size());
     const auto center = ground_path_to_image(make_ground_centerline(
-        process_ground_border(ground), 445.0f, left_side), inverse, binary.size());
+        process_ground_border(ground), road_width_mm, left_side), inverse, binary.size());
     if (center.size() < 3) return output;
     // 允许法线近端落在起始行下方；只使用它与有效ROI相交的连续部分。
     const int near_y = std::min(start.y, static_cast<int>(std::floor(center.front().y)));

@@ -5,14 +5,15 @@ import os
 import sys
 import cv2
 from PySide6.QtCore import QProcess, Qt, QTimer
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QTabWidget,
     QLabel, QListWidget, QMessageBox, QPushButton, QSlider, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 from board_debug_core import BoardEngine, DATA, PARAMETERS, REASONS, STAGES, camera_binary
+from board_live_panel import BoardLivePanel
 
 class BoardDebugDialog(QDialog):
     def __init__(self, canvas_class, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("目标板绕障分阶段调试 · 独立录像回放")
+        self.setWindowTitle("目标板绕障分阶段调试 · 实时巡航 / 录像回放")
         self.setWindowFlag(Qt.Window, True); self.resize(1120,760)
         self.engine = self.capture = None
         self.index = -1; self.count = 0; self.fps = 0; self.target = None; self.dirty = False
@@ -21,7 +22,12 @@ class BoardDebugDialog(QDialog):
         self.replay_timer = QTimer(self); self.replay_timer.timeout.connect(self.replay_chunk)
         self.builder = QProcess(self); self.builder.finished.connect(self.built)
         self.builder.errorOccurred.connect(self.build_error)
-        layout = QVBoxLayout(self)
+        root=QVBoxLayout(self);self.tabs=QTabWidget()
+        self.live=BoardLivePanel(canvas_class,self)
+        offline=QWidget();layout=QVBoxLayout(offline)
+        self.tabs.addTab(self.live,"板端实时 / 巡航 / 录制")
+        self.tabs.addTab(offline,"离线录像回放");root.addWidget(self.tabs)
+        self.tabs.currentChanged.connect(self.mode_changed)
         note = QLabel("独立的 C++ 视觉状态机实验：录像回放 / 逐帧 / 阈值调节。\n"
                       "手动选择绕行方向；绿框=稳定底座，橙框=本帧近端裁切候选。视觉完成仍需整车净空与里程验证。")
         note.setWordWrap(True); layout.addWidget(note)
@@ -98,6 +104,7 @@ class BoardDebugDialog(QDialog):
         if path:self.load_video(path)
 
     def load_video(self,path):
+        self.tabs.setCurrentIndex(1)
         self.pause();self.replay_timer.stop();self.target=None
         capture=cv2.VideoCapture(str(path))
         try:
@@ -190,6 +197,7 @@ class BoardDebugDialog(QDialog):
         if self.builder.state()!=QProcess.NotRunning:
             QMessageBox.information(self,"正在构建","请等待引擎构建完成后关闭窗口。");event.ignore();return
         self.pause();self.replay_timer.stop();self.target=None
+        self.live.stop()
         if self.capture is not None:self.capture.release();self.capture=None
         # Keep the loaded library until app exit; rebuilding an already-loaded .so requires restart.
         if self.engine is not None:self.engine.reset()
@@ -197,3 +205,15 @@ class BoardDebugDialog(QDialog):
         self.stage_label.setText(STAGES[0]);self.evidence.setText("底座 / 切换证据：—")
         self.position.setText("—");self.status.setText("录像已关闭，请重新打开绕障录像。")
         self.controls();super().closeEvent(event)
+
+    def mode_changed(self,index):
+        if index==1:self.live.stop()
+        else:
+            self.pause();self.replay_timer.stop();self.target=None;self.controls()
+
+    def hideEvent(self,event):
+        self.live.stop();self.pause();super().hideEvent(event)
+
+    def changeEvent(self,event):
+        if self.isMinimized():self.live.stop();self.pause()
+        super().changeEvent(event)

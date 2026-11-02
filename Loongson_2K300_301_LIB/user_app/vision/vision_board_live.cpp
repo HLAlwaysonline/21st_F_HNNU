@@ -1,0 +1,130 @@
+#include "vision_board_live.hpp"
+#include <opencv2/imgproc.hpp>
+#include <sstream>
+#include <algorithm>
+#include <cmath>
+namespace vision {
+bool valid_board_live_tuning(const BoardLiveTuning& t) {
+    const auto& s=t.stages;
+    return s.near_y>=25 && s.near_y<s.side_y && s.side_y<=87 && s.side_pixels>=5 && s.side_pixels<=50 &&
+        s.lost_ms>=120 && s.lost_ms<=1000 && s.recover_ms>=200 && s.recover_ms<=3000 &&
+        t.vehicle_width_mm>=0 && t.vehicle_width_mm<=600 && t.margin_mm>=0 && t.margin_mm<=150 &&
+        (t.direction==BoardDirection::Left || t.direction==BoardDirection::Right);
+}
+std::string board_live_values(const BoardLiveTuning& t) {
+    const auto& s=t.stages;std::ostringstream o;
+    o<<"{\"near_y\":"<<s.near_y<<",\"side_pixels\":"<<s.side_pixels<<",\"side_y\":"<<s.side_y
+     <<",\"lost_ms\":"<<s.lost_ms<<",\"recover_ms\":"<<s.recover_ms
+     <<",\"vehicle_width_mm\":"<<t.vehicle_width_mm<<",\"margin_mm\":"<<t.margin_mm
+     <<",\"right\":"<<(t.direction==BoardDirection::Right?1:0)<<'}';return o.str();
+}
+namespace {
+// 用已有地面标定核对横向占用；不是整车长度、动态制动距离或标定准确性的证明。
+bool width_clear(const cv::Mat& image,const std::vector<cv::Point2f>& path,
+    const cv::Mat& H,const cv::Mat& inverse,float half_width) {
+    if(path.size()<3 || H.empty() || inverse.empty())return false;
+    std::vector<cv::Point2f> ground;cv::perspectiveTransform(path,ground,H);
+    bool started=false;
+    for(std::size_t i=0;i<ground.size();++i) {
+        const auto delta=ground[std::min(i+1,ground.size()-1)]-ground[i?i-1:0];
+        const float length=static_cast<float>(cv::norm(delta));
+        if(!std::isfinite(length) || length<0.01f)return false;
+        const cv::Point2f normal{-delta.y/length,delta.x/length};
+        std::vector<cv::Point2f> band;
+        for(int j=-4;j<=4;++j)band.push_back(ground[i]+normal*(half_width*j/4));
+        cv::perspectiveTransform(band,band,inverse);
+        bool below=false;
+        for(const auto& p:band) {
+            if(!std::isfinite(p.x) || !std::isfinite(p.y) || p.x<1 || p.x>image.cols-2 || p.y<25)return false;
+            below=below || p.y>89;
+        }
+        // 近端车体遮挡只允许略过最前面的截面，最迟80行必须完整可见；其后不跳过坏段。
+        if(below) {if(!started && path[i].y>=80)continue;return false;}
+        if(!started && path[i].y<80)return false;
+        started=true;
+        for(std::size_t j=0;j<band.size();++j) {
+            const auto a=band[j?j-1:0],b=band[j];
+            cv::LineIterator pixels(image,cv::Point(cvRound(a.x),cvRound(a.y)),cv::Point(cvRound(b.x),cvRound(b.y)),8);
+            for(int n=0;n<pixels.count;++n,++pixels)if(**pixels!=255)return false;
+        }
+    }
+    return started;
+}
+}
+BoardLiveFrame BoardLiveProcessor::update(const cv::Mat& image,const DebugConfig& config,const BoardLiveTuning& t,
+    const cv::Mat& H,const cv::Mat& inverse,std::uint64_t number,std::uint64_t ms,int top) {
+    BoardLiveFrame f;
+    auto invalid=[&](const char* reason) {
+        f.path.result={};f.path.result.frame=number;f.path.result.timestamp_ms=ms;
+        f.path.reason=reason;return f;
+    };
+    if(image.type()!=CV_8UC1 || image.size()!=cv::Size(160,120) || !valid_board_live_tuning(t) ||
+        !valid_debug_config(config,120) || top!=25)return invalid("BAD_INPUT");
+    f.state=stages_.update(image,number,ms,t.direction,t.stages);
+    const auto start=find_start_line(image,config.bottom_skip,config.min_width);
+    trace_borders(image,start,f.left,f.right,top);
+    if(!start.valid)return invalid("NO_ROAD");
+    const auto left=process_border(f.left,image.size()),right=process_border(f.right,image.size());
+    const auto observed=make_road_trace(f.left,f.right,left,right,start,image.cols,config,top);
+    auto selected=config;selected.lookahead=start.y-55;
+    f.path=select_guidance_path(image,start,observed,{},selected,number,ms,top);
+    if(f.state.phase==BoardDebugPhase::Uncertain)return invalid("STATE_UNCERTAIN");
+    // 完成视觉实验后停车，不把新一次障碍或待验证的通过过程自动接成长巡航。
+    if(f.state.phase==BoardDebugPhase::Complete)return invalid("EPISODE_COMPLETE_STOP");
+    if(f.state.phase==BoardDebugPhase::Return)return invalid("PASS_CLEARANCE_UNVERIFIED");
+    const bool bypass=f.state.phase==BoardDebugPhase::Approach || f.state.phase==BoardDebugPhase::TurnOut ||
+        f.state.phase==BoardDebugPhase::Alongside;
+    if(bypass) {
+        if(t.vehicle_width_mm<=0)return invalid("VEHICLE_WIDTH_REQUIRED");
+        const bool use_left=t.direction==BoardDirection::Left;
+        const auto side=make_normal_guidance(image,start,use_left?f.left:f.right,use_left,H,inverse,
+            selected,number,ms,top,static_cast<float>(t.vehicle_width_mm+2*t.margin_mm));
+        if(!side.result.valid)return invalid("NO_SIDE_ROUTE");
+        f.path=side;
+        const float shift=(start.left_x+start.right_x)*0.5f-side.center.front().x;
+        // 从当前近端位置接入沿弯曲边界偏移的路线，不锁死起始绝对航向。
+        for(auto& p:f.path.center) {
+            const float blend=std::max(0.0f,std::min(1.0f,(89-p.y)/34));
+            p.x+=shift*(1-blend);
+        }
+        f.path.path_source=use_left?PathSource::LeftNormal:PathSource::RightNormal;
+        f.path.reason=use_left?"BYPASS_LEFT":"BYPASS_RIGHT";
+    }
+    // 只核验本拍从可见近端到控制目标的连续路段，不能因更远端超出ROI而误拒绝。
+    auto& center=f.path.center;
+    center.erase(std::remove_if(center.begin(),center.end(),[](cv::Point2f p) {return p.y>89 || p.y<55;}),center.end());
+    if(t.vehicle_width_mm>0 && f.path.result.valid &&
+        !width_clear(image,f.path.center,H,inverse,t.vehicle_width_mm*0.5f+t.margin_mm))return invalid("WIDTH_OR_OBSTACLE_BLOCKED");
+    if(bypass) {
+        // 逐段检查，避免点落白地但中间穿过目标板；不拿普通中线结果冒充绕障偏差。
+        bool found=false;
+        for(std::size_t i=0;i<f.path.center.size();++i) {
+            const auto p=f.path.center[i];
+            if(p.x<1 || p.x>158)return invalid("SIDE_OUTSIDE");
+            const auto a=f.path.center[i?i-1:0];
+            cv::LineIterator pixels(image,cv::Point(cvRound(a.x),cvRound(a.y)),cv::Point(cvRound(p.x),cvRound(p.y)),8);
+            for(int n=0;n<pixels.count;++n,++pixels)if(**pixels!=255)return invalid("SIDE_BLOCKED");
+            if(cvRound(p.y)==55) {f.path.result.center_x2=cvRound(2*p.x);found=true;}
+        }
+        if(!found)return invalid("SIDE_TARGET_MISSING");
+        f.path.result.deviation_x2=f.path.result.center_x2-image.cols;
+        f.path.result.source=f.path.path_source;
+    }
+    return f;
+}
+std::string board_live_json(const BoardLiveFrame& f) {
+    const auto& b=f.state.base;const auto& r=f.path.result;std::ostringstream o;
+    o<<"{\"source\":\"board\",\"frame\":"<<r.frame<<",\"timestamp_ms\":"<<r.timestamp_ms
+     <<",\"stage\":"<<static_cast<int>(f.state.phase)<<",\"phase\":\""<<board_debug_phase_name(f.state.phase)
+     <<"\",\"reason\":\""<<f.state.reason<<"\",\"route_reason\":\""<<f.path.reason
+     <<"\",\"target_id\":"<<f.state.target_id<<",\"observed\":"<<(b.observed?"true":"false")
+     <<",\"confirmed\":"<<(b.confirmed&&b.observed?"true":"false")<<",\"valid\":"<<(r.valid?"true":"false")
+     <<",\"deviation\":"<<r.deviation_x2*0.5<<",\"target_y\":"<<r.target_y
+     <<",\"center_points\":"<<f.path.center.size()<<'}';return o.str();
+}
+void draw_board_live(cv::Mat& image,const BoardLiveFrame& f,const BoardLiveTuning& t) {
+    draw_board_debug(image,f.state,t.stages);
+    for(std::size_t i=1;i<f.path.center.size();++i)cv::line(image,f.path.center[i-1],f.path.center[i],{0,0,255});
+    cv::putText(image,f.path.reason,{2,110},cv::FONT_HERSHEY_SIMPLEX,.25,{0,220,255});
+}
+}

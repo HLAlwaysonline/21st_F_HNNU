@@ -126,7 +126,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
         std::cerr << "[VOFA] 8092监听失败，请检查端口；现有控制入口继续运行。\n";
     // 两个调参界面共用事务锁；磁盘写入仅允许停车时执行，控制线程不获取此锁。
     std::mutex settings_mutex;
-    bool ring_debug_active=false; // 由环岛8091连接拥有，受settings_mutex保护。
+    int debug_owner=0; // 0普通、1环岛、2绕障；同一时刻只能一个调试窗口拥有视觉。
     // 调用方持有settings_mutex；遥控、屏幕和环岛使用同一事务及同一份当前参数。
     const auto apply_profile = [&](ProfileAction action, std::size_t id, std::uint64_t revision,
                                    const Profile& values) -> const char* {
@@ -252,6 +252,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     input.vision_valid = path.valid;
                     input.vision_predicted = path.source == vision::PathSource::TrendPrediction;
                     input.ring_vision = path.ring_debug;
+                    input.board_vision = path.board_debug;
                     input.vision_ns = path.timestamp_ms * 1000000;
                     input.deviation_px = vision::control_deviation_px(path);
                     input.imu_valid = sample.timestamp_ns != 0;
@@ -307,8 +308,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     if (starting)
                     {
                         // 环岛窗口拥有视觉时拒绝普通巡航/闭环启动；停车与急停始终可用。
-                        if(ring_debug_active && (request.action!=teleop::CruiseAction::ArmManual ||
-                            session.motor_state(now_ns()).ring_cruise))return "ring_debug_active";
+                        if(debug_owner && (request.action!=teleop::CruiseAction::ArmManual ||
+                            session.motor_state(now_ns()).ring_cruise || session.motor_state(now_ns()).board_cruise))return "ring_debug_active";
                         // 先停掉可能耗时的屏幕I/O，再等待停显之后实际读取的新控制采样。
                         // 不sleep猜延迟，不放宽20ms保护；此处仅等待，不启用电机。
                         session.stop();
@@ -367,39 +368,48 @@ bool run_with_vision(bool drive, int gyro_z_sign)
             session.stop();
             ls_system_running.store(false);
         });
-        const RingDriveCommand ring_command=[&](RingDriveAction action)->const char* {
+        const auto debug_command=[&](RingDriveAction action,bool board)->const char* {
+            const int owner=board?2:1;
             std::lock_guard<std::mutex> lock(settings_mutex);
             const auto state=session.motor_state(now_ns());
             if(action==RingDriveAction::Open) {
+                if(debug_owner && debug_owner!=owner)return "debug_busy";
                 if(state.mode!=MotorMode::Stopped && state.mode!=MotorMode::Manual)return "ring_autonomous";
-                if(profiles.gears.size()<2 || !profiles.gears[1].calibrated)return "gear_uncalibrated";
-                if(const char* error=apply_profile(ProfileAction::Select,2,profiles.revision,profiles.current))return error;
-                ring_debug_active=true;return nullptr;
+                if(board && state.mode==MotorMode::Manual)session.stop();
+                const bool calibrated=profiles.gears.size()>=2 && profiles.gears[1].calibrated;
+                if(!board || calibrated) {
+                    if(!calibrated)return "gear_uncalibrated";
+                    if(const char* error=apply_profile(ProfileAction::Select,2,profiles.revision,profiles.current))return error;
+                } // 绕障只读画面不依赖档位标定；有二档时仍与环岛相同加载并回读。
+                debug_owner=owner;return nullptr;
             }
             if(action==RingDriveAction::Close || action==RingDriveAction::Stop) {
-                if(state.ring_cruise)session.stop();
-                if(action==RingDriveAction::Close)ring_debug_active=false;
+                if((board && state.board_cruise) || (!board && state.ring_cruise))session.stop();
+                if(action==RingDriveAction::Close && debug_owner==owner) {debug_owner=0;}
                 screen.release();return nullptr;
             }
-            if(!ring_debug_active)return "ring_inactive";
+            if(debug_owner!=owner)return "ring_inactive";
             if(action==RingDriveAction::Keep) {
                 if(const char* error=session.fault(now_ns()))return error;
                 return session.ring_heartbeat(now_ns());
             }
-            if(state.ring_cruise)return nullptr; // 重复启动不能重置PID或复活失效巡航。
+            if((board && state.board_cruise) || (!board && state.ring_cruise))return nullptr; // 重复启动不能重置PID或复活失效巡航。
             if(state.mode!=MotorMode::Stopped)return "busy";
             if(!drive)return "drive_disabled";
+            if(board && (profiles.gears.size()<2 || !profiles.gears[1].calibrated || profiles.selected!=2))
+                return "gear_uncalibrated";
             session.stop();screen.pause();
             const bool ready=session.wait_for_control_sample(now_ns(),std::chrono::milliseconds(200));
             const auto& saved=profiles.current.control;
             const char* error=!ready || !ls_system_running.load()?"control_not_ready":
                 session.arm(now_ns(),saved.target_mps,saved.max_turn_mps,saved.turn.kp,
-                    saved.left_limit,saved.right_limit,saved.turn.kd,saved.speed,saved.schedule,true);
+                    saved.left_limit,saved.right_limit,saved.turn.kd,saved.speed,saved.schedule,!board,board);
             screen.release();return error;
         };
         vision_ok = vision::stream_gray_http(nullptr, publish_path,
             [&] { return session.motor_state(now_ns()); },
-            [&](const cv::Mat& binary) { if (screen_ready) screen.offer_frame(binary); },ring_command);
+            [&](const cv::Mat& binary) { if (screen_ready) screen.offer_frame(binary); },[&](RingDriveAction a) {return debug_command(a,false);},
+            [&](RingDriveAction a) {return debug_command(a,true);});
     }
     catch (const std::exception& error)
     {

@@ -56,8 +56,8 @@ bool send_line(int fd, const std::string& value)
 } // namespace
 //========视觉诊断和参数调试服务器=========
 DebugServer::DebugServer(std::atomic<bool>& app_running, std::string config_path,
-                         std::function<cruise::MotorState()> motor_read,cruise::RingDriveCommand ring_drive)
-    : config_path_(std::move(config_path)), motor_read_(std::move(motor_read)),ring_drive_(std::move(ring_drive)),
+                         std::function<cruise::MotorState()> motor_read,cruise::RingDriveCommand ring_drive,cruise::RingDriveCommand board_drive)
+    : config_path_(std::move(config_path)), motor_read_(std::move(motor_read)),ring_drive_(std::move(ring_drive)),board_drive_(std::move(board_drive)),
       app_running_(app_running), config_(camera_debug_config())
 {
     if (config_path_.empty())
@@ -222,12 +222,13 @@ std::string DebugServer::ring_config_line() const {
         std::to_string(ring_.config.max_shift)+"],\"drive\":"+ring_drive_json()+"}\n";
 }
 bool DebugServer::ring_command(int client,const std::string& line) {
-    if(line=="RING_CLOSE") {close_ring();return send_line(client,"RING_CLOSED 2\n");}
+    if(line=="RING_OPEN")close_board();
+    if(line=="RING_CLOSE") {close_ring();close_board();return send_line(client,"RING_CLOSED 2\n");}
     ring_request(); // 网络线程也回收过期所有权，不依赖摄像头继续采集。
     if(motor_read_) {
         const auto motor=motor_read_();const auto mode=motor.mode;
         if(!motor.ring_cruise && mode!=cruise::MotorMode::Stopped && mode!=cruise::MotorMode::Manual) {
-            close_ring();return send_line(client,"ERR ring_autonomous\n");
+            close_ring();close_board();return send_line(client,"ERR ring_autonomous\n");
         }
     }
     std::string reply;
@@ -346,6 +347,7 @@ bool DebugServer::send_state(int client)
 bool DebugServer::command(int client, const std::string& line)
     {
         if (line == "GET") return send_state(client);
+        if (line.compare(0,7,"BYPASS_")==0) return board_command(client,line);
         if (line.compare(0,5,"RING_")==0) return ring_command(client,line);
         if (line.compare(0, 11, "CAMERA_FPS ") == 0)
         {
@@ -428,7 +430,7 @@ void DebugServer::serve()
                 const int next = accept(listener_, nullptr, nullptr);
                 if (next >= 0)
                 {
-                    close_ring(); // 新连接不继承旧窗口的调试所有权。
+                    close_ring();close_board(); // 新连接不继承旧窗口的调试所有权。
                     if (client >= 0) close(client);
                     client = next;
                     incoming.clear();
@@ -441,11 +443,11 @@ void DebugServer::serve()
                     continue;
                 }
             }
-            ring_request();
+            ring_request();board_request();
             if (client < 0) continue;
             if (sockets[1].revents & (POLLERR | POLLHUP | POLLNVAL))
             {
-                close_ring();
+                close_ring();close_board();
                 close(client);
                 client = -1;
                 incoming.clear();
@@ -457,7 +459,7 @@ void DebugServer::serve()
                 const ssize_t got = recv(client, buffer, sizeof(buffer), 0);
                 if (got <= 0)
                 {
-                    close_ring();
+                    close_ring();close_board();
                     close(client);
                     client = -1;
                     incoming.clear();
@@ -466,7 +468,7 @@ void DebugServer::serve()
                 incoming.append(buffer, static_cast<std::size_t>(got));
                 if (incoming.size() > 512)
                 {
-                    close_ring();
+                    close_ring();close_board();
                     send_line(client, "ERR length\n");
                     close(client);
                     client = -1;
@@ -480,7 +482,7 @@ void DebugServer::serve()
                     if (!line.empty() && line.back() == '\r') line.pop_back();
                     if (!command(client, line))
                     {
-                        close_ring();
+                        close_ring();close_board();
                         close(client);
                         client = -1;
                         incoming.clear();
@@ -490,6 +492,6 @@ void DebugServer::serve()
             }
         }
         if (client >= 0) close(client);
-        close_ring();
+        close_ring();close_board();
     }
 } 

@@ -341,23 +341,23 @@ void RemoteSession::write_pwm(int left, int right)
     actual_left_ = l; actual_right_ = r;
 }
 const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_turn_mps, double turn_kp,
-                               int left_limit, int right_limit, double turn_kd, PidGains speed, TurnSchedule schedule, bool ring)
+                               int left_limit, int right_limit, double turn_kd, PidGains speed, TurnSchedule schedule, bool ring, bool board)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     // 包括非法参数/重复启动在内的所有启用请求，都先保证旧输出已停止。
-    armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = false;
+    armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = board_ = false;
     controller_.reset();
     write_pwm(0, 0);
     if (fatal_) return fault_;
     if (!fresh(updated_ns_, now, 20000000)) return "control_not_ready";
     if (const char* reason = fault_code(latest_.status)) return reason;
     if (!input_.vision_valid || input_.vision_predicted || latest_.status == Status::VisionGrace) return "vision";
-    if (input_.ring_vision != ring) return "vision_source";
+    if ((ring && board) || input_.ring_vision != ring || input_.board_vision != board) return "vision_source";
     if (!fresh(input_.vision_ns, now, 100000000)) return "vision";
     if (!fresh(input_.imu_ns, now, 20000000)) return "imu";
     if (!controller_.configure_speed(target_mps, max_turn_mps, turn_kp, left_limit, right_limit, turn_kd, speed, schedule)) return "config";
     left_limit_ = left_limit; right_limit_ = right_limit;
-    armed_ = permitted_ = true; fault_ = nullptr;ring_=ring;ring_keep_ns_=now;
+    armed_ = permitted_ = true; fault_ = nullptr;ring_=ring;board_=board;ring_keep_ns_=now;
     return nullptr;
 }
 bool RemoteSession::configure(const Config& config)
@@ -380,7 +380,7 @@ bool RemoteSession::wait_for_control_sample(std::uint64_t after_ns, std::chrono:
 const char* RemoteSession::arm_manual(int left_limit, int right_limit)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = false;
+    armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = board_ = false;
     controller_.reset(); write_pwm(0, 0);
     if (fatal_) return fault_;
     if (left_limit <= 0 || left_limit > max_pwm_ || right_limit <= 0 || right_limit > max_pwm_)
@@ -451,6 +451,7 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
     state.mode = manual_ ? MotorMode::Manual : speed_test_ ? MotorMode::SpeedTest : yaw_test_ ? MotorMode::YawTest : armed_ ? MotorMode::Cruise : MotorMode::Stopped;
     state.powered = drive_;
     state.ring_cruise = ring_ && armed_;
+    state.board_cruise = board_ && armed_;
     state.target_mps = controller_.target_mps();
     state.left_mps = input_.left_mps; state.right_mps = input_.right_mps;
     if (armed_ && permitted_)
@@ -484,7 +485,7 @@ const char* RemoteSession::ring_heartbeat(std::uint64_t now)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if(fault_)return fault_;
-    if(!ring_ || !armed_)return "disarmed";
+    if((!ring_ && !board_) || !armed_)return "disarmed";
     if(!fresh(ring_keep_ns_,now,500000000))return "ring_timeout";
     ring_keep_ns_=now;return nullptr;
 }
@@ -499,7 +500,7 @@ const char* RemoteSession::fault(std::uint64_t now)
         else if (!speed_test_ && !fresh(input_.imu_ns, now, 20000000)) fault_ = "imu";
         if (fault_)
         {
-            armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = false;
+            armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = board_ = false;
             controller_.reset();
             write_pwm(0, 0);
         }
@@ -509,7 +510,7 @@ const char* RemoteSession::fault(std::uint64_t now)
 void RemoteSession::stop()
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = false;
+    armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = board_ = false;
     controller_.reset();
     write_pwm(0, 0);
 }
@@ -517,7 +518,7 @@ void RemoteSession::fail(const char* reason)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     fault_ = reason; fatal_ = true;
-    armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = false;
+    armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = board_ = false;
     controller_.reset();
     write_pwm(0, 0);
     sample_ready_.notify_all();
@@ -530,12 +531,13 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
         yaw_test_ ? controller_.yaw_test_step(input, now) : controller_.step(input, now);
     if (!period_ok) output.status = Status::BadPeriod;
     // 短暂漏目标/停帧复用普通巡航已有500ms缓降；错误来源/预测和窗口失联仍立即停。
-    if(armed_ && ring_ && (!input.ring_vision || input.vision_predicted))output.status=Status::BadVision;
-    if(armed_ && ring_ && !fresh(ring_keep_ns_,now,500000000))output.status=Status::BadVision;
+    if(armed_ && (ring_ || board_) && (input.ring_vision!=ring_ || input.board_vision!=board_ || input.vision_predicted))output.status=Status::BadVision;
+    if(armed_ && board_ && (!input.vision_valid || !fresh(input.vision_ns,now,100000000)))output.status=Status::BadVision;
+    if(armed_ && (ring_ || board_) && !fresh(ring_keep_ns_,now,500000000))output.status=Status::BadVision;
     if (output.status != Status::Ready && output.status != Status::VisionGrace && !manual_)
     {
         if (armed_) fault_ = fault_code(output.status);
-        armed_ = permitted_ = speed_test_ = yaw_test_ = ring_ = false;
+        armed_ = permitted_ = speed_test_ = yaw_test_ = ring_ = board_ = false;
         controller_.reset();
     }
     if (!permitted_)

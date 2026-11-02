@@ -244,6 +244,7 @@ namespace vision
             std::uint64_t frame = 0;
             std::uint64_t timestamp_ms = 0; // steady_clock 单调时间
             bool valid = false;
+            bool board_debug = false; // 绕障独立调试来源，与普通/环岛帧隔离。
             bool ring_debug = false; // 来自板端环岛调试支路，供独立低速巡航核验来源。
             bool target_found = false;   // 选中路径是否覆盖合法前瞻，预测须同时检查source。
             bool left_visible = false;   // 实测前瞻左边界未碰边；十字推断边界不标可见
@@ -283,7 +284,8 @@ namespace vision
         const std::function<void(const VisionResult&)>& on_result = {},
         const std::function<cruise::MotorState()>& motor_read = {},
         const std::function<void(const cv::Mat&)>& binary_preview = {},
-        const std::function<const char*(cruise::RingDriveAction)>& ring_drive = {});
+        const std::function<const char*(cruise::RingDriveAction)>& ring_drive = {},
+        const std::function<const char*(cruise::RingDriveAction)>& board_drive = {});
 }
 
 #endif
