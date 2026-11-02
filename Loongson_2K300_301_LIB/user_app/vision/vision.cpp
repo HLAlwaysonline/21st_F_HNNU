@@ -53,10 +53,12 @@ bool stream_gray_http(void (*on_frame)(),
             std::uint64_t frame_number = 0, last_log_ms = 0, last_log_frame = 0;
             StreamCadence stream_cadence;
 
-            // 固定安装姿态的已有点标定；只初始化一次，不逐帧逆透视整幅图。
-            const cv::Mat ground_H = make_ground_homography({
-                {67.245f, 62.945f}, {88.815f, 62.285f},
-                {92.115f, 74.235f}, {64.70f, 75.575f}}, 200.0f, 125.0f,
+            // 显示与控制共用硬件入口中的地面标定；只初始化一次。
+            std::vector<cv::Point2f> ground_corners;
+            for (const auto& p : board::kGroundImageCorners)
+                ground_corners.emplace_back(p[0], p[1]);
+            const cv::Mat ground_H = make_ground_homography(ground_corners,
+                board::kGroundWidthMm, board::kGroundLengthMm,
                 cv::Size(kCameraWidth,kCameraHeight));
             cv::Mat ground_inverse;
             if (!ground_H.empty()) cv::invert(ground_H, ground_inverse);

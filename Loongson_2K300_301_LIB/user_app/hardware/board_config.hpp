@@ -63,6 +63,16 @@ constexpr int kCameraHeight = 120;
 constexpr int kCameraFps = 90;
 constexpr int kStreamFps = 30;
 
+// 2026-11-02：固定相机、地面平铺横向A4，297×210mm。
+// 160×120原图像素；远左、远右、近右、近左。半像素表示二值像素外边界，
+// 二值截图角点约有0.5～1像素不确定性，尚未通过多位置实测尺度验收。
+constexpr float kGroundImageCorners[4][2] = {
+    {64.5f, 53.5f}, {89.5f, 53.5f},
+    {94.5f, 67.5f}, {59.5f, 68.5f}
+};
+constexpr float kGroundWidthMm = 297.0f;
+constexpr float kGroundLengthMm = 210.0f;
+
 // 与自主开发工程相同的TFT1.8和三按键，已由用户确认接线相同。
 constexpr char kDisplayDevice[] = "/dev/LQ_TFT_1.8";
 constexpr int kDisplayWidth = 132, kDisplayHeight = 162;

@@ -6,6 +6,31 @@
 
 int main()
 {
+    // 当前生产A4标定：明确160×120坐标及297×210mm方向，防止沿用旧尺寸。
+    std::vector<cv::Point2f> a4_corners;
+    for (const auto& p : board::kGroundImageCorners) a4_corners.emplace_back(p[0], p[1]);
+    assert(board::kGroundWidthMm == 297 && board::kGroundLengthMm == 210);
+    const auto a4_H = vision::make_ground_homography(a4_corners,
+        board::kGroundWidthMm, board::kGroundLengthMm, {160,120});
+    assert(!a4_H.empty());
+    std::vector<cv::Point2f> a4_ground, a4_returned;
+    cv::perspectiveTransform(a4_corners, a4_ground, a4_H);
+    const std::vector<cv::Point2f> a4_expected{{0,0},{297,0},{297,210},{0,210}};
+    for (std::size_t i=0;i<a4_ground.size();++i)
+        assert(cv::norm(a4_ground[i]-a4_expected[i]) < 0.01);
+    // 实际处理ROI均在同一地面半平面，正反投影保留原图而非裁切后坐标。
+    const std::vector<cv::Point2f> roi_pixels{{0,25},{159,25},{159,92},{0,92},{79.5f,43}};
+    std::vector<cv::Point2f> roi_ground;
+    cv::perspectiveTransform(roi_pixels, roi_ground, a4_H);
+    cv::perspectiveTransform(roi_ground, a4_returned, a4_H.inv());
+    for (std::size_t i=0;i<roi_pixels.size();++i)
+    {
+        assert(cv::norm(a4_returned[i]-roi_pixels[i]) < 0.01);
+        const auto& p=roi_pixels[i];
+        const double denominator=a4_H.at<double>(2,0)*p.x+a4_H.at<double>(2,1)*p.y+a4_H.at<double>(2,2);
+        const double near=a4_H.at<double>(2,0)*79.5+a4_H.at<double>(2,1)*92+a4_H.at<double>(2,2);
+        assert(std::isfinite(denominator) && denominator*near>0);
+    }
     // 合成测试数据，不是本车实际标定参数！
     const std::vector<cv::Point2f> source = {
         {100, 80},
