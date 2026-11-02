@@ -31,11 +31,16 @@ DebugServer::BoardRequest DebugServer::board_request() {
 void DebugServer::close_board() {
     std::lock_guard<std::mutex> lock(mutex_);
     if(board_.active && board_drive_)board_drive_(cruise::RingDriveAction::Close);
-    board_.active=board_driving_=false;board_control_path_={};board_result_.clear();board_drive_reason_="stopped";
+    board_.active=board_driving_=false;board_control_path_={};board_result_.clear();board_drive_reason_="stopped";board_.tuning.route={};board_.capture_requested=false;board_capture_={};board_capture_reply_.clear();
 }
 VisionResult DebugServer::board_path(const BoardLiveFrame& frame,unsigned revision) {
     std::lock_guard<std::mutex> lock(mutex_);VisionResult path;
-    if(board_.active && !board_.tuning.plan_mode && board_.revision==revision && now_ms()<board_until_ms_)path=frame.path.result;
+    if(board_.active && (board_.tuning.plan_mode==0 || (board_.tuning.plan_mode==2 &&
+        board_.tuning.route.valid && (board_driving_ || (!board_route_used_ && motor_read_ &&
+        motor_read_().motion_epoch==board_capture_.motion_epoch)))) && board_.revision==revision && now_ms()<board_until_ms_)path=frame.path.result;
+    if(board_.tuning.plan_mode==2 && (path.source!=PathSource::BoardRoute || !cruise::valid_board_route(path.board_route) ||
+        path.board_route.token!=board_.tuning.route.token))path={};
+    if(board_.tuning.plan_mode==0 && path.board_route.valid)path={};
     path.board_debug=true;board_control_path_=path;return path;
 }
 std::string DebugServer::board_drive_json() const {
@@ -45,20 +50,30 @@ std::string DebugServer::board_drive_json() const {
      <<",\"reason\":\""<<board_drive_reason_<<"\",\"left_pwm\":"<<motor.left_pwm<<",\"right_pwm\":"<<motor.right_pwm
      <<",\"yaw_valid\":"<<(motor.yaw_valid?"true":"false")<<",\"yaw_dps\":"<<motor.measured_yaw_dps
      <<",\"left_mps\":"<<motor.left_mps<<",\"right_mps\":"<<motor.right_mps
+     <<",\"motion_epoch\":"<<motor.motion_epoch<<",\"route\":{\"stage\":"<<static_cast<int>(motor.route.stage)
+     <<",\"target\":"<<motor.route.target<<",\"x_mm\":"<<motor.route.x<<",\"y_mm\":"<<motor.route.y
+     <<",\"heading_deg\":"<<motor.route.heading_deg<<",\"distance_mm\":"<<motor.route.distance_mm
+     <<",\"allow_black\":"<<(motor.route.allow_black?"true":"false")<<",\"reason\":\""<<motor.route.reason<<"\"}"
+     <<",\"route_used\":"<<(board_route_used_?"true":"false")
+     <<",\"route_ready\":"<<(board_.tuning.route.valid && !board_route_used_ && motor.motion_epoch==board_capture_.motion_epoch?"true":"false")
      <<",\"control_age_ms\":"<<motor.control_age_ms<<'}';return s.str();
 }
 std::string DebugServer::board_config_line() const {
-    return "BYPASS_CONFIG 2 {\"revision\":"+std::to_string(board_.revision)+",\"values\":"+
+    return "BYPASS_CONFIG 3 {\"revision\":"+std::to_string(board_.revision)+",\"values\":"+
         board_live_values(board_.tuning)+",\"drive\":"+board_drive_json()+"}\n";
 }
 void DebugServer::publish_board(const BoardLiveFrame& frame,unsigned revision) {
     auto text=board_live_json(frame);text.pop_back();std::lock_guard<std::mutex> lock(mutex_);
     if(!board_.active || board_.revision!=revision)return;
-    board_result_="BYPASS 2 "+text+",\"revision\":"+std::to_string(revision)+",\"values\":"+
+    if(board_.capture_requested && frame.capture.id && now_ms()<=board_capture_until_ms_) {
+        board_capture_=frame.capture;board_.capture_requested=false;
+        board_capture_reply_="BYPASS_CAPTURE 3 "+board_click_json(board_capture_)+"\n";
+    }
+    board_result_="BYPASS 3 "+text+",\"revision\":"+std::to_string(revision)+",\"values\":"+
         board_live_values(board_.tuning)+",\"drive\":"+board_drive_json()+"}\n";
 }
 bool DebugServer::board_command(int client,const std::string& line) {
-    if(line=="BYPASS_CLOSE") {close_board();return reply_line(client,"BYPASS_CLOSED 2\n");}
+    if(line=="BYPASS_CLOSE") {close_board();return reply_line(client,"BYPASS_CLOSED 3\n");}
     if(line=="BYPASS_OPEN")close_ring();
     board_request();
     std::string reply;
@@ -68,6 +83,7 @@ bool DebugServer::board_command(int client,const std::string& line) {
             if(board_.active && board_drive_)board_drive_(cruise::RingDriveAction::Close);
             const auto error=board_drive_?board_drive_(cruise::RingDriveAction::Open):nullptr;
             board_driving_=false;board_result_.clear();board_control_path_={};board_drive_reason_="stopped";
+            board_capture_={};board_capture_reply_.clear();board_route_used_=false;board_.capture_requested=false;
             if(error) {board_.active=false;reply=std::string("ERR ")+error+'\n';}
             else {
                 board_.active=true;++board_.revision;board_.config=config_;board_.tuning={};
@@ -79,13 +95,44 @@ bool DebugServer::board_command(int client,const std::string& line) {
         else if(line=="BYPASS_CRUISE 0" || line=="BYPASS_CRUISE 1") {
             const bool start=line=="BYPASS_CRUISE 1";const auto now=now_ms();
             const auto& p=board_control_path_;
-            const bool valid=!board_.tuning.plan_mode && p.valid && p.target_found && p.board_debug && !p.ring_debug &&
+            const auto motor=motor_read_?motor_read_():cruise::MotorState{};
+            const bool mode=board_.tuning.plan_mode==0 || (board_.tuning.plan_mode==2 && !board_route_used_ &&
+                board_.tuning.route.valid && motor.motion_epoch==board_capture_.motion_epoch);
+            const bool valid=mode && p.valid && p.target_found && p.board_debug && !p.ring_debug &&
                 p.source!=PathSource::TrendPrediction && p.timestamp_ms<=now && now-p.timestamp_ms<=100;
             const char* error=!board_drive_?"unsupported":start&&!valid?"vision":
                 board_drive_(start?cruise::RingDriveAction::Start:cruise::RingDriveAction::Stop);
             if(error && board_driving_ && board_drive_)board_drive_(cruise::RingDriveAction::Stop);
-            board_driving_=start&&!error;board_drive_reason_=error?error:start?"running":"stopped";
-            board_until_ms_=now+2000;reply="BYPASS_DRIVE 2 "+board_drive_json()+"\n";
+            board_driving_=start&&!error;
+            if(board_driving_ && board_.tuning.plan_mode==2)board_route_used_=true;
+            board_drive_reason_=error?error:start?"running":"stopped";
+            board_until_ms_=now+2000;reply="BYPASS_DRIVE 3 "+board_drive_json()+"\n";
+        } else if(line=="BYPASS_CAPTURE") {
+            const auto m=motor_read_?motor_read_():cruise::MotorState{};
+            if(board_.tuning.plan_mode!=2 || board_driving_ || m.mode!=cruise::MotorMode::Stopped)reply="ERR capture_stopped_mode2_required\n";
+            else {
+                board_.tuning.route={};++board_.revision;board_result_.clear();board_control_path_={};
+                board_capture_={};board_capture_reply_.clear();board_route_used_=false;
+                board_.capture_requested=true;board_capture_until_ms_=now_ms()+1500;board_until_ms_=now_ms()+2000;
+                reply=board_config_line();
+            }
+        } else if(line.compare(0,16,"BYPASS_POINTS 3 ")==0) {
+            std::istringstream in(line.substr(16));std::uint64_t id=0;std::array<cv::Point2f,4> points;std::string extra;
+            bool valid=bool(in>>id);for(auto& p:points)valid=valid && bool(in>>p.x>>p.y);
+            const auto m=motor_read_?motor_read_():cruise::MotorState{};
+            if(!valid || (in>>extra))reply="ERR click_syntax\n";
+            else if(board_driving_ || m.mode!=cruise::MotorMode::Stopped || m.control_age_ms>20 || !m.yaw_valid ||
+                id!=board_capture_.id || m.motion_epoch!=board_capture_.motion_epoch || board_.tuning.plan_mode!=2)reply="ERR capture_moved_or_expired\n";
+            else {
+                cruise::BoardRouteCommand route;
+                const auto error=calibrate_board_click(board_capture_,points,board_.tuning.direction==BoardDirection::Right,board_.revision+1,route);
+                if(error)reply=std::string("ERR ")+error+'\n';
+                else {
+                    board_.tuning.route=route;++board_.revision;board_control_path_={};board_result_.clear();board_route_used_=false;
+                    reply=board_config_line();
+                }
+            }
+            board_until_ms_=now_ms()+2000;
         } else if(line=="BYPASS_GET") {
             board_until_ms_=now_ms()+2000;
             if(board_driving_ && board_drive_) {
@@ -93,11 +140,15 @@ bool DebugServer::board_command(int client,const std::string& line) {
                     board_drive_(cruise::RingDriveAction::Stop);board_driving_=false;board_drive_reason_=error;
                 }
             }
-            if(board_result_.empty())reply="BYPASS_WAIT 2\n";
+            if(!board_capture_reply_.empty()) {reply=board_capture_reply_;board_capture_reply_.clear();}
+            else if(board_.capture_requested && now_ms()>board_capture_until_ms_) {
+                board_.capture_requested=false;reply="ERR capture_needs_fresh_stopped_target_at_row\n";
+            }
+            else if(board_result_.empty())reply="BYPASS_WAIT 3\n";
             else {
                 reply=board_result_;reply.erase(reply.rfind(",\"drive\":"));reply+=",\"drive\":"+board_drive_json()+"}\n";
             }
-        } else if(line.compare(0,13,"BYPASS_SET 2 ")==0) {
+        } else if(line.compare(0,13,"BYPASS_SET 3 ")==0) {
             auto candidate=board_.tuning;auto& s=candidate.stages;int right=-1;std::string extra;
             std::istringstream in(line.substr(13));
             const bool valid=bool(in>>s.near_y>>s.side_pixels>>s.side_y>>s.lost_ms>>s.recover_ms>>
@@ -108,6 +159,7 @@ bool DebugServer::board_command(int client,const std::string& line) {
             if(!valid || !valid_board_live_tuning(candidate))reply="ERR bypass_range\n";
             else if(board_driving_)reply="ERR bypass_running\n";
             else {
+                candidate.route={};board_capture_={};board_capture_reply_.clear();board_.capture_requested=false;board_route_used_=false;
                 board_.tuning=candidate;++board_.revision;board_result_.clear();board_control_path_={};
                 board_until_ms_=now_ms()+2000;reply=board_config_line();
             }

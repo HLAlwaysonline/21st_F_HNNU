@@ -1,0 +1,60 @@
+#include "vision_debug_server.hpp"
+#include <opencv2/imgproc.hpp>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <cassert>
+#include <sstream>
+#include <iostream>
+namespace {
+std::string ask(int fd,const std::string& line="") {
+    if(!line.empty()) {const auto s=line+'\n';assert(send(fd,s.data(),s.size(),MSG_NOSIGNAL)==ssize_t(s.size()));}
+    std::string out;char c;while(recv(fd,&c,1,0)==1 && c!='\n')out+=c;assert(!out.empty());return out;
+}
+std::uint64_t ms() {return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+}
+int main() {
+    using namespace vision;using namespace cruise;
+    std::atomic<bool> running{true};MotorState motor;motor.powered=motor.yaw_valid=true;motor.control_age_ms=0;motor.motion_epoch=3;
+    int starts=0,stops=0;
+    DebugServer server(running,"/dev/null",[&]{return motor;},{},[&](RingDriveAction a)->const char* {
+        if(a==RingDriveAction::Start) {++starts;motor.board_cruise=true;motor.mode=MotorMode::Cruise;}
+        else if(a==RingDriveAction::Stop || a==RingDriveAction::Close) {++stops;motor.board_cruise=false;motor.mode=MotorMode::Stopped;}
+        return nullptr;
+    });assert(server.start());const int fd=socket(AF_INET,SOCK_STREAM,0);assert(fd>=0);
+    timeval timeout{2,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
+    sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_port=htons(8091);addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    assert(connect(fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0);assert(ask(fd)=="BOARDVISION 5");
+    assert(ask(fd,"BYPASS_OPEN").find("BYPASS_CONFIG 3 ")==0);
+    assert(ask(fd,"BYPASS_SET 2 65 20 84 220 600 190 0 45 20 30 20 0 2")=="ERR bypass_syntax");
+    assert(ask(fd,"BYPASS_SET 3 65 20 84 220 600 190 0 45 20 30 20 0 2").find("BYPASS_CONFIG 3 ")==0);
+    assert(ask(fd,"BYPASS_CRUISE 1").find("\"reason\":\"vision\"")!=std::string::npos && !starts);
+    assert(ask(fd,"BYPASS_CAPTURE").find("BYPASS_CONFIG 3 ")==0);
+    auto request=server.board_request();assert(request.capture_requested);
+    cv::Mat binary(120,160,CV_8UC1,cv::Scalar(0));binary(cv::Rect(60,25,40,68)).setTo(255);
+    const cv::Mat H=(cv::Mat_<double>(3,3)<<10,0,-800,0,10,0,0,0,1);cv::Mat inverse;cv::invert(H,inverse);
+    BoardLiveFrame frame;frame.capture=capture_board_click(binary,H,inverse,77,3);
+    server.publish_board(frame,request.revision);
+    const auto response=ask(fd,"BYPASS_GET");assert(response.find("BYPASS_CAPTURE 3 ")==0 && response.size()>40000);
+    std::ostringstream points;points<<"BYPASS_POINTS 3 77";
+    for(const auto& p:std::array<cv::Point2f,4>{{{80,88},{57,75},{57,58},{80,49}}})
+        points<<' '<<(p.x*10-800-frame.capture.origin_x)/frame.capture.mm_per_pixel<<' '<<(p.y*10-frame.capture.origin_y)/frame.capture.mm_per_pixel;
+    ++motor.motion_epoch;assert(ask(fd,points.str())=="ERR capture_moved_or_expired");motor.motion_epoch=3;
+    assert(ask(fd,points.str()).find("BYPASS_CONFIG 3 ")==0);
+    request=server.board_request();assert(request.tuning.route.valid);
+    frame.path.result.board_route=request.tuning.route;frame.path.result.source=PathSource::BoardRoute;
+    frame.path.result.valid=frame.path.result.target_found=true;frame.path.result.timestamp_ms=ms();
+    assert(!server.board_path(frame,request.revision+1).valid);
+    assert(server.board_path(frame,request.revision).valid);
+    ++motor.motion_epoch;assert(!server.board_path(frame,request.revision).valid);
+    assert(ask(fd,"BYPASS_CRUISE 1").find("\"reason\":\"vision\"")!=std::string::npos && !starts);
+    motor.motion_epoch=3;server.board_path(frame,request.revision);
+    assert(ask(fd,"BYPASS_CRUISE 1").find("\"running\":true")!=std::string::npos && starts==1);
+    ++motor.motion_epoch;assert(server.board_path(frame,request.revision).valid); // 运行后的实际位移不重置已锁定路线。
+    assert(ask(fd,"BYPASS_CAPTURE")=="ERR capture_stopped_mode2_required");
+    ask(fd,"BYPASS_CRUISE 0");assert(!motor.board_cruise);
+    assert(!server.board_path(frame,request.revision).valid);
+    ask(fd,"BYPASS_CRUISE 1");assert(starts==1); // 停车后不可重跑旧轴心坐标。
+    close(fd);running=false;
+    std::cout<<"PASS schema3 freeze/click TCP, no auto start, stale/moved revision, run-scoped path and no old-route restart\n";
+}

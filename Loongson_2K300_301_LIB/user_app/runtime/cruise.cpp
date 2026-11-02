@@ -253,6 +253,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     input.vision_predicted = path.source == vision::PathSource::TrendPrediction;
                     input.ring_vision = path.ring_debug;
                     input.board_vision = path.board_debug;
+                    input.board_route = path.board_route;
                     input.vision_ns = path.timestamp_ms * 1000000;
                     input.deviation_px = vision::control_deviation_px(path);
                     input.imu_valid = sample.timestamp_ns != 0;

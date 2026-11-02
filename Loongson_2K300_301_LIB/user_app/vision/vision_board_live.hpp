@@ -3,14 +3,17 @@
 #include "vision_board_debug.hpp"
 #include "vision_guidance.hpp"
 #include "vision_board_plan.hpp"
+#include "vision_board_click.hpp"
+#include "cruise_control.hpp"
 #include <string>
 namespace vision {
 struct BoardLiveTuning {
     BoardDebugTuning stages;
-    int vehicle_width_mm=0,margin_mm=0; // 0车宽表示未标定，遇板后不输出绕行控制路径。
+    int vehicle_width_mm=board::kVehicleWidthMm,margin_mm=0; // 0车宽表示未标定，遇板后不输出绕行控制路径。
     BoardDirection direction=BoardDirection::Left;
-    int plan_mode=0; // 0保留边界偏移联调；1为用户指定的四点几何预览，禁止巡航。
+    int plan_mode=0; // 0保留边界偏移联调；1为用户指定的四点几何预览，禁止巡航；2为停车冻结点选后执行。
     BoardPlanTuning plan;
+    cruise::BoardRouteCommand route;
 };
 bool valid_board_live_tuning(const BoardLiveTuning& tuning);
 std::string board_live_values(const BoardLiveTuning& tuning);
@@ -19,11 +22,12 @@ struct BoardLiveFrame {
     BorderTrace left,right;
     GuidancePath path;
     BoardFourPointPlan plan;
+    BoardClickSnapshot capture;
 };
 class BoardLiveProcessor {
 public:
     BoardLiveFrame update(const cv::Mat& image,const DebugConfig& config,const BoardLiveTuning& tuning,
-        const cv::Mat& H,const cv::Mat& inverse,std::uint64_t frame,std::uint64_t ms,int top);
+        const cv::Mat& H,const cv::Mat& inverse,std::uint64_t frame,std::uint64_t ms,int top,const cruise::MotorState& motor={},bool capture=false);
     void reset() { *this=BoardLiveProcessor{}; }
 private:
     BoardDebugProcessor stages_;

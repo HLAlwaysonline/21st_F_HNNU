@@ -45,6 +45,7 @@ class DebugServer
             unsigned revision=0;
             DebugConfig config;
             BoardLiveTuning tuning;
+            bool capture_requested=false;
         };
         BoardRequest board_request();
         VisionResult board_path(const BoardLiveFrame& frame,unsigned revision);
@@ -70,7 +71,10 @@ class DebugServer
         const cruise::RingDriveCommand ring_drive_;
         const cruise::RingDriveCommand board_drive_;
         BoardRequest board_;
-        bool board_driving_=false;
+        bool board_driving_=false,board_route_used_=false;
+        BoardClickSnapshot board_capture_;
+        std::string board_capture_reply_;
+        std::uint64_t board_capture_until_ms_=0;
         const char* board_drive_reason_="stopped";
         std::uint64_t board_until_ms_=0;
         std::string board_result_;

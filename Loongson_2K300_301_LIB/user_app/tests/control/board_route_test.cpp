@@ -1,0 +1,62 @@
+#include "board_route.hpp"
+#include "cruise_control.hpp"
+#include <cassert>
+#include <cmath>
+#include <iostream>
+int main() {
+    using namespace cruise;
+    BoardRouteCommand route;route.valid=true;route.token=1;
+    route.points={{{0,270},{-141.421,411.421},{-141.421,711.421},{0,852.842}}};
+    for(bool right:{false,true})for(double end:{0.,25.,-25.}) {
+        auto r=route;r.final_heading_deg=end;
+        if(right)for(auto& p:r.points)p.x=-p.x;
+        BoardRouteFollower machine;double v=0,yaw=0;int visited=0;
+        BoardRouteFeedback f;
+        for(int i=0;i<9000;++i) {
+            f=machine.update(r,.005,yaw,v,v,.3);
+            assert(f.stage!=RouteStage::Fault);visited|=1<<f.target;
+            v=f.speed_mps;yaw=f.yaw_dps;
+            if(f.stage==RouteStage::Done)break;
+        }
+        assert(f.stage==RouteStage::Done && visited==15 && !f.allow_black);
+        assert(std::hypot(f.x-r.points[3].x,f.y-r.points[3].y)<=10.1);
+        assert(std::abs(f.heading_deg-end)<3 && !f.speed_mps && !f.yaw_dps);
+        assert(machine.update({},.005,0,0,0,.3).stage==RouteStage::Done);
+    }
+    BoardRouteFollower changed;changed.update(route,.005,0,0,0,.3);
+    auto r=route;r.points[2].x+=1;
+    assert(changed.update(r,.005,0,0,0,.3).stage==RouteStage::Fault);
+    BoardRouteFollower timeout;BoardRouteFeedback f;
+    for(int i=0;i<9002;++i)f=timeout.update(route,.005,0,0,0,.3);
+    assert(f.stage==RouteStage::Fault && !f.allow_black && !f.speed_mps);
+    for(double dt:{0.,.021,-.005}) {BoardRouteFollower bad;assert(bad.update(route,dt,0,0,0,.3).stage==RouteStage::Fault);}
+    Config c;c.gyro_z_sign=1;int left=0,right=0;std::uint64_t now=1000000000;
+    RemoteSession session(c,true,[&](int l,int rr){left=l;right=rr;});
+    Input in;in.vision_valid=in.imu_valid=in.board_vision=true;in.board_route=route;
+    auto tick=[&] {now+=5000000;in.vision_ns=in.imu_ns=now;return session.step(in,now);};
+    tick();assert(!left && !right && session.motor_state(now).route.stage==RouteStage::Idle);
+    assert(session.arm(now,.3,.3,3,5000,5000,0,{2000,4000,0},{},false,false));
+    tick();assert(!session.arm(now,.3,.3,3,5000,5000,0,{2000,4000,0},{},false,true));
+    for(int i=0;i<20;++i)tick();
+    assert(session.motor_state(now).route.allow_black && left>0 && right>0);
+    in.board_route.valid=false;tick();assert(!left && !right && !session.motor_state(now).board_cruise);
+    in.board_route=route;tick();assert(!left && !right); // 不能自动恢复。
+    assert(!session.arm(now,.3,.3,3,5000,5000,0,{2000,4000,0},{},false,true));
+    in.board_vision=false;tick();assert(!left && !right && !session.motor_state(now).route.allow_black);
+    session.stop();in.board_vision=true;in.board_route=route;in.left_mps=in.right_mps=in.gyro_z_dps=0;tick();
+    assert(!session.arm(now,.3,.3,3,5000,5000,0,{2000,4000,0},{},false,true));
+    for(int i=0;i<9000;++i) {
+        if(i%20==0)assert(!session.ring_heartbeat(now));
+        const auto out=tick();
+        if(session.motor_state(now).route.stage==RouteStage::Done)break;
+        in.left_mps=in.right_mps=out.target_mps;in.gyro_z_dps=out.target_yaw_dps;
+    }
+    assert(session.motor_state(now).route.stage==RouteStage::Done && !session.motor_state(now).board_cruise);
+    assert(!left && !right && !session.motor_state(now).route.allow_black);
+    tick();assert(!left && !right);
+    const auto epoch=session.motor_state(now).motion_epoch;
+    in.left_mps=in.right_mps=.001;in.gyro_z_dps=0;
+    for(int i=0;i<210;++i)tick();
+    assert(session.motor_state(now).motion_epoch>epoch); // 慢推也累计位移，不只靠瞬时轮速阈值。
+    std::cout<<"PASS route left/right, curved final headings, P0 axle offset, real-motion progression, timeout/change gates, scoped control and stop\n";
+}

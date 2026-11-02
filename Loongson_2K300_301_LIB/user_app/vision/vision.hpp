@@ -2,6 +2,7 @@
 #define USER_APP_VISION_HPP
 
 #include "board_config.hpp"
+#include "board_route.hpp"
 #include <functional>
 
 #include <vector>
@@ -237,13 +238,14 @@ namespace vision
             int candidate = 4;
         };
 
-    enum class PathSource : std::uint8_t { None, ObservedPair, CrossStraight, LeftNormal, RightNormal, EdgeMeeting, TrendPrediction };
+    enum class PathSource : std::uint8_t { None, ObservedPair, CrossStraight, LeftNormal, RightNormal, EdgeMeeting, TrendPrediction, BoardRoute };
     // 供后续控制模块读取的单帧路径结果。无效时不使用偏差值。
     struct VisionResult
         {
             std::uint64_t frame = 0;
             std::uint64_t timestamp_ms = 0; // steady_clock 单调时间
             bool valid = false;
+            cruise::BoardRouteCommand board_route;
             bool board_debug = false; // 绕障独立调试来源，与普通/环岛帧隔离。
             bool ring_debug = false; // 来自板端环岛调试支路，供独立低速巡航核验来源。
             bool target_found = false;   // 选中路径是否覆盖合法前瞻，预测须同时检查source。

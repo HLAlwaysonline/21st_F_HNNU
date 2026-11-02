@@ -9,7 +9,7 @@ bool valid_board_live_tuning(const BoardLiveTuning& t) {
     return s.near_y>=25 && s.near_y<s.side_y && s.side_y<=87 && s.side_pixels>=5 && s.side_pixels<=50 &&
         s.lost_ms>=120 && s.lost_ms<=1000 && s.recover_ms>=200 && s.recover_ms<=3000 &&
         t.vehicle_width_mm>=0 && t.vehicle_width_mm<=600 && t.margin_mm>=0 && t.margin_mm<=150 &&
-        (t.plan_mode==0 || t.plan_mode==1) && valid_board_plan_tuning(t.plan) &&
+        (t.plan_mode>=0 && t.plan_mode<=2) && valid_board_plan_tuning(t.plan) &&
         (t.direction==BoardDirection::Left || t.direction==BoardDirection::Right);
 }
 std::string board_live_values(const BoardLiveTuning& t) {
@@ -55,7 +55,7 @@ bool width_clear(const cv::Mat& image,const std::vector<cv::Point2f>& path,
 }
 }
 BoardLiveFrame BoardLiveProcessor::update(const cv::Mat& image,const DebugConfig& config,const BoardLiveTuning& t,
-    const cv::Mat& H,const cv::Mat& inverse,std::uint64_t number,std::uint64_t ms,int top) {
+    const cv::Mat& H,const cv::Mat& inverse,std::uint64_t number,std::uint64_t ms,int top,const cruise::MotorState& motor,bool capture) {
     BoardLiveFrame f;
     auto invalid=[&](const char* reason) {
         f.path.result={};f.path.result.frame=number;f.path.result.timestamp_ms=ms;
@@ -64,6 +64,20 @@ BoardLiveFrame BoardLiveProcessor::update(const cv::Mat& image,const DebugConfig
     if(image.type()!=CV_8UC1 || image.size()!=cv::Size(160,120) || !valid_board_live_tuning(t) ||
         !valid_debug_config(config,120) || top!=25)return invalid("BAD_INPUT");
     f.state=stages_.update(image,number,ms,t.direction,t.stages);
+    if(t.plan_mode==2) {
+        if(t.vehicle_width_mm<=0)return invalid("VEHICLE_WIDTH_REQUIRED");
+        const auto& b=f.state.base;
+        if(capture && motor.mode==cruise::MotorMode::Stopped && motor.control_age_ms<=20 && motor.yaw_valid &&
+            std::abs(motor.left_mps)<=.01 && std::abs(motor.right_mps)<=.01 && std::abs(motor.measured_yaw_dps)<=1 &&
+            b.observed && b.confirmed && b.current.box.br().y-1>=t.stages.near_y)
+            f.capture=capture_board_click(image,H,inverse,number,motor.motion_epoch);
+        if(!t.route.valid)return invalid("CLICK_ROUTE_REQUIRED");
+        f.path.result.frame=number;f.path.result.timestamp_ms=ms;
+        f.path.result.valid=f.path.result.target_found=true;f.path.result.board_debug=true;
+        f.path.result.target_y=55;f.path.result.center_x2=160;f.path.result.source=PathSource::BoardRoute;
+        f.path.result.board_route=t.route;f.path.reason="CLICK_ROUTE_READY";
+        return f; // 仅本模式的锁定路线不执行普通白地/丢路状态判定；仍要求新鲜相机帧。
+    }
     const auto start=find_start_line(image,config.bottom_skip,config.min_width);
     trace_borders(image,start,f.left,f.right,top);
     if(!start.valid)return invalid("NO_ROAD");
@@ -148,10 +162,15 @@ std::string board_live_json(const BoardLiveFrame& f) {
         if(i)o<<',';
         if(f.plan.projected && f.plan.visible[i])o<<'['<<f.plan.image[i].x<<','<<f.plan.image[i].y<<']';else o<<"null";
     }
+    o<<"]},\"click_route\":{\"valid\":"<<(r.board_route.valid?"true":"false")<<",\"final_heading_deg\":"<<r.board_route.final_heading_deg<<",\"points_mm\":[";
+    if(r.board_route.valid)for(int i=0;i<4;++i) {if(i)o<<',';const auto& p=r.board_route.points[i];o<<'['<<p.x<<','<<p.y<<']';}
     o<<"]}}";return o.str();
 }
 void draw_board_live(cv::Mat& image,const BoardLiveFrame& f,const BoardLiveTuning& t) {
-    draw_board_debug(image,f.state,t.stages);
+    if(t.plan_mode==2) {
+        draw_board_track(image,f.state.base,25);
+        cv::putText(image,"IPM CLICK ROUTE",{2,10},cv::FONT_HERSHEY_SIMPLEX,.3,{0,220,255});
+    } else draw_board_debug(image,f.state,t.stages);
     for(std::size_t i=1;i<f.path.center.size();++i)cv::line(image,f.path.center[i-1],f.path.center[i],{0,0,255});
     draw_board_four_point_plan(image,f.plan);
     cv::putText(image,f.path.reason,{2,110},cv::FONT_HERSHEY_SIMPLEX,.25,{0,220,255});

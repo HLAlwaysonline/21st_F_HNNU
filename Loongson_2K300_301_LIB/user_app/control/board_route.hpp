@@ -1,0 +1,36 @@
+#ifndef USER_APP_BOARD_ROUTE_HPP
+#define USER_APP_BOARD_ROUTE_HPP
+#include <array>
+#include <cstdint>
+namespace cruise {
+struct RoutePoint { double x=0,y=0; }; // 毫米：车轴初始位置为0，右为x正，前为y正。
+struct BoardRouteCommand {
+    bool valid=false;
+    std::uint64_t token=0;
+    std::array<RoutePoint,4> points{};
+    double final_heading_deg=0;
+};
+enum class RouteStage {Idle,Align,Drive,FinalAlign,Done,Fault};
+struct BoardRouteFeedback {
+    RouteStage stage=RouteStage::Idle;
+    int target=0;
+    double x=0,y=0,heading_deg=0,distance_mm=0,heading_error_deg=0;
+    double speed_mps=0,yaw_dps=0;
+    bool allow_black=false;
+    const char* reason="idle";
+};
+bool valid_board_route(const BoardRouteCommand& route);
+// 由5ms控制线程喂真实速度、已校正方向的角速度及实际时间间隔；不使用图像帧数推进。
+class BoardRouteFollower {
+public:
+    BoardRouteFeedback update(const BoardRouteCommand& route,double dt,double yaw_dps,
+        double left_mps,double right_mps,double max_speed_mps);
+    bool active() const {return out_.stage!=RouteStage::Idle;}
+    void reset() { *this=BoardRouteFollower{}; }
+private:
+    BoardRouteCommand route_;
+    BoardRouteFeedback out_;
+    double elapsed_=0,settled_=0;
+};
+}
+#endif
