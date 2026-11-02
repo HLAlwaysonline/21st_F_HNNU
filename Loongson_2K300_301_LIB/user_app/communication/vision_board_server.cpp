@@ -64,6 +64,8 @@ std::string DebugServer::board_drive_json() const {
      <<",\"reason\":\""<<board_drive_reason_<<"\",\"left_pwm\":"<<motor.left_pwm<<",\"right_pwm\":"<<motor.right_pwm
      <<",\"yaw_valid\":"<<(motor.yaw_valid?"true":"false")<<",\"yaw_dps\":"<<motor.measured_yaw_dps
      <<",\"left_mps\":"<<motor.left_mps<<",\"right_mps\":"<<motor.right_mps
+     <<",\"route_speed_mps\":"<<board_.tuning.route_speed_mmps*.001<<",\"route_target_mps\":"
+     <<(motor.board_cruise && motor.route.token==board_.tuning.route.token?motor.route.speed_mps:0)
      <<",\"motion_source\":"<<static_cast<int>(motor.motion_source)<<",\"motion_epoch\":"<<motor.motion_epoch<<",\"route\":{\"stage\":"<<static_cast<int>(motor.route.stage)
      <<",\"target\":"<<motor.route.target<<",\"x_mm\":"<<motor.route.x<<",\"y_mm\":"<<motor.route.y
      <<",\"heading_deg\":"<<motor.route.heading_deg<<",\"distance_mm\":"<<motor.route.distance_mm
@@ -73,7 +75,7 @@ std::string DebugServer::board_drive_json() const {
      <<",\"control_age_ms\":"<<motor.control_age_ms<<'}';return s.str();
 }
 std::string DebugServer::board_config_line() const {
-    return "BYPASS_CONFIG 4 {\"revision\":"+std::to_string(board_.revision)+",\"values\":"+
+    return "BYPASS_CONFIG 5 {\"revision\":"+std::to_string(board_.revision)+",\"values\":"+
         board_live_values(board_.tuning)+",\"drive\":"+board_drive_json()+"}\n";
 }
 void DebugServer::publish_board(const BoardLiveFrame& frame,unsigned revision) {
@@ -81,13 +83,13 @@ void DebugServer::publish_board(const BoardLiveFrame& frame,unsigned revision) {
     if(!board_.active || board_.revision!=revision)return;
     if(board_.capture_requested && frame.capture.id && now_ms()<=board_capture_until_ms_) {
         board_capture_=frame.capture;board_capture_motion_=cruise::MotionSource::None;board_.capture_requested=false;
-        board_capture_reply_="BYPASS_CAPTURE 4 "+board_click_json(board_capture_)+"\n";
+        board_capture_reply_="BYPASS_CAPTURE 5 "+board_click_json(board_capture_)+"\n";
     }
-    board_result_="BYPASS 4 "+text+",\"revision\":"+std::to_string(revision)+",\"values\":"+
+    board_result_="BYPASS 5 "+text+",\"revision\":"+std::to_string(revision)+",\"values\":"+
         board_live_values(board_.tuning)+",\"drive\":"+board_drive_json()+"}\n";
 }
 bool DebugServer::board_command(int client,const std::string& line) {
-    if(line=="BYPASS_CLOSE") {close_board();return reply_line(client,"BYPASS_CLOSED 4\n");}
+    if(line=="BYPASS_CLOSE") {close_board();return reply_line(client,"BYPASS_CLOSED 5\n");}
     if(line=="BYPASS_OPEN")close_ring();
     board_request();
     std::string reply;
@@ -121,7 +123,7 @@ bool DebugServer::board_command(int client,const std::string& line) {
             board_driving_=start&&!error;
             if(board_driving_ && board_.tuning.plan_mode==2)board_route_used_=true;
             board_drive_reason_=error?error:start?"running":"stopped";
-            board_until_ms_=now+2000;reply="BYPASS_DRIVE 4 "+board_drive_json()+"\n";
+            board_until_ms_=now+2000;reply="BYPASS_DRIVE 5 "+board_drive_json()+"\n";
         } else if(line=="BYPASS_CAPTURE") {
             const auto m=motor_read_?motor_read_():cruise::MotorState{};
             if(board_.tuning.plan_mode!=2 || board_driving_ || m.mode!=cruise::MotorMode::Stopped)reply="ERR capture_stopped_mode2_required\n";
@@ -131,7 +133,7 @@ bool DebugServer::board_command(int client,const std::string& line) {
                 board_.capture_requested=true;board_capture_until_ms_=now_ms()+1500;board_until_ms_=now_ms()+2000;
                 reply=board_config_line();
             }
-        } else if(line.compare(0,16,"BYPASS_POINTS 4 ")==0) {
+        } else if(line.compare(0,16,"BYPASS_POINTS 5 ")==0) {
             std::istringstream in(line.substr(16));std::uint64_t id=0;std::array<cv::Point2f,4> points;std::string extra;
             bool valid=bool(in>>id);for(auto& p:points)valid=valid && bool(in>>p.x>>p.y);
             const auto m=motor_read_?motor_read_():cruise::MotorState{};
@@ -153,6 +155,8 @@ bool DebugServer::board_command(int client,const std::string& line) {
                     const double gy=board_capture_.origin_y+points[0].y*board_capture_.mm_per_pixel;
                     const cv::Mat local_to_ground=(cv::Mat_<double>(3,3)<<1,0,gx,0,-1,gy+route.points[0].y,0,0,1);
                     board_.tuning.route_to_image=board_capture_.inverse*local_to_ground;
+                    route.speed_mps=board_.tuning.route_speed_mmps*.001;
+                    route.accel_mps2=board_.tuning.route_accel_mmps2*.001;route.decel_mps2=board_.tuning.route_decel_mmps2*.001;
                     board_.tuning.route=route;++board_.revision;board_control_path_={};board_result_.clear();board_route_used_=false;
                     reply=board_config_line();
                 }
@@ -169,16 +173,17 @@ bool DebugServer::board_command(int client,const std::string& line) {
             else if(board_.capture_requested && now_ms()>board_capture_until_ms_) {
                 board_.capture_requested=false;reply="ERR capture_needs_fresh_stopped_target_at_row\n";
             }
-            else if(board_result_.empty())reply="BYPASS_WAIT 4\n";
+            else if(board_result_.empty())reply="BYPASS_WAIT 5\n";
             else {
                 reply=board_result_;reply.erase(reply.rfind(",\"drive\":"));reply+=",\"drive\":"+board_drive_json()+"}\n";
             }
-        } else if(line.compare(0,13,"BYPASS_SET 4 ")==0) {
+        } else if(line.compare(0,13,"BYPASS_SET 5 ")==0) {
             auto candidate=board_.tuning;auto& s=candidate.stages;int right=-1;std::string extra;
             std::istringstream in(line.substr(13));
             const bool valid=bool(in>>s.near_y>>s.side_pixels>>s.side_y>>s.lost_ms>>s.recover_ms>>
                 candidate.vehicle_width_mm>>candidate.margin_mm>>candidate.plan.angle_deg>>candidate.plan.out_cm>>
-                candidate.plan.pass_cm>>candidate.plan.return_cm>>right>>candidate.plan_mode) &&
+                candidate.plan.pass_cm>>candidate.plan.return_cm>>candidate.route_speed_mmps>>
+                candidate.route_accel_mmps2>>candidate.route_decel_mmps2>>right>>candidate.plan_mode) &&
                 !(in>>extra) && (right==0 || right==1);
             candidate.direction=right==1?BoardDirection::Right:BoardDirection::Left;
             if(!valid || !valid_board_live_tuning(candidate))reply="ERR bypass_range\n";

@@ -13,6 +13,7 @@ struct BoardLiveTuning {
     BoardDirection direction=BoardDirection::Left;
     int plan_mode=0; // 0保留边界偏移联调；1为用户指定的四点几何预览，禁止巡航；2为停车冻结点选后执行。
     BoardPlanTuning plan;
+    int route_speed_mmps=160,route_accel_mmps2=400,route_decel_mmps2=600;
     cruise::BoardRouteCommand route;
     cv::Mat route_to_image; // 冻结坐标到相机：仅绘制按里程估计的实时P点。
 };

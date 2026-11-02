@@ -10,6 +10,7 @@ struct BoardRouteCommand {
     std::array<RoutePoint,4> points{};
     double final_heading_deg=0;
     double arrival_forward_mm=0,arrival_slope=0; // 裁切下沿在当前车体地面系：y=forward+slope*x。
+    double speed_mps=.16,accel_mps2=.4,decel_mps2=.6;
 };
 enum class RouteStage {Idle,Align,Drive,FinalAlign,Done,Fault};
 struct BoardRouteFeedback {

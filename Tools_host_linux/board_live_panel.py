@@ -8,21 +8,26 @@ import time
 from urllib.parse import urlparse
 import cv2
 import numpy as np
-from PySide6.QtCore import Qt,QTimer,Signal
+from PySide6.QtCore import Qt,QTimer,Signal,QSaveFile,QIODevice
 from PySide6.QtGui import QKeySequence,QShortcut
 from PySide6.QtNetwork import QAbstractSocket,QTcpSocket
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,QLineEdit,
-    QPushButton,QSpinBox,QComboBox,QFileDialog,QScrollArea,QTabWidget)
+    QPushButton,QSpinBox,QDoubleSpinBox,QComboBox,QCheckBox,QFileDialog,QScrollArea,QTabWidget)
 from mjpeg_stream import MjpegStream
 from board_debug_core import PARAMETERS,STAGES,REASONS
 
 DATA=Path("/home/hl/05_AI/01_codex/03_Data/目标板绕行_20261101/实时巡航_20261102")
+PARAMETER_FILE=DATA/"bypass-template.json"
+SCALED=("route_speed_mmps","route_accel_mmps2","route_decel_mmps2")
 LIVE_PARAMETERS=PARAMETERS+(("vehicle_width_mm","车身最宽处含轮胎（毫米；0未标定）",0,600,0),
                             ("margin_mm","每侧额外余量（毫米；需实测）",0,150,0),
                             ("angle_deg","四点绕出 / 回归角度（度）",5,75,45),
                             ("out_cm","P0→P1 实际段长（厘米）",5,150,20),
                             ("pass_cm","P1→P2 实际段长（厘米）",5,200,30),
-                            ("return_cm","P2→P3 实际段长（厘米）",5,150,20))
+                            ("return_cm","P2→P3 实际段长（厘米）",5,150,20),
+                            ("route_speed_mmps","四点绕行目标速度（米/秒）",50,7000,160),
+                            ("route_accel_mmps2","起步加速度（米/秒²）",50,5000,400),
+                            ("route_decel_mmps2","减速度（米/秒²）",50,5000,600))
 KEYS=[p[0] for p in LIVE_PARAMETERS]+["right","plan_mode"]
 ROUTE_REASONS={
     "VEHICLE_WIDTH_REQUIRED":"车宽未标定，遇板后停车",
@@ -54,10 +59,31 @@ def checked_values(values):
         raise ValueError("板端绕障参数无效")
     return values
 
+def checked_template(data):
+    if not isinstance(data,dict) or set(data)!={"version","values","offsets_mm","source"} or type(data["version"]) is not int or data["version"]!=1:
+        raise ValueError("四点模板版本或格式不正确")
+    values=checked_values(data["values"]);points=data["offsets_mm"]
+    if values["plan_mode"]!=2 or data["source"] not in ("board","screenshot-rounded-1mm"):
+        raise ValueError("模板必须来自四点点选模式")
+    if not isinstance(points,list) or len(points)!=4 or any(not isinstance(p,list) or len(p)!=2 or any(
+        type(v) not in (int,float) or not math.isfinite(v) for v in p) for p in points):raise ValueError("模板四点无效")
+    if points[0]!=[0,0] or any(abs(x)>3000 or y<0 or y>4000 for x,y in points):raise ValueError("模板必须以P0为相对原点")
+    for a,b in zip(points,points[1:]):
+        if b[1]<=a[1]+10 or not 20<=math.hypot(b[0]-a[0],b[1]-a[1])<=2000:raise ValueError("模板点序或段长无效")
+    side=1 if values["right"] else -1
+    if any(points[i][0]*side<20 for i in (1,2)):raise ValueError("模板方向与左右绕行选择不符")
+    return data
+
+def read_template():
+    if PARAMETER_FILE.stat().st_size>20000:raise ValueError("模板文件过大")
+    return checked_template(json.loads(PARAMETER_FILE.read_text()))
+
 class BoardLivePanel(QWidget):
     connection_active=Signal(bool)
     def __init__(self,canvas_class,parent=None,debug_port=8091,image_port=8081):
         super().__init__(parent)
+        self.template=None
+        self.template_requires_freeze=False
         self.debug_port,self.image_port=debug_port,image_port
         self.stream=MjpegStream();self.socket=QTcpSocket(self)
         self.socket.connected.connect(lambda:self.send("BYPASS_OPEN"))
@@ -105,8 +131,14 @@ class BoardLivePanel(QWidget):
         self.direction=QComboBox();self.direction.addItems(["左绕","右绕（真实录像待验证）"]);form.addRow("人工指定方向",self.direction)
         self.direction.currentIndexChanged.connect(self.dirty)
         for k,title,lo,hi,value in LIVE_PARAMETERS:
-            spin=QSpinBox();spin.setRange(lo,hi);spin.setValue(value);spin.valueChanged.connect(self.dirty)
-            self.spins[k]=spin;form.addRow(title,spin)
+            spin=QDoubleSpinBox() if k in SCALED else QSpinBox()
+            if k in SCALED:spin.setDecimals(3);spin.setSingleStep(.02 if k==SCALED[0] else .1)
+            scale=1000 if k in SCALED else 1
+            spin.setRange(lo/scale,hi/scale) if k in SCALED else spin.setRange(lo,hi)
+            spin.setValue(value/scale if k in SCALED else value);spin.valueChanged.connect(self.dirty)
+            self.spins[k]=spin
+            if k in SCALED:form.insertRow(2+SCALED.index(k),title,spin)
+            else:form.addRow(title,spin)
         self.capture_button=QPushButton("停车冻结逆透视图，重新点选")
         self.capture_button.clicked.connect(self.capture)
         self.points_button=QPushButton("应用P0～P3（不自动启动）")
@@ -115,29 +147,68 @@ class BoardLivePanel(QWidget):
         self.click_label.setWordWrap(True)
         form.addRow(self.capture_button);form.addRow(self.points_button);form.addRow(self.click_label)
         self.apply_button=QPushButton("应用到板端并重置状态");self.apply_button.clicked.connect(self.apply)
-        form.addRow(self.apply_button)
+        self.save_button=QPushButton("保存参数与四点模板");self.save_button.clicked.connect(self.save)
+        self.load_button=QPushButton("读取参数与四点模板");self.load_button.clicked.connect(self.load)
+        self.use_template=QCheckBox("按模板展开四点（冻结后点P0定位）")
+        self.use_template.toggled.connect(lambda _:self.controls())
+        form.insertRow(5,self.use_template)
         hint=QLabel("巡航沿用遥控页已应用的二档参数；参数变更先停车。\n"
+                    "四点速度不超过二档基础上限；保存到电脑，读取后须应用、重新冻结并点P0定位。\n"
                     "点选执行以四点坐标为准，45度和段长参数只用于几何预览。\n"
                     "关闭、切换录像页、最小化、断连、视觉失效均停止；重新连接需手动启动。\n"
                     "录制保存带标注画面及旁边的遥测日志，两路到达时间并非严格逐帧同步。")
         hint.setWordWrap(True);form.addRow(hint)
         parameters=QWidget();parameters.setLayout(form);scroll=QScrollArea();scroll.setWidgetResizable(True)
-        scroll.setWidget(parameters);body.addWidget(scroll,1);layout.addLayout(body,1)
+        scroll.setWidget(parameters);right=QVBoxLayout();right.addWidget(scroll,1)
+        for button in (self.apply_button,self.save_button,self.load_button):right.addWidget(button)
+        body.addLayout(right,1);layout.addLayout(body,1)
         for key in ("Space","Escape"):
             shortcut=QShortcut(QKeySequence(key),self);shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(self.stop_cruise)
         self.controls()
 
     def values(self):
-        return {**{k:s.value() for k,s in self.spins.items()},"right":self.direction.currentIndex(),
+        return {**{k:round(s.value()*1000) if k in SCALED else s.value() for k,s in self.spins.items()},"right":self.direction.currentIndex(),
             "plan_mode":self.plan_mode.currentIndex()}
+
+    def set_values(self,values):
+        for k,spin in self.spins.items():spin.setValue(values[k]/1000 if k in SCALED else values[k])
+        self.direction.setCurrentIndex(values["right"]);self.plan_mode.setCurrentIndex(values["plan_mode"])
+
+    def notice(self,message):
+        self.operation_error=message;self.status.setText(message)
+
+    def save(self):
+        if not self.save_button.isEnabled():return
+        try:
+            if PARAMETER_FILE.exists():read_template() # 坏文件或未知版本不静默覆盖。
+            points=self.last_info["click_route"]["points_mm"];origin=points[0]
+            data=checked_template({"version":1,"values":self.applied,"source":"board",
+                "offsets_mm":[[p[0]-origin[0],p[1]-origin[1]] for p in points]})
+            PARAMETER_FILE.parent.mkdir(parents=True,exist_ok=True)
+            encoded=json.dumps(data,ensure_ascii=False,indent=2).encode();file=QSaveFile(str(PARAMETER_FILE))
+            if not file.open(QIODevice.WriteOnly) or file.write(encoded)!=len(encoded) or not file.commit():raise OSError(file.errorString())
+            self.template=data;self.use_template.setChecked(True)
+            self.notice("板端回读参数和四点相对模板已保存到电脑："+str(PARAMETER_FILE))
+        except (OSError,ValueError,KeyError,TypeError) as exc:self.notice("保存失败："+str(exc))
+        self.controls()
+
+    def load(self):
+        if not self.load_button.isEnabled():return
+        try:
+            data=read_template();self.set_values(data["values"]);self.template=data;self.use_template.setChecked(True)
+            self.template_requires_freeze=True;self.snapshot=None;self.click_points=[];self.frozen_image=None
+            note="（截图按1毫米显示精度保存）" if data["source"]=="screenshot-rounded-1mm" else ""
+            self.notice("已读取到编辑区"+note+"；请应用参数、重新冻结后点P0展开模板，核对并应用四点；不会自动启动。")
+        except (OSError,ValueError,KeyError,TypeError) as exc:self.notice("读取失败："+str(exc))
+        self.controls()
 
     def controls(self):
         now=time.monotonic();current=bool(self.ready and self.last_info and self.applied==self.values()
             and self.last_info["valid"] and now-self.frame_at<.5 and now-self.image_at<.5)
         drive=self.drive or {};running=drive.get("running",False)
         self.start_button.setEnabled(bool(current and drive.get("supported") and drive.get("powered")
-            and not running and not self.drive_pending and not self.pending and (self.plan_mode.currentIndex()==0 or
+            and not running and not (self.plan_mode.currentIndex()==2 and self.template_requires_freeze) and not self.drive_pending and not self.pending and (self.plan_mode.currentIndex()==0 or
                 self.plan_mode.currentIndex()==2 and drive.get("route_ready") is True)))
         clickable=self.ready and self.applied==self.values() and self.plan_mode.currentIndex()==2 and not running and not self.pending and not self.drive_pending
         self.capture_button.setEnabled(bool(clickable))
@@ -145,14 +216,21 @@ class BoardLivePanel(QWidget):
         self.stop_button.setEnabled(self.ready)
         self.record_button.setEnabled(self.writer is not None or self.ready and self.overlay is not None and now-self.image_at<.5)
         self.apply_button.setEnabled(self.ready and not running and not self.drive_pending and not self.pending)
+        editable=self.ready and not running and not self.drive_pending and not self.pending
+        self.load_button.setEnabled(bool(editable))
+        self.save_button.setEnabled(bool(editable and not self.template_requires_freeze and self.last_info and self.applied==self.values() and
+            self.last_info.get("click_route",{}).get("valid") and self.plan_mode.currentIndex()==2))
+        self.use_template.setEnabled(bool(editable and self.template and not self.click_points))
         for w in (*self.spins.values(),self.direction,self.plan_mode):w.setEnabled(not running and not self.drive_pending)
         for k in ("angle_deg","out_cm","pass_cm","return_cm"):
             self.spins[k].setEnabled(not running and not self.drive_pending and self.plan_mode.currentIndex()==1)
+        for k in SCALED:self.spins[k].setEnabled(not running and not self.drive_pending and self.plan_mode.currentIndex()==2)
         if not self.ready:reason="请先连接实时绕障画面"
         elif self.pending or self.drive_pending:reason="等待板端确认操作"
         elif running:reason="绕障巡航运行中"
         elif not self.last_info:reason="等待当前参数对应的板端新帧"
         elif self.applied!=self.values():reason="参数已修改，请应用到板端并重置状态"
+        elif self.plan_mode.currentIndex()==2 and self.template_requires_freeze:reason="模板已读取，请重新冻结并点P0定位，核对并应用四点"
         elif self.plan_mode.currentIndex()==1:reason="四点规划预览：只显示路径，尚未接入P1/P2/P3到点控制"
         elif self.plan_mode.currentIndex()==2 and not drive.get("route_ready"):
             reason="本轮路径已使用，须停车重新冻结点选" if drive.get("route_used") else "请停车冻结逆透视图，点选并应用P0～P3；冻结后不要移动车辆"
@@ -192,7 +270,7 @@ class BoardLivePanel(QWidget):
         self.stop_recording();self.last_info=None;self.applied=None
         self.plan_canvas.set_frame(None);self.plan_label.setText("等待新参数对应的四点路径")
         self.snapshot=None;self.click_points=[];self.frozen_image=None;self.click_canvas.set_frame(None)
-        self.send("BYPASS_SET 4 "+" ".join(str(v[k]) for k in KEYS));self.controls()
+        self.send("BYPASS_SET 5 "+" ".join(str(v[k]) for k in KEYS));self.controls()
 
     def show_plan(self,data):
         if not isinstance(data,dict) or any(type(data[k]) is not bool for k in ("generated","projected","current_frame_only")):
@@ -232,7 +310,18 @@ class BoardLivePanel(QWidget):
 
     def click_point(self,x,y):
         if not self.snapshot or self.frozen_image is None or len(self.click_points)>=4 or (self.drive or {}).get("running") or self.pending:return
-        self.click_points.append((x,y));image=self.frozen_image.copy()
+        if not self.click_points and self.use_template.isChecked() and self.template:
+            scale=self.snapshot.get("mm_per_pixel")
+            if type(scale) not in (int,float) or not math.isfinite(scale) or not .1<=scale<=100:
+                self.notice("冻结图缺少有效毫米比例，请更新板端程序并重新冻结");return
+            if self.direction.currentIndex()!=self.template["values"]["right"]:
+                self.notice("模板左右方向不符，请恢复方向或取消按模板展开");return
+            points=[(round(x+p[0]/scale),round(y-p[1]/scale)) for p in self.template["offsets_mm"]]
+            if any(not 0<=a<=399 or not 0<=b<=399 for a,b in points):
+                self.notice("模板超出当前逆透视范围，请重新定位P0或取消模板后手动选点");return
+            self.click_points=points
+        else:self.click_points.append((x,y))
+        image=self.frozen_image.copy()
         for i,p in enumerate(self.click_points):
             if i:cv2.line(image,self.click_points[i-1],p,(200,0,200),2)
             cv2.circle(image,p,4,(0,0,255),-1);cv2.putText(image,f"P{i}",(p[0]+5,p[1]-5),cv2.FONT_HERSHEY_SIMPLEX,.5,(0,0,255),1)
@@ -243,7 +332,7 @@ class BoardLivePanel(QWidget):
     def apply_points(self):
         if not self.points_button.isEnabled():return
         self.last_info=None
-        self.send("BYPASS_POINTS 4 "+str(self.snapshot["id"])+" "+" ".join(str(v) for p in self.click_points for v in p))
+        self.send("BYPASS_POINTS 5 "+str(self.snapshot["id"])+" "+" ".join(str(v) for p in self.click_points for v in p))
         self.controls()
 
     def start_cruise(self):
@@ -270,6 +359,8 @@ class BoardLivePanel(QWidget):
             raise ValueError("巡航能力字段无效")
         if type(data["speed_mps"]) not in (float,int) or not math.isfinite(data["speed_mps"]) or not 0<=data["speed_mps"]<=7:
             raise ValueError("巡航速度无效")
+        if any(type(data[k]) not in (int,float) or not math.isfinite(data[k]) or not 0<=data[k]<=7 for k in ("route_speed_mps","route_target_mps")):
+            raise ValueError("独立绕行速度回读无效")
         if not isinstance(data["reason"],str) or any(type(data[k]) is not int for k in ("left_pwm","right_pwm")):
             raise ValueError("巡航输出字段无效")
         self.drive=data
@@ -280,15 +371,17 @@ class BoardLivePanel(QWidget):
             "vision_source":"等待本窗口的新视觉帧","unsupported":"当前板端没有绕障巡航接口",
             "busy":"请先停止其他电机控制模式","ring_timeout":"调试心跳超时，已停车",
         }.get(data["reason"],data["reason"])
-        self.drive_label.setText(f"板端：{state} · 基础目标 {data['speed_mps']:.3f}米/秒 · PWM {data['left_pwm']}/{data['right_pwm']}")
+        self.drive_label.setText(f"板端：{state} · 二档基础 {data['speed_mps']:.3f}米/秒 · PWM {data['left_pwm']}/{data['right_pwm']}")
         if all(type(data.get(k)) in (int,float) and math.isfinite(data[k]) for k in ("left_mps","right_mps")):
             self.drive_label.setText(self.drive_label.text()+f" · 实测轮速 L/R {data['left_mps']:+.4f}/{data['right_mps']:+.4f}米/秒")
+        if self.plan_mode.currentIndex()==2:
+            self.drive_label.setText(self.drive_label.text()+f" · 绕行设定 {data['route_speed_mps']:.3f}米/秒 · 本拍目标 {data['route_target_mps']:.3f}米/秒")
         if data.get("yaw_valid") is True and type(data.get("yaw_dps")) in (int,float) and math.isfinite(data["yaw_dps"]):
             self.drive_label.setText(self.drive_label.text()+f" · Z角速度 {data['yaw_dps']:+.1f}°/秒")
 
     def line(self,line):
         if line=="BOARDVISION 5":return
-        if line.startswith("BYPASS 4 ") or line.startswith("BYPASS_CAPTURE 4 ") or line=="BYPASS_WAIT 4":self.poll_pending=False
+        if line.startswith("BYPASS 5 ") or line.startswith("BYPASS_CAPTURE 5 ") or line=="BYPASS_WAIT 5":self.poll_pending=False
         else:self.pending=False
         if line.startswith("ERR ") and self.ready and not (self.drive or {}).get("running"):
             self.pending=self.poll_pending=self.drive_pending=False
@@ -315,18 +408,19 @@ class BoardLivePanel(QWidget):
             self.controls();return
         if line.startswith("ERR "):
             self.stop();self.status.setText("板端拒绝请求："+line+"；旧main需要更新，二档需已标定");return
-        if line.startswith("BYPASS_CAPTURE 4 "):
+        if line.startswith("BYPASS_CAPTURE 5 "):
             data=json.loads(line[17:])
             if type(data["id"]) is not int or data["id"]<1 or data["width"]!=400 or data["height"]!=400 or data["p0_forward_mm"]!=270:
                 raise ValueError("冻结图参数无效")
             encoded=bytes.fromhex(data["bits_hex"])
             if len(encoded)!=20000:raise ValueError("冻结逆透视图无效")
             image=cv2.cvtColor(np.unpackbits(np.frombuffer(encoded,np.uint8)).reshape(400,400)*255,cv2.COLOR_GRAY2BGR)
-            self.snapshot=data;self.click_points=[];self.frozen_image=image;self.operation_error=""
+            self.snapshot=data;self.click_points=[];self.frozen_image=image;self.operation_error="";self.template_requires_freeze=False
             self.click_canvas.set_frame(image);self.views.setCurrentWidget(self.click_canvas)
             self.plan_label.setText("逆透视图已冻结，现在可依次点选P0、P1、P2、P3；冻结后不要移动车辆")
-            self.click_label.setText("已冻结，依次点选P0→P1→P2→P3。P0为车轴前27厘米的中心线点；P3回白色赛道。到点按裁切下沿，不再等车轴开到P点。")
-        elif line.startswith("BYPASS_CONFIG 4 "):
+            self.click_label.setText("已冻结，请只点P0定位，按毫米比例展开模板四点，核对后再应用。" if self.use_template.isChecked() and self.template else
+                "已冻结，依次点选P0→P1→P2→P3。P0为车轴前27厘米的中心线点；P3回白色赛道。到点按裁切下沿，不再等车轴开到P点。")
+        elif line.startswith("BYPASS_CONFIG 5 "):
             data=json.loads(line[16:]);v=checked_values(data["values"])
             if type(data["revision"]) is not int or data["revision"]<1:raise ValueError("版本无效")
             opening=not self.ready
@@ -335,14 +429,13 @@ class BoardLivePanel(QWidget):
             self.sequence=0 if opening else self.stream.latest(self.sequence)[0]
             self.image_at=self.frame_at=0.;self.overlay=None;self.canvas.set_frame(None)
             self.plan_canvas.set_frame(None);self.plan_label.setText("冻结前显示实时参考画面，暂不可点选；请停车后点击右侧冻结按钮" if v["plan_mode"]==2 and self.snapshot is None else "等待本帧四点路径")
-            for k,s in self.spins.items():s.setValue(v[k])
-            self.direction.setCurrentIndex(v["right"]);self.plan_mode.setCurrentIndex(v["plan_mode"]);self.ready=True;self.drive_state(data["drive"])
+            self.set_values(v);self.ready=True;self.drive_state(data["drive"])
             if opening:self.views.setCurrentWidget(self.canvas);self.stream.start(f"http://{self.host}:{self.image_port}/stream")
             self.status.setText("模式已确认，等待板端实际应用的新帧")
-        elif line.startswith("BYPASS_DRIVE 4 "):
+        elif line.startswith("BYPASS_DRIVE 5 "):
             self.drive_pending=False;self.drive_state(json.loads(line[15:]))
-        elif line=="BYPASS_WAIT 4":self.status.setText("等待板端绕障帧")
-        elif line.startswith("BYPASS 4 "):
+        elif line=="BYPASS_WAIT 5":self.status.setText("等待板端绕障帧")
+        elif line.startswith("BYPASS 5 "):
             data=json.loads(line[9:]);v=checked_values(data["values"])
             if data["source"]!="board" or data["revision"]!=self.revision or type(data["stage"]) is not int or not 0<=data["stage"]<7:
                 raise ValueError("结果来源、阶段或版本不匹配")
@@ -373,7 +466,7 @@ class BoardLivePanel(QWidget):
                 f"{REASONS.get(data['reason'],data['reason'])} · {ROUTE_REASONS.get(data['route_reason'],data['route_reason'])}")
             status=f"板端帧 {data['frame']} · 参数版本 {self.revision} · 主窗口取流已暂停"
             self.status.setText(status+(" · "+self.operation_error if self.operation_error else ""))
-        elif line!="BYPASS_CLOSED 4":raise ValueError("板端程序版本不匹配，请更新本轮main并重启上位机")
+        elif line!="BYPASS_CLOSED 5":raise ValueError("板端程序版本不匹配，请更新本轮main并重启上位机")
         self.controls()
 
     def poll(self):

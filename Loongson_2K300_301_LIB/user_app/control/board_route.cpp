@@ -11,6 +11,9 @@ bool valid_board_route(const BoardRouteCommand& r) {
     if(!r.valid || !r.token || !std::isfinite(r.final_heading_deg) || std::abs(r.final_heading_deg)>180)return false;
     if(!std::isfinite(r.arrival_forward_mm) || r.arrival_forward_mm<20 || r.arrival_forward_mm>1000 ||
         !std::isfinite(r.arrival_slope) || std::abs(r.arrival_slope)>1)return false;
+    if(!std::isfinite(r.speed_mps) || r.speed_mps<.05 || r.speed_mps>7 ||
+        !std::isfinite(r.accel_mps2) || r.accel_mps2<.05 || r.accel_mps2>5 ||
+        !std::isfinite(r.decel_mps2) || r.decel_mps2<.05 || r.decel_mps2>5)return false;
     RoutePoint previous;
     for(const auto& p:r.points) {
         if(!std::isfinite(p.x) || !std::isfinite(p.y) || std::abs(p.x)>3000 || p.y<0 || p.y>4000 ||
@@ -30,7 +33,8 @@ BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double 
         !std::isfinite(max_speed) || max_speed<=0 || max_speed>7)return fail("route_input");
     if(out_.stage==RouteStage::Idle) {route_=r;out_.token=r.token;out_.stage=RouteStage::Drive;out_.reason="follow_crop_reference";}
     if(r.token!=route_.token || r.final_heading_deg!=route_.final_heading_deg ||
-        r.arrival_forward_mm!=route_.arrival_forward_mm || r.arrival_slope!=route_.arrival_slope)return fail("route_changed");
+        r.arrival_forward_mm!=route_.arrival_forward_mm || r.arrival_slope!=route_.arrival_slope ||
+        r.speed_mps!=route_.speed_mps || r.accel_mps2!=route_.accel_mps2 || r.decel_mps2!=route_.decel_mps2)return fail("route_changed");
     for(int i=0;i<4;++i)if(r.points[i].x!=route_.points[i].x || r.points[i].y!=route_.points[i].y)return fail("route_changed");
     elapsed_+=dt;if(elapsed_>45)return fail("route_timeout");
     const double heading_mid=(out_.heading_deg+yaw*dt*.5)*pi/180;
@@ -74,12 +78,13 @@ BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double 
         const double ey=(aim.x-front.x)*sn+(aim.y-front.y)*cs;
         out_.heading_error_deg=std::atan2(ex,ey)*180/pi;
         // 前向参考点的平面速度由v与L*omega组成；不套用汽车方向盘/轴距模型。
-        speed_target=clamp(4*ey*.001,0,max_speed);
-        yaw_target=clamp(4*ex/route_.arrival_forward_mm*180/pi,-75,75);
+        const double speed=std::min(route_.speed_mps,max_speed),gain=speed/.04;
+        speed_target=clamp(gain*ey*.001,0,speed);
+        yaw_target=clamp(gain*ex/route_.arrival_forward_mm*180/pi,-75,75);
         out_.reason="follow_crop_reference";
     }
     // 仅此独立绕行模块：限制目标变化，路段切换不清零前进速度。
-    out_.speed_mps+=clamp(speed_target-out_.speed_mps,-.6*dt,.4*dt);
+    out_.speed_mps+=clamp(speed_target-out_.speed_mps,-route_.decel_mps2*dt,route_.accel_mps2*dt);
     out_.yaw_dps+=clamp(yaw_target-out_.yaw_dps,-90*dt,90*dt);
     return out_;
 }

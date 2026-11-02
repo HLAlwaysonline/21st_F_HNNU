@@ -25,11 +25,11 @@ int main() {
     timeval timeout{2,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
     sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_port=htons(8091);addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     assert(connect(fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0);assert(ask(fd)=="BOARDVISION 5");
-    assert(ask(fd,"BYPASS_OPEN").find("BYPASS_CONFIG 4 ")==0);
-    assert(ask(fd,"BYPASS_SET 3 65 20 84 220 600 190 0 45 20 30 20 0 2")=="ERR bypass_syntax");
-    assert(ask(fd,"BYPASS_SET 4 65 20 84 220 600 190 0 45 20 30 20 0 2").find("BYPASS_CONFIG 4 ")==0);
+    assert(ask(fd,"BYPASS_OPEN").find("BYPASS_CONFIG 5 ")==0);
+    assert(ask(fd,"BYPASS_SET 4 65 20 84 220 600 190 0 45 20 30 20 0 2")=="ERR bypass_syntax");
+    assert(ask(fd,"BYPASS_SET 5 65 20 84 220 600 190 0 45 20 30 20 240 500 800 0 2").find("BYPASS_CONFIG 5 ")==0);
     assert(ask(fd,"BYPASS_CRUISE 1").find("\"reason\":\"vision\"")!=std::string::npos && !starts);
-    assert(ask(fd,"BYPASS_CAPTURE").find("BYPASS_CONFIG 4 ")==0);
+    assert(ask(fd,"BYPASS_CAPTURE").find("BYPASS_CONFIG 5 ")==0);
     auto request=server.board_request();assert(request.capture_requested);
     cv::Mat binary(120,160,CV_8UC1,cv::Scalar(0));binary(cv::Rect(60,25,40,68)).setTo(255);
     const cv::Mat H=(cv::Mat_<double>(3,3)<<10,0,-800,0,10,0,0,0,1);cv::Mat inverse;cv::invert(H,inverse);
@@ -41,26 +41,27 @@ int main() {
         server.publish_board(frame,server.board_request().revision);
     };
     freeze();
-    const auto response=ask(fd,"BYPASS_GET");assert(response.find("BYPASS_CAPTURE 4 ")==0 && response.size()>40000);
-    std::ostringstream points;points<<"BYPASS_POINTS 4 77";
+    const auto response=ask(fd,"BYPASS_GET");assert(response.find("BYPASS_CAPTURE 5 ")==0 && response.size()>40000);
+    std::ostringstream points;points<<"BYPASS_POINTS 5 77";
     for(const auto& p:std::array<cv::Point2f,4>{{{80,88},{57,75},{57,58},{80,49}}})
         points<<' '<<(p.x*10-800-frame.capture.origin_x)/frame.capture.mm_per_pixel<<' '<<(p.y*10-frame.capture.origin_y)/frame.capture.mm_per_pixel;
     motor.control_age_ms=21;assert(ask(fd,points.str())=="ERR capture_control_stale");motor.control_age_ms=0;
     motor.yaw_valid=false;assert(ask(fd,points.str())=="ERR capture_imu_stale");motor.yaw_valid=true;
     motor.mode=MotorMode::Manual;assert(ask(fd,points.str())=="ERR capture_not_stopped");motor.mode=MotorMode::Stopped;
-    const auto wrong_id=std::string("BYPASS_POINTS 4 78")+points.str().substr(18);
+    const auto wrong_id=std::string("BYPASS_POINTS 5 78")+points.str().substr(18);
     assert(ask(fd,wrong_id)=="ERR capture_id_mismatch");
     // 冻结前余量不影响冻结后基准：旧全局计数可变化，但±0.23mm不能使四点失效。
     ++motor.motion_epoch;motor.left_position_mm+=.23;motor.right_position_mm-=.23;
-    assert(ask(fd,points.str()).find("BYPASS_CONFIG 4 ")==0);
+    assert(ask(fd,points.str()).find("BYPASS_CONFIG 5 ")==0);
     motor.left_position_mm+=3.1;assert(ask(fd,points.str())=="ERR capture_wheel_moved");
     motor.left_position_mm=100.9;motor.right_position_mm=-42.1;
     assert(ask(fd,points.str())=="ERR capture_wheel_moved"); // 推回也不能恢复旧冻结。
     ask(fd,"BYPASS_CAPTURE");freeze();ask(fd,"BYPASS_GET");
     ++motor.gyro_motion_epoch;assert(ask(fd,points.str())=="ERR capture_yaw_moved");
     ask(fd,"BYPASS_CAPTURE");freeze();ask(fd,"BYPASS_GET");
-    assert(ask(fd,points.str()).find("BYPASS_CONFIG 4 ")==0);
+    assert(ask(fd,points.str()).find("BYPASS_CONFIG 5 ")==0);
     request=server.board_request();assert(request.tuning.route.valid && !request.tuning.route_to_image.empty());
+    assert(request.tuning.route.speed_mps==.24 && request.tuning.route.accel_mps2==.5 && request.tuning.route.decel_mps2==.8);
     BoardLiveProcessor renderer;
     auto projected=renderer.update(binary,request.config,request.tuning,H,inverse,100,100,25,motor);
     assert(projected.route_visible[0] && std::abs(projected.route_image[0].y-88)<.01);
@@ -81,15 +82,17 @@ int main() {
     assert(ask(fd,"BYPASS_CRUISE 1").find("\"reason\":\"vision\"")!=std::string::npos && !starts);
     motor.right_position_mm-=3.1;assert(!server.board_path(frame,request.revision).valid);
     ask(fd,"BYPASS_CAPTURE");freeze();ask(fd,"BYPASS_GET");
-    assert(ask(fd,points.str()).find("BYPASS_CONFIG 4 ")==0);
+    assert(ask(fd,points.str()).find("BYPASS_CONFIG 5 ")==0);
     request=server.board_request();frame.path.result.board_route=request.tuning.route;
     frame.path.result.timestamp_ms=ms();server.board_path(frame,request.revision);
-    assert(ask(fd,"BYPASS_CRUISE 1").find("\"running\":true")!=std::string::npos && starts==1);
+    motor.route.token=request.tuning.route.token;motor.route.speed_mps=.12;
+    const auto started=ask(fd,"BYPASS_CRUISE 1");
+    assert(started.find("\"running\":true")!=std::string::npos && started.find("\"route_target_mps\":0.12")!=std::string::npos && starts==1);
     motor.left_position_mm+=20;assert(server.board_path(frame,request.revision).valid); // 运行后的实际位移不重置已锁定路线。
     assert(ask(fd,"BYPASS_CAPTURE")=="ERR capture_stopped_mode2_required");
-    ask(fd,"BYPASS_CRUISE 0");assert(!motor.board_cruise);
+    assert(ask(fd,"BYPASS_CRUISE 0").find("\"route_target_mps\":0,")!=std::string::npos);assert(!motor.board_cruise);
     assert(!server.board_path(frame,request.revision).valid);
     ask(fd,"BYPASS_CRUISE 1");assert(starts==1); // 停车后不可重跑旧轴心坐标。
     close(fd);running=false;
-    std::cout<<"PASS schema4 freeze/click TCP, no auto start, stale/moved revision, run-scoped path and no old-route restart\n";
+    std::cout<<"PASS schema5 freeze/click TCP, no auto start, stale/moved revision, run-scoped path and no old-route restart\n";
 }

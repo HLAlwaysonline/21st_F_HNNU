@@ -3,6 +3,8 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <algorithm>
+#include <utility>
 int main() {
     using namespace cruise;
     { // 冻结后留出鼠标点选时间：静止正负噪声不能累计成“车辆移动”。
@@ -89,6 +91,27 @@ int main() {
         assert(std::abs(f.heading_deg-end)<3 && !f.speed_mps && !f.yaw_dps);
         assert(machine.update({},.005,0,0,0,.3).stage==RouteStage::Done);
     }
+    auto run_speed=[&](const BoardRouteCommand& geometry,double speed,double ceiling) {
+        auto r=geometry;r.speed_mps=speed;BoardRouteFollower follower;BoardRouteFeedback f;double v=0,w=0,peak=0;
+        for(int i=0;i<9000;++i) {
+            f=follower.update(r,.005,w,v,v,ceiling);v=f.speed_mps;w=f.yaw_dps;peak=std::max(peak,v);
+            assert(f.stage!=RouteStage::Fault && v<=std::min(speed,ceiling)+1e-9);
+            if(f.stage==RouteStage::Done)return std::make_pair(i*.005,peak);
+        }
+        assert(false);return std::make_pair(0.,0.);
+    };
+    const auto slow=run_speed(route,.10,.3),fast=run_speed(route,.24,.3),limited=run_speed(route,.24,.08);
+    assert(fast.first<slow.first && fast.second>slow.second && limited.second<=.080001);
+    auto screenshot=route;screenshot.points={{{0,270},{-290,361},{-281,771},{29,974}}};screenshot.final_heading_deg=3.5;
+    assert(run_speed(screenshot,.24,.3).first<run_speed(screenshot,.16,.3).first);
+    for(double accel:{.1,.8}) {
+        auto r=route;r.accel_mps2=accel;BoardRouteFollower follower;double v=0,w=0;
+        for(int i=0;i<20;++i) {const auto f=follower.update(r,.005,w,v,v,.3);assert(f.speed_mps<=v+accel*.005+1e-9);v=f.speed_mps;w=f.yaw_dps;}
+    }
+    auto invalid=route;invalid.speed_mps=0;assert(!valid_board_route(invalid));
+    invalid=route;invalid.accel_mps2=-1;assert(!valid_board_route(invalid));
+    BoardRouteFollower speed_changed;speed_changed.update(route,.005,0,0,0,.3);
+    auto edited=route;edited.speed_mps=.2;assert(speed_changed.update(edited,.005,0,0,0,.3).stage==RouteStage::Fault);
     BoardRouteFollower changed;changed.update(route,.005,0,0,0,.3);
     auto r=route;r.points[2].x+=1;
     assert(changed.update(r,.005,0,0,0,.3).stage==RouteStage::Fault);

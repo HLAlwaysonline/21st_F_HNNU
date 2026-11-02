@@ -9,6 +9,8 @@ bool valid_board_live_tuning(const BoardLiveTuning& t) {
     return s.near_y>=25 && s.near_y<s.side_y && s.side_y<=87 && s.side_pixels>=5 && s.side_pixels<=50 &&
         s.lost_ms>=120 && s.lost_ms<=1000 && s.recover_ms>=200 && s.recover_ms<=3000 &&
         t.vehicle_width_mm>=0 && t.vehicle_width_mm<=600 && t.margin_mm>=0 && t.margin_mm<=150 &&
+        t.route_speed_mmps>=50 && t.route_speed_mmps<=7000 && t.route_accel_mmps2>=50 && t.route_accel_mmps2<=5000 &&
+        t.route_decel_mmps2>=50 && t.route_decel_mmps2<=5000 &&
         (t.plan_mode>=0 && t.plan_mode<=2) && valid_board_plan_tuning(t.plan) &&
         (t.direction==BoardDirection::Left || t.direction==BoardDirection::Right);
 }
@@ -19,7 +21,9 @@ std::string board_live_values(const BoardLiveTuning& t) {
      <<",\"vehicle_width_mm\":"<<t.vehicle_width_mm<<",\"margin_mm\":"<<t.margin_mm
      <<",\"right\":"<<(t.direction==BoardDirection::Right?1:0)<<",\"plan_mode\":"<<t.plan_mode
      <<",\"angle_deg\":"<<t.plan.angle_deg<<",\"out_cm\":"<<t.plan.out_cm
-     <<",\"pass_cm\":"<<t.plan.pass_cm<<",\"return_cm\":"<<t.plan.return_cm<<'}';return o.str();
+     <<",\"pass_cm\":"<<t.plan.pass_cm<<",\"return_cm\":"<<t.plan.return_cm
+     <<",\"route_speed_mmps\":"<<t.route_speed_mmps<<",\"route_accel_mmps2\":"<<t.route_accel_mmps2
+     <<",\"route_decel_mmps2\":"<<t.route_decel_mmps2<<'}';return o.str();
 }
 namespace {
 // 用已有地面标定核对横向占用；不是整车长度、动态制动距离或标定准确性的证明。
