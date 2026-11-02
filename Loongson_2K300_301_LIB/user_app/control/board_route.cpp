@@ -25,7 +25,7 @@ bool valid_board_route(const BoardRouteCommand& r) {
 BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double dt,double yaw,
     double left,double right,double max_speed) {
     auto fail=[&](const char* why) {
-        out_.stage=RouteStage::Fault;out_.reason=why;out_.allow_black=false;out_.speed_mps=out_.yaw_dps=0;return out_;
+        out_.stage=RouteStage::Fault;out_.reason=why;out_.allow_black=false;out_.speed_limit_mps=out_.speed_mps=out_.yaw_dps=0;return out_;
     };
     if(out_.stage==RouteStage::Fault || out_.stage==RouteStage::Done)return out_;
     if(!valid_board_route(r) || !std::isfinite(dt) || dt<=0 || dt>.020 || !std::isfinite(yaw) || std::abs(yaw)>2000 ||
@@ -53,6 +53,7 @@ BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double 
         else {out_.stage=RouteStage::FinalAlign;out_.reason="final_align";out_.speed_mps=0;}
     }
     double yaw_target=0,speed_target=0;
+    out_.speed_limit_mps=0;
     if(out_.stage==RouteStage::FinalAlign) {
         out_.heading_error_deg=wrap(route_.final_heading_deg-out_.heading_deg);
         yaw_target=clamp(out_.heading_error_deg*3,-75,75);
@@ -62,13 +63,45 @@ BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double 
             out_.speed_mps=out_.yaw_dps=0;return out_;
         }
     } else {
-        // 跟随的是裁切下沿中心参考点F，而非车轴。40mm前瞻跨过折点，减少逐点停车。
+        // 跟随裁切下沿参考点F；先规划弯速，再取0.25秒前瞻，避免高速仍只看4厘米。
         const RoutePoint front{out_.x+route_.arrival_forward_mm*sn,out_.y+route_.arrival_forward_mm*cs};
         RoutePoint a=out_.target?route_.points[out_.target-1]:RoutePoint{0,route_.arrival_forward_mm};
         auto b=route_.points[out_.target];
         const double vx=b.x-a.x,vy=b.y-a.y,len2=vx*vx+vy*vy;
         const double t=len2>1?clamp(((front.x-a.x)*vx+(front.y-a.y)*vy)/len2,0,1):0;
-        RoutePoint aim{a.x+t*vx,a.y+t*vy};double ahead=40;
+        RoutePoint aim{a.x+t*vx,a.y+t*vy};
+        out_.cross_track_mm=std::hypot(front.x-aim.x,front.y-aim.y);
+        if(out_.cross_track_mm>120)off_path_+=dt;else off_path_=0;
+        if(off_path_>=.15)return fail("route_off_path");
+        const double actual_speed=std::max(out_.speed_mps,std::abs((left+right)*.5));
+        out_.reason="follow_crop_reference";
+        double speed=std::min(route_.speed_mps,max_speed);
+        const auto limit_speed=[&](double limit,const char* why) {
+            if(limit<speed) {speed=std::max(0.,limit);out_.reason=why;}
+        };
+        // ponytail: 四点折线用固定80mm圆角估算弯速；不是障碍物轮廓/车身扫掠碰撞规划。
+        // 0.4m/s²为本模块初始横向加速度策略，须实车标定；不提高已有75°/s转向上限。
+        double remaining=std::hypot(route_.points[out_.target].x-front.x,route_.points[out_.target].y-front.y);
+        const double braking_margin=actual_speed*.15;
+        for(int i=out_.target;i<4;++i) {
+            double corner_speed=0;
+            if(i<3) {
+                const auto prev=i?route_.points[i-1]:RoutePoint{0,route_.arrival_forward_mm};
+                const auto p=route_.points[i],next=route_.points[i+1];
+                const double turn=std::abs(std::atan2((p.x-prev.x)*(next.y-p.y)-(p.y-prev.y)*(next.x-p.x),
+                    (p.x-prev.x)*(next.x-p.x)+(p.y-prev.y)*(next.y-p.y)));
+                corner_speed=std::sqrt(.4*.08/std::max(.001,std::tan(turn*.5)));
+            }
+            limit_speed(std::sqrt(corner_speed*corner_speed+2*route_.decel_mps2*
+                std::max(0.,remaining*.001-braking_margin)),i<3?"corner_brake":"end_brake");
+            if(i<3)remaining+=std::hypot(route_.points[i+1].x-route_.points[i].x,route_.points[i+1].y-route_.points[i].y);
+        }
+        limit_speed(speed*clamp((120-out_.cross_track_mm)/80,0,1),"path_error");
+        // 给转向纠偏保留一半角速度余量；先按路段方向限速，再选前瞻，不能先远望再切弯。
+        const double side_fraction=std::abs(vx*cs-vy*sn)/std::max(1.,std::sqrt(len2));
+        limit_speed(route_.arrival_forward_mm*.001*(37.5*pi/180)/std::max(.001,side_fraction),"turn_limit");
+        out_.lookahead_mm=clamp(std::max(actual_speed,speed)*250,40,250);
+        double ahead=out_.lookahead_mm;
         for(int i=out_.target;i<4;++i) {
             b=route_.points[i];const double length=std::hypot(b.x-aim.x,b.y-aim.y);
             if(length>ahead) {aim={aim.x+(b.x-aim.x)*ahead/length,aim.y+(b.y-aim.y)*ahead/length};break;}
@@ -77,11 +110,25 @@ BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double 
         const double ex=(aim.x-front.x)*cs-(aim.y-front.y)*sn;
         const double ey=(aim.x-front.x)*sn+(aim.y-front.y)*cs;
         out_.heading_error_deg=std::atan2(ex,ey)*180/pi;
-        // 前向参考点的平面速度由v与L*omega组成；不套用汽车方向盘/轴距模型。
-        const double speed=std::min(route_.speed_mps,max_speed),gain=speed/.04;
+        // 前向参考点的平面速度由v与L*omega组成；保留低速4/s带宽，设上限不再放大增益。
+        double gain=std::min(4.,speed/(out_.lookahead_mm*.001));
+        // 同比例缩放前向/横向速度，不能仅截断omega而保持高速前冲。
+        const double required_yaw=gain*ex/route_.arrival_forward_mm*180/pi;
+        if(std::abs(required_yaw)>75) {
+            const double ratio=75/std::abs(required_yaw);gain*=ratio;speed*=ratio;out_.reason="turn_limit";
+        }
+        yaw_target=gain*ex/route_.arrival_forward_mm*180/pi;
         speed_target=clamp(gain*ey*.001,0,speed);
-        yaw_target=clamp(gain*ex/route_.arrival_forward_mm*180/pi,-75,75);
-        out_.reason="follow_crop_reference";
+        // 转向指令的斜坡和陀螺仪实测都必须跟上；8°/s容差覆盖静止噪声及小误差。
+        const double next_yaw=out_.yaw_dps+clamp(yaw_target-out_.yaw_dps,-90*dt,90*dt);
+        if(std::abs(next_yaw-yaw)>25)turn_lag_+=dt;else turn_lag_=0;
+        if(turn_lag_>=.8)return fail("route_turn_not_following");
+        const double sign=yaw_target<0?-1.:1.;
+        const double mismatch=std::max(std::abs(next_yaw-yaw),std::abs(next_yaw-yaw_target));
+        const double follow=std::min(clamp((std::min(sign*next_yaw,sign*yaw)+8)/std::max(8.,std::abs(yaw_target)),0,1),
+                                    clamp((33-mismatch)/25,0,1));
+        if(follow<1) {speed_target*=follow;out_.reason="yaw_tracking";}
+        out_.speed_limit_mps=speed_target;
     }
     // 仅此独立绕行模块：限制目标变化，路段切换不清零前进速度。
     out_.speed_mps+=clamp(speed_target-out_.speed_mps,-route_.decel_mps2*dt,route_.accel_mps2*dt);

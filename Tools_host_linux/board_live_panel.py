@@ -25,7 +25,7 @@ LIVE_PARAMETERS=PARAMETERS+(("vehicle_width_mm","车身最宽处含轮胎（毫�
                             ("out_cm","P0→P1 实际段长（厘米）",5,150,20),
                             ("pass_cm","P1→P2 实际段长（厘米）",5,200,30),
                             ("return_cm","P2→P3 实际段长（厘米）",5,150,20),
-                            ("route_speed_mmps","四点绕行目标速度（米/秒）",50,7000,160),
+                            ("route_speed_mmps","四点绕行最高速度（米/秒）",50,7000,160),
                             ("route_accel_mmps2","起步加速度（米/秒²）",50,5000,400),
                             ("route_decel_mmps2","减速度（米/秒²）",50,5000,600))
 KEYS=[p[0] for p in LIVE_PARAMETERS]+["right","plan_mode"]
@@ -375,7 +375,7 @@ class BoardLivePanel(QWidget):
         if all(type(data.get(k)) in (int,float) and math.isfinite(data[k]) for k in ("left_mps","right_mps")):
             self.drive_label.setText(self.drive_label.text()+f" · 实测轮速 L/R {data['left_mps']:+.4f}/{data['right_mps']:+.4f}米/秒")
         if self.plan_mode.currentIndex()==2:
-            self.drive_label.setText(self.drive_label.text()+f" · 绕行设定 {data['route_speed_mps']:.3f}米/秒 · 本拍目标 {data['route_target_mps']:.3f}米/秒")
+            self.drive_label.setText(self.drive_label.text()+f" · 绕行上限 {data['route_speed_mps']:.3f}米/秒 · 本拍目标 {data['route_target_mps']:.3f}米/秒")
         if data.get("yaw_valid") is True and type(data.get("yaw_dps")) in (int,float) and math.isfinite(data["yaw_dps"]):
             self.drive_label.setText(self.drive_label.text()+f" · Z角速度 {data['yaw_dps']:+.1f}°/秒")
 
@@ -461,6 +461,12 @@ class BoardLivePanel(QWidget):
                 if type(stage) is not int or not 0<=stage<len(names):raise ValueError("到点阶段无效")
                 prefix="停车 · 上轮阶段：" if stage and not self.drive["running"] else "执行阶段："
                 self.stage_label.setText(f"{prefix}{names[stage]} · P{route.get('target',0)} · 距下沿{route.get('distance_mm',0)/10:.1f}厘米 · 航向{route.get('heading_deg',0):+.1f}°")
+                if all(type(route.get(k)) in (int,float) and math.isfinite(route[k]) for k in ("lookahead_mm","cross_track_mm","target_yaw_dps")):
+                    why={"follow_crop_reference":"连续跟随","corner_brake":"转弯前减速","end_brake":"末端减速",
+                         "turn_limit":"保留转向余量","yaw_tracking":"等待转向跟上","path_error":"偏差限速",
+                         "route_off_path":"偏离路径，停车","route_turn_not_following":"转向持续未跟上，停车",
+                         "final_align":"P3回正","done":"完成"}.get(route.get("reason"),route.get("reason",""))
+                    self.stage_label.setText(self.stage_label.text()+f"\n{why} · 前瞻{route['lookahead_mm']/10:.1f}厘米 · 路径偏差{route['cross_track_mm']/10:.1f}厘米 · 目标角速度{route['target_yaw_dps']:+.1f}°/秒")
             else:self.stage_label.setText(("视觉观察阶段（不代表到点）：" if v["plan_mode"] else "板端阶段：")+STAGES[data["stage"]])
             self.result_label.setText(f"锁定目标 {data['target_id']} · 路线 {'有效' if data['valid'] else '无效'} · 偏差 {data['deviation']:+.1f}像素\n"
                 f"{REASONS.get(data['reason'],data['reason'])} · {ROUTE_REASONS.get(data['route_reason'],data['route_reason'])}")

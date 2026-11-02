@@ -86,8 +86,11 @@ int main() {
     request=server.board_request();frame.path.result.board_route=request.tuning.route;
     frame.path.result.timestamp_ms=ms();server.board_path(frame,request.revision);
     motor.route.token=request.tuning.route.token;motor.route.speed_mps=.12;
+    motor.route.lookahead_mm=80;motor.route.cross_track_mm=12;motor.route.speed_limit_mps=.1;motor.target_yaw_dps=-25;
     const auto started=ask(fd,"BYPASS_CRUISE 1");
     assert(started.find("\"running\":true")!=std::string::npos && started.find("\"route_target_mps\":0.12")!=std::string::npos && starts==1);
+    assert(started.find("\"lookahead_mm\":80")!=std::string::npos && started.find("\"cross_track_mm\":12")!=std::string::npos &&
+           started.find("\"speed_limit_mps\":0.1")!=std::string::npos && started.find("\"target_yaw_dps\":-25")!=std::string::npos);
     motor.left_position_mm+=20;assert(server.board_path(frame,request.revision).valid); // 运行后的实际位移不重置已锁定路线。
     assert(ask(fd,"BYPASS_CAPTURE")=="ERR capture_stopped_mode2_required");
     assert(ask(fd,"BYPASS_CRUISE 0").find("\"route_target_mps\":0,")!=std::string::npos);assert(!motor.board_cruise);

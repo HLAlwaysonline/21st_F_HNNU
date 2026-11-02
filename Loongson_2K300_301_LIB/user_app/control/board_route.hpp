@@ -19,6 +19,7 @@ struct BoardRouteFeedback {
     int target=0;
     double x=0,y=0,heading_deg=0,distance_mm=0,heading_error_deg=0;
     double speed_mps=0,yaw_dps=0;
+    double speed_limit_mps=0,lookahead_mm=40,cross_track_mm=0;
     bool allow_black=false;
     const char* reason="idle";
 };
@@ -33,7 +34,7 @@ public:
 private:
     BoardRouteCommand route_;
     BoardRouteFeedback out_;
-    double elapsed_=0,settled_=0;
+    double elapsed_=0,settled_=0,off_path_=0,turn_lag_=0;
 };
 }
 #endif
