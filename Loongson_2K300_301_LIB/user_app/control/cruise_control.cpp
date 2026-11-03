@@ -294,10 +294,12 @@ Output Controller::path_step(const Input& in, std::uint64_t now, bool yaw_test)
         if(out.route.stage==RouteStage::Fault) {out.status=Status::BadVision;reset();return out;}
         if(out.route.stage==RouteStage::Done && !in.board_route.continuous)return out;
         if(out.route.stage==RouteStage::Done) {
-            if(!in.board_route.lane_valid || !std::isfinite(in.board_route.lane_deviation_px)) {out.status=Status::BadVision;reset();return out;}
+            if(in.board_route.lane_valid && !std::isfinite(in.board_route.lane_deviation_px)) {out.status=Status::BadVision;reset();return out;}
             if(!route_handover_) {handover_speed_=out.route.speed_mps;handover_yaw_=out.route.yaw_dps;route_handover_=true;}
-            handover_speed_+=limit(config_.target_mps-handover_speed_,-in.board_route.decel_mps2*dt,in.board_route.accel_mps2*dt);
-            const double desired=limit(in.board_route.lane_deviation_px*config_.vision_gain,-config_.max_yaw_dps,config_.max_yaw_dps);
+            const double speed=in.board_route.lane_valid?config_.target_mps:out.route.speed_mps;
+            handover_speed_+=limit(speed-handover_speed_,-in.board_route.decel_mps2*dt,in.board_route.accel_mps2*dt);
+            const double desired=limit(in.board_route.lane_valid?in.board_route.lane_deviation_px*config_.vision_gain:out.route.yaw_dps,
+                -config_.max_yaw_dps,config_.max_yaw_dps);
             handover_yaw_+=limit(desired-handover_yaw_,-config_.max_yaw_dps*4*dt,config_.max_yaw_dps*4*dt);
             out.target_mps=handover_speed_;out.target_yaw_dps=handover_yaw_;out.route.allow_black=false;
         } else {route_handover_=false;out.target_mps=out.route.speed_mps;out.target_yaw_dps=limit(out.route.yaw_dps,-config_.max_yaw_dps,config_.max_yaw_dps);}

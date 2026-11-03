@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <string>
 #include <fstream>
 int main(int argc,char** argv) {
     using namespace vision;using namespace cruise;
@@ -92,14 +93,19 @@ int main(int argc,char** argv) {
     assert(tick().stage==MainBypassStage::Recover);
     for(int i=0;i<40;++i)assert(tick().stage==MainBypassStage::Recover); // 不能在速度斜坡中途跳回1.5。
     motor.left_target_mps=motor.right_target_mps=1.5;
+    // 弯道只见单边且有正常转向偏差，白区核验通过仍应持续接回普通巡航。
+    lane.source=PathSource::LeftNormal;lane.left_visible=lane.right_visible=false;lane.road_width=0;lane.deviation_x2=30;
     for(int i=0;i<32;++i)active=tick();
     assert(active.stage==MainBypassStage::Cooldown && !active.path.board_route.valid);
     frame.board.observed=true;for(int i=0;i<60;++i)assert(tick().stage==MainBypassStage::Cooldown);
     frame.board.observed=false;for(int i=0;i<52;++i)active=tick();
     assert(active.stage==MainBypassStage::Watching);
+    lane.source=PathSource::ObservedPair;lane.left_visible=lane.right_visible=true;lane.road_width=30;lane.deviation_x2=0;
     frame.board.observed=true;frame.board.id=2;active=tick();assert(active.path.board_route.token!=route.token);
     motor.route.token=active.path.board_route.token;motor.route.stage=RouteStage::Done;lane.valid=false;
-    active=tick();assert(active.stage==MainBypassStage::Fault && !active.path.valid);
+    active=tick();assert(active.stage==MainBypassStage::Recover && active.path.valid && !active.path.board_route.lane_valid);
+    for(int i=0;i<210;++i)active=tick();
+    assert(active.stage==MainBypassStage::Fault && !active.path.valid); // 永久无道路仍有界停车。
     lane.valid=true;assert(tick().stage==MainBypassStage::Fault); // 故障锁定，不能自己恢复行驶。
     motor.mode=MotorMode::Stopped;assert(tick().stage==MainBypassStage::Fault);
     ++config.revision;assert(tick().stage==MainBypassStage::Watching); // 停车后重新应用才复位，故障原因不闪退。
@@ -117,7 +123,7 @@ int main(int argc,char** argv) {
     in.board_route=route;in.board_route.lane_valid=true;
     auto output=step();assert(output.route.speed_mps>1.49 && output.route.target==1); // 不从0起步。
     session.stop();in.board_route={};in.left_mps=in.right_mps=1;step();assert(!session.arm(time,1.5,1.5));
-    in.board_route=route;in.board_route.lane_valid=true;output=step();
+    in.board_route=route;in.board_route.lane_valid=false;output=step();
     assert(session.motor_state(time).route.allow_black);
     bool done=false;
     for(int i=0;i<8000;++i) {
@@ -128,10 +134,29 @@ int main(int argc,char** argv) {
         if(output.route.stage==RouteStage::Done) {done=true;break;}
     }
     assert(done && session.motor_state(time).mode==MotorMode::Cruise && !session.motor_state(time).board_cruise);
-    for(int i=0;i<400;++i) {in.gyro_z_dps=output.target_yaw_dps;output=step();assert(output.status==Status::Ready);}
+    // P3后300ms仍无正常道路：必须保持同一巡航许可，按终点切线纠偏而非立刻停车。
+    const double return_heading=output.route.heading_deg;
+    for(int i=0;i<60;++i) {
+        in.left_mps=in.right_mps=output.target_mps;in.gyro_z_dps=output.target_yaw_dps;
+        output=step();assert(output.status==Status::Ready && output.target_mps>0);
+    }
+    assert(session.motor_state(time).mode==MotorMode::Cruise);
+    assert(std::abs(output.route.heading_deg-route.final_heading_deg)<std::abs(return_heading-route.final_heading_deg));
+    in.board_route.lane_valid=true;
+    for(int i=0;i<400;++i) {in.left_mps=in.right_mps=output.target_mps;in.gyro_z_dps=output.target_yaw_dps;output=step();assert(output.status==Status::Ready);}
     assert(std::abs(output.target_mps-1.5)<.001 && std::abs(output.target_yaw_dps)<.001);
     in.board_route={};assert(step().status==Status::Ready); // 交回普通循迹不能被“路线消失”保护误停。
     in.board_route.stop=true;step();assert(lp==0 && rp==0 && session.motor_state(time).mode==MotorMode::Stopped);
+    // 相同真实控制会话再次执行，终点后永久缺路：必须有界停止且实际PWM归零。
+    in.board_route={};in.left_mps=in.right_mps=1;in.gyro_z_dps=0;step();
+    assert(!session.arm(time,1.5,1.5));in.board_route=route;in.board_route.lane_valid=false;
+    output=step();bool recovered=false;
+    for(int i=0;i<1000 && session.motor_state(time).mode==MotorMode::Cruise;++i) {
+        in.left_mps=in.right_mps=output.target_mps;in.gyro_z_dps=output.target_yaw_dps;
+        output=step();recovered|=output.route.stage==RouteStage::Done;
+    }
+    assert(recovered && session.motor_state(time).mode==MotorMode::Stopped && lp==0 && rp==0);
+    assert(output.route.stage==RouteStage::Fault && std::string(output.route.reason)=="recovery_lane_missing");
     if(argc>=2) {
         std::ifstream input(argv[1],std::ios::binary);cv::Mat raw(120,160,CV_8UC1);
         input.read(reinterpret_cast<char*>(raw.data),19200);assert(input);

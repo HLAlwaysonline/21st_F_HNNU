@@ -152,6 +152,11 @@ class MainBoardWorkspaceTests(unittest.TestCase):
             data.update(stage=1,point=point,mode=2,reason='following')
             panel._handle_line('MAIN_BYPASS 1 '+json.dumps(data));self.assertIn(label,panel.main_bypass_status.text())
 
+        for reason,label in (('recovering_reference','沿终点切线纠偏'),('recovering_lane','按当前道路恢复循迹')):
+            data.update(stage=2,point=3,reason=reason)
+            panel._handle_line('MAIN_BYPASS 1 '+json.dumps(data))
+            self.assertIn(label,panel.main_bypass_status.text())
+
     def test_raw_frame_is_requested_once_and_preview_tab_can_keep_it_running(self):
         self.host.connect_stream()
         self.wait_for(lambda: self.overlay_stream.active)

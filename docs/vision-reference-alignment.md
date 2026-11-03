@@ -4477,3 +4477,47 @@ ponytail full/review：复用现有状态/投影/诊断和启动流程，无第�
 LoongArch构建通过。保留六个用户未提交文件和原四点模板。未部署、未启动车辆，
 未做本轮实车速度/控制周期验收。control_io的原始设备异常仍需板端错误文本定位，
 不能靠放宽视觉门控解决控制线程退出后的control_not_ready。
+
+
+## 2026-11-03：主程序左绕P3后的有界回归与正常巡航交接
+
+用户实车截图明确为recovery_lane_missing，普通路径当帧有效行数0。新增回归先在
+MainBypassProcessor的P3缺路条件失败；只修视觉后，真实RemoteSession又在底层
+Controller的Done/lane_valid检查失败，证实两层均立即停机。本次修复替代上文
+“P3必须立即完整双边、偏差居中才能回归”的限制，不把无效道路伪装为实测道路。
+
+重新对照本地ZouMaGuanBei/project/src/start.cpp的patch_line→chose_line→左右法线
+中线→5像素重采样→find_barrier_accurate，以及barrier_hold_way/barrier_cold_way的
+保持、回归和冷却调用。参考工程继续循迹并按speed_true累计保持过程，不把它的
+距离计数单位或车型参数搬入本工程。本次仍使用本车H、四点地面坐标、5ms编码器/
+角速度实测位姿和当前巡航PID。GitHub核对官方Nav2 Regulated Pure Pursuit的局部
+坐标、前瞻与速度约束思路，不引入ROS，当前前参考点跟随器不宣称等同Nav2算法。
+参考：https://github.com/ros-navigation/navigation2/blob/main/nav2_regulated_pure_pursuit_controller/README.md
+
+P0～P3仍以实时裁切下沿到达切段。连续路线Done时仍更新真实位姿；若当帧普通道路
+暂不可用，复用现有连续跟随器，沿P3已标定局部道路切线延伸并修正前参考点横差，
+避免继续保持上一段斜回归角速度。沿用原转向、跟随误差和限幅保护；缺路搜索累计
+超过0.8秒或实测前进/倒退路程绝对累计超过400mm即故障零输出，恢复视觉不重置
+本轮预算。边界按5ms采样判断，距离可能多一个实际采样步长。这些是本模块初始
+保护值，不是实车已验证的停止距离或任意弯道通行保证。独立调试终点停车不变。
+
+视觉恢复只采用本帧普通路径已有白区核验通过的ObservedPair、LeftNormal、
+RightNormal或EdgeMeeting。单边法线不伪造另一侧实测可见性；TrendPrediction、
+历史线和BoardRoute不作为道路恢复证据。底层平滑切换至当帧正常循迹偏差并恢复
+当前巡航目标；有效道路持续且速度斜坡完成600ms后释放路线，继续正常巡航。
+弯道无需像素偏差严格居中，避免正常转向需求被当成回归失败。总交接4秒超时、
+相机/IMU新鲜度、周期、路径偏离、急停及故障锁存不变；故障保留实际目标P编号。
+主窗口改称“正常巡航左绕”，增加终点切线纠偏提示；仍需停车显式应用开关，不
+自动启动动力。原四点模板、正常PID、限幅、方向系数和裁切均未修改。
+
+ponytail full/review：复用现有跟随器和两个已有阶段，无新增线程、协议、配置项、
+PID或规划框架；未发现需删除的额外封装。本轮未开展无关清理。
+
+验证：14项C++ ASan/UBSan通过，包含真实RemoteSession的P3后300ms缺路不停车、
+随后恢复到1.5m/s、永久缺路故障并写入零PWM；单边且有弯道偏差能完成交接；
+单独验证0速等待的时间上限与2m/s输入的距离上限。166项GUI通过，含新回归提示。
+左右环岛及162帧十字回归不变；完整LoongArch main/mpu6050_check编译通过。
+六个原有用户未提交文件逐文件SHA256不变，模板SHA256仍为
+4408f097dd4d10e881e0f6045dbf128eda5376ee8357cf2c5a40f51d89bb3de1。
+证据与新版可执行文件位于原授权Data目录的左绕回归修复_20261103。
+未部署板端、未启动电机；本轮板端5ms时序和实车绕回效果仍待验证。

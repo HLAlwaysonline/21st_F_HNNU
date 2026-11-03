@@ -40,7 +40,7 @@ private:
     BoardRouteFeedback follow_continuous(double dt,double yaw,double max_speed,double max_yaw);
     BoardRouteCommand route_;
     BoardRouteFeedback out_;
-    double elapsed_=0,settled_=0,off_path_=0,turn_lag_=0;
+    double elapsed_=0,settled_=0,off_path_=0,turn_lag_=0,recovery_travel_=0;
 };
 }
 #endif

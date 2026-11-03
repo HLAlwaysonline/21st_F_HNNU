@@ -47,7 +47,15 @@ BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double 
     const double travel=(left+right)*.5*1000*dt;
     out_.x+=travel*std::sin(heading_mid);out_.y+=travel*std::cos(heading_mid);
     out_.heading_deg=wrap(out_.heading_deg+yaw*dt);
-    if(out_.stage==RouteStage::Done)return out_; // 连续回归期间仍更新真实里程/航向，供相机实时投影。
+    if(out_.stage==RouteStage::Done) {
+        // 下沿触及P3时车轴尚在后方；短暂沿已标定终点切线纠偏，等当帧道路接管。
+        if(r.lane_valid)return out_;
+        settled_+=dt;recovery_travel_+=std::abs(travel);
+        if(settled_>.8 || recovery_travel_>400)return fail("recovery_lane_missing");
+        follow_continuous(dt,yaw,max_speed,max_yaw);
+        out_.allow_black=false;
+        return out_;
+    }
     const double sn=std::sin(out_.heading_deg*pi/180),cs=std::cos(out_.heading_deg*pi/180);
     const auto& goal=route_.points[out_.target];
     const double dx=goal.x-out_.x,dy=goal.y-out_.y;
@@ -157,15 +165,19 @@ BoardRouteFeedback BoardRouteFollower::follow_continuous(double dt,double yaw,do
     const RoutePoint front{out_.x+L*sn,out_.y+L*cs};
     std::array<RoutePoint,121> curve;
     int count=0;
-    for(int segment=0;segment<3;++segment)for(int j=0;j<40;++j) {
-        const double t=j/40.,t2=t*t,t3=t2*t;
-        auto value=[&](double a,double b,double m,double n) {return (2*t3-3*t2+1)*a+(-2*t3+3*t2)*b+(t3-2*t2+t)*m+(t3-t2)*n;};
-        curve[count++]={value(p[segment].x,p[segment+1].x,tangent[segment].x,tangent[segment+1].x),
-                        value(p[segment].y,p[segment+1].y,tangent[segment].y,tangent[segment+1].y)};
+    if(out_.stage==RouteStage::Done) {
+        for(int i=0;i<121;++i)curve[count++]={p[3].x+i*20*std::sin(end),p[3].y+i*20*std::cos(end)};
+    } else {
+        for(int segment=0;segment<3;++segment)for(int j=0;j<40;++j) {
+            const double t=j/40.,t2=t*t,t3=t2*t;
+            auto value=[&](double a,double b,double m,double n) {return (2*t3-3*t2+1)*a+(-2*t3+3*t2)*b+(t3-2*t2+t)*m+(t3-t2)*n;};
+            curve[count++]={value(p[segment].x,p[segment+1].x,tangent[segment].x,tangent[segment+1].x),
+                            value(p[segment].y,p[segment+1].y,tangent[segment].y,tangent[segment+1].y)};
+        }
+        curve[count++]=p[3];
     }
-    curve[count++]=p[3];
     int nearest=0;double error=1e30;
-    for(int i=std::max(0,(out_.target-1)*40-8);i<count;++i) {
+    for(int i=out_.stage==RouteStage::Done?0:std::max(0,(out_.target-1)*40-8);i<count;++i) {
         const double d=std::hypot(curve[i].x-front.x,curve[i].y-front.y);
         if(d<error) {error=d;nearest=i;}
     }
@@ -185,7 +197,7 @@ BoardRouteFeedback BoardRouteFollower::follow_continuous(double dt,double yaw,do
     out_.heading_error_deg=std::atan2(ex,ey)*180/pi;
     double speed=std::min(route_.speed_mps,max_speed);
     double required=speed*1000/std::max(20.,ey)*ex/L*180/pi;
-    out_.reason="smooth_follow";
+    out_.reason=out_.stage==RouteStage::Done?"recovering_reference":"smooth_follow";
     if(std::abs(required)>max_yaw) {speed*=max_yaw/std::abs(required);required=std::copysign(max_yaw,required);out_.reason="turn_limit";}
     // ponytail: 由当前巡航上限约束连续转向；不是已测得的底盘角加速度或扫掠净空。
     const double slew=max_yaw*16*dt;

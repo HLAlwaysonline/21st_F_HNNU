@@ -22,13 +22,13 @@ from mjpeg_stream import MjpegStream
 MAIN_BYPASS_REASONS={
     'disabled':'开关关闭','waiting_cruise':'等待手动启动正常巡航','watching_target':'观察目标底座',
     'preparing_speed':'目标已稳定，提前准备绕行速度','following':'跟随四点路径',
-    'recovering_lane':'按当前道路恢复循迹并加速','cooldown':'本次完成，等待目标离场',
+    'recovering_reference':'沿终点切线纠偏，等待当前道路接管','recovering_lane':'按当前道路恢复循迹并加速','cooldown':'本次完成，等待目标离场',
     'entry_speed_too_high':'进入点前未降到绕行速度，请增加准备距离',
     'near_road_missing':'近端道路不完整','road_tangent_uncertain':'当前道路方向不可靠',
     'ground_calibration_missing':'逆透视标定不可用','template_invalid':'四点模板无效',
     'click_range':'模板超出当前逆透视范围','click_outside_camera':'模板端点超出当前可见范围',
     'endpoint_must_be_white':'起点或回归点未落在当前白路上','end_tangent_missing':'回归点道路方向不完整',
-    'recovery_lane_missing':'回归时未找到完整道路','recovery_timeout':'道路居中或速度恢复超时',
+    'recovery_lane_missing':'回归搜索达到时间或距离上限，仍未找到有效道路','recovery_timeout':'道路或速度交接超时',
     'route_off_path':'偏离路径过大','route_turn_not_following':'转向未跟上路径',
     'route_ready':'左绕路径已核验，等待手动启动巡航','waiting_control':'等待新鲜控制和陀螺仪反馈',
     'approach_previous_path':'沿此前有效路线接近，尚未到触发行',
@@ -181,7 +181,7 @@ class BoardVisionDialog(QDialog):
         self.motion_label.setWordWrap(True)
         parameter_layout.addWidget(self.motion_label)
 
-        bypass=QGroupBox("正常巡航绕行（测试；停车设置）")
+        bypass=QGroupBox("正常巡航左绕（停车设置）")
         bypass_layout=QVBoxLayout(bypass)
         self.main_bypass_enabled=QCheckBox("启用目标板绕行")
         self.main_bypass_direction=QComboBox();self.main_bypass_direction.addItem("左绕（当前只接入左绕）")

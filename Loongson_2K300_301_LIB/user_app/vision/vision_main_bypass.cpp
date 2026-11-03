@@ -146,13 +146,14 @@ MainBypassResult MainBypassProcessor::update(const cv::Mat& image,const DebugCon
         if(motor.route.stage==cruise::RouteStage::Fault) {stage_=MainBypassStage::Fault;reason_=motor.route.reason;}
         else if(motor.route.stage==cruise::RouteStage::Done) {stage_=MainBypassStage::Recover;recover_started_=ms;reason_="recovering_lane";}
     }
-    const bool lane=out.path.valid && out.path.target_found && out.path.left_visible && out.path.right_visible &&
-        out.path.road_width>0 && out.path.source!=PathSource::TrendPrediction &&
-        !out.path.ring_debug && !out.path.board_debug;
+    // 与普通循迹共用当帧白区核验结果；单边法线在弯道上同样可用于交接。
+    const bool lane=actual && (out.path.source==PathSource::ObservedPair ||
+        out.path.source==PathSource::LeftNormal || out.path.source==PathSource::RightNormal ||
+        out.path.source==PathSource::EdgeMeeting);
     if(stage_==MainBypassStage::Recover) {
-        if(!lane) {stage_=MainBypassStage::Fault;reason_="recovery_lane_missing";}
-        else if(ms-recover_started_>4000) {stage_=MainBypassStage::Fault;reason_="recovery_timeout";}
-        else if(std::abs(out.path.deviation_x2)<=20 && std::abs((motor.left_target_mps+motor.right_target_mps)*.5-motor.target_mps)<.02) {
+        reason_=lane?"recovering_lane":"recovering_reference";
+        if(ms-recover_started_>4000) {stage_=MainBypassStage::Fault;reason_="recovery_timeout";}
+        else if(lane && std::abs((motor.left_target_mps+motor.right_target_mps)*.5-motor.target_mps)<.02) {
             if(!recover_since_)recover_since_=ms;
             if(ms-recover_since_>=600) {stage_=MainBypassStage::Cooldown;reason_="cooldown";}
         } else recover_since_=0;
@@ -186,6 +187,7 @@ MainBypassResult MainBypassProcessor::update(const cv::Mat& image,const DebugCon
     } else if(stage_==MainBypassStage::Fault) {
         out.path.valid=false;out.path.target_found=false;out.path.board_route={};out.path.board_route.stop=true;
     }
+    if(stage_==MainBypassStage::Fault && motor.route.token==route_.token)out.target=motor.route.target;
     out.stage=stage_;out.reason=reason_;return out;
 }
 void draw_main_bypass(cv::Mat& image,const MainBypassResult& f,int top,int bottom) {
