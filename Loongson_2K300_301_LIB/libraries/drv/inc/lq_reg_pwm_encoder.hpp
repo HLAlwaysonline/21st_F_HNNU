@@ -71,7 +71,8 @@ public:
     ls_encoder_pwm(ls_enc_pwm_pin_t _pin, gpio_pin_t _dir);
 
 public:
-    float encoder_get_count(void);              // 获取编码器值
+    float encoder_get_count(void);
+    float encoder_get_count(uint32_t* raw_period); // 可选诊断：返回与本次速度同一次读取的周期寄存器。
 
     void  encoder_reset_counter(void);          // 重置编码器计数器
     void  encoder_close_reset_counter(void);    // 关闭重置编码器计数器

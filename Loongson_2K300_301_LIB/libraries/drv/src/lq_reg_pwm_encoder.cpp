@@ -96,10 +96,13 @@ void ls_encoder_pwm::encoder_close_reset_counter(void)
  * @example float count = MyEncoder.encoder_get_count();
  * @note    none.
  ********************************************************************************/
-float ls_encoder_pwm::encoder_get_count(void)
+float ls_encoder_pwm::encoder_get_count(void) { return encoder_get_count(nullptr); }
+
+float ls_encoder_pwm::encoder_get_count(uint32_t* raw_period)
 {
     std::lock_guard<std::mutex> lock(this->mtx);
     uint32_t val = ls_readl(this->enc_pwm_full_buf);
+    if (raw_period) *raw_period = val;
     if (val == 0) {
         return 0.0f;
     }

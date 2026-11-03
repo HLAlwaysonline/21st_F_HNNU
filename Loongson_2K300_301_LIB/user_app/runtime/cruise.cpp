@@ -5,6 +5,8 @@
 #include "hmi.hpp"
 #include "teleop.hpp"
 #include "vofa.hpp"
+#include "cruise_diagnostic.hpp"
+#include <cstdlib>
 #include "motor_output.hpp"
 #include "esc_pwm.hpp"
 #include "mpu6050.hpp"
@@ -153,6 +155,11 @@ bool run_with_vision(bool drive, int gyro_z_sign)
     std::atomic<std::int64_t> camera_frame_ms{0};
     vision::VisionResult latest_path;
     Telemetry telemetry;
+    cruise_diag::Recorder diagnostic;
+    cruise_diag::Serial serial_diagnostic(diagnostic);
+    const char* diagnostic_device=std::getenv("LQ_DIAG_UART");
+    const bool diagnostic_on=diagnostic_device && serial_diagnostic.start(*diagnostic_device?diagnostic_device:board::kDiagnosticUartDevice);
+    if(diagnostic_device)std::cout<<"[DIAG] UART "<<(diagnostic_on?"ready":"unavailable")<<"; observer only\n";
     std::uint64_t last_log_ns = 0;
     const auto publish_path = [&](const vision::VisionResult& path) {
         camera_frame_ms.store(static_cast<std::int64_t>(now_ns() / 1000000));
@@ -209,6 +216,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
     {
         if (screen_ready) screen.run();
         worker = std::thread([&] {
+            cruise_diag::Sample trace;std::uint64_t diagnostic_seq=0;
             try
             {
                 gyro::Sample sample;
@@ -225,12 +233,21 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                         std::chrono::duration_cast<std::chrono::microseconds>(tick - last_tick).count();
                     first_tick = false;
                     last_tick = tick;
+                    if(diagnostic_on) {
+                        trace={};trace.seq=++diagnostic_seq;trace.ns=now_ns();trace.period_us=period_us;
+                        trace.mode_before=int(session.motor_state(trace.ns).mode);
+                    }
                     current.max_period_us = std::max(current.max_period_us, period_us);
                     const auto read_start = Clock::now();
                     const auto status = imu.read_sample(sample);
                     const auto read_us = std::chrono::duration_cast<std::chrono::microseconds>(
                         Clock::now() - read_start).count();
                     current.max_read_us = std::max(current.max_read_us, static_cast<long long>(read_us));
+                    if(diagnostic_on) {
+                        trace.imu_result=int(status);trace.read_us=read_us;trace.imu_ns=sample.timestamp_ns;
+                        trace.gyro_raw=sample.gyro_raw[2];trace.z_dps=sample.gyro_dps[2];
+                        if(status==gyro::ReadStatus::Ok)trace.read_mask|=1;
+                    }
                     if (status == gyro::ReadStatus::Error)
                         throw std::runtime_error(imu.last_error());
 
@@ -241,11 +258,11 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     }
                     current.z_dps = sample.gyro_dps[2];
                     const auto encoder_start = Clock::now();
-                    current.left_sdk = left_encoder.encoder_get_count();
-                    current.right_sdk = right_encoder.encoder_get_count();
-                    current.max_encoder_us = std::max(current.max_encoder_us,
-                        static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
-                            Clock::now() - encoder_start).count()));
+                    current.left_sdk = left_encoder.encoder_get_count(&trace.left_period);
+                    current.right_sdk = right_encoder.encoder_get_count(&trace.right_period);
+                    if(diagnostic_on)trace.read_mask|=6;
+                    const auto encoder_us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-encoder_start).count();
+                    current.max_encoder_us = std::max(current.max_encoder_us,static_cast<long long>(encoder_us));
                     current.left_mps = wheel_speed_mps(current.left_sdk, LQ_NUM_ENCODER_LINE, board::kLeftEncoderForwardSign);
                     current.right_mps = wheel_speed_mps(current.right_sdk, LQ_NUM_ENCODER_LINE, board::kRightEncoderForwardSign);
                     Input input;
@@ -262,9 +279,21 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     input.right_mps = current.right_mps;
                     if (!ls_system_running.load()) break;
                     const auto step_start = Clock::now();
-                    current.output = session.step(input, now_ns(), period_us <= 20000 &&
-                        Clock::now() - tick <= std::chrono::milliseconds(20));
+                    const bool period_ok=period_us<=20000 && Clock::now()-tick<=std::chrono::milliseconds(20);
+                    current.output = session.step(input, now_ns(), period_ok);
                     const auto finished = Clock::now();
+                    if(diagnostic_on) {
+                        trace.status=int(current.output.status);trace.read_mask|=8;
+                        trace.left_sdk=current.left_sdk;trace.right_sdk=current.right_sdk;
+                        trace.left_mps=current.left_mps;trace.right_mps=current.right_mps;
+                        trace.vision_ns=input.vision_ns;trace.frame=path.frame;trace.vision_valid=path.valid;
+                        trace.deviation=input.deviation_px;trace.output=current.output;
+                        trace.motor=session.motor_state(now_ns());
+                        trace.period_ok=period_ok;
+                        trace.encoder_us=encoder_us;
+                        trace.step_us=std::chrono::duration_cast<std::chrono::microseconds>(finished-step_start).count();
+                        diagnostic.publish(trace);
+                    }
                     current.max_step_us = std::max(current.max_step_us,
                         static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(finished - step_start).count()));
                     current.max_execution_us = std::max(current.max_execution_us,
@@ -286,6 +315,12 @@ bool run_with_vision(bool drive, int gyro_z_sign)
             {
                 session.fail("control_io");
                 control_ok.store(false);
+                if(diagnostic_on) {
+                    if(!trace.seq) {trace.seq=++diagnostic_seq;trace.ns=now_ns();}
+                    trace.status=8;trace.motor=session.motor_state(now_ns());
+                    std::snprintf(trace.error.data(),trace.error.size(),"%s",error.what());
+                    diagnostic.publish(trace);
+                }
                 std::cerr << "[巡航] 已停车：" << error.what() << '\n';
             }
             session.stop();

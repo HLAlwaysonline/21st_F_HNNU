@@ -47,6 +47,10 @@ constexpr double kWheelDiameterM = 0.064;
 constexpr double kEncoderToWheelRatio = 2.26;
 // SDK 的 LQ_NUM_ENCODER_LINE 当前为512；换算仍用 SDK线数/上述实际线数，保留现有比例。
 
+// 已确认的BLE6A20无线串口；诊断时与serial-getty互斥，不改现有引脚复用。
+constexpr char kDiagnosticUartDevice[] = "/dev/ttyS1";
+constexpr unsigned kDiagnosticUartBaud = 115200;
+
 // IMU：当前巡航使用 MPU6050；I2C 地址为 AD0 决定的7位地址。
 constexpr char kImuI2cDevice[] = "/dev/i2c-5";
 constexpr std::uint8_t kImuI2cAddress = 0x68;
