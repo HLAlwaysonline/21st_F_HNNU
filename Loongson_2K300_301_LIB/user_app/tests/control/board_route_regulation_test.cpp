@@ -14,14 +14,14 @@ double distance(cruise::RoutePoint p,cruise::RoutePoint a,cruise::RoutePoint b) 
 }
 int main() {
     using namespace cruise;
-    for(bool right:{false,true})for(double lag:{0.,.15,.3})for(double speed:{.16,1.})for(double yaw_cap:{25.,75.}) {
+    for(double configured_yaw:{45.,180.,720.,1000.})for(bool right:{false,true})for(double lag:{0.,.15,.3})for(double speed:{.16,1.})for(double yaw_cap:{25.,75.}) {
         BoardRouteCommand r;r.valid=true;r.token=1;r.arrival_forward_mm=270;r.speed_mps=speed;r.final_heading_deg=3.5;
         r.points={{{0,270},{-290,361},{-281,771},{29,974}}};
         if(right) {for(auto& p:r.points)p.x=-p.x;r.final_heading_deg=-3.5;}
         BoardRouteFollower follower;BoardRouteFeedback f;double v=0,w=0,peak=0,error=0;
         int ticks=0;
         for(;ticks<9000;++ticks) {
-            f=follower.update(r,.005,w,v,v,1.25);
+            f=follower.update(r,.005,w,v,v,1.25,configured_yaw);
             const double h=f.heading_deg*pi/180;
             const RoutePoint p{f.x+270*std::sin(h),f.y+270*std::cos(h)};
             double nearest=1e9;
@@ -29,10 +29,10 @@ int main() {
             if(f.stage==RouteStage::Drive)error=std::max(error,nearest);
             const double alpha=lag?std::min(1.,.005/lag):1.;
             v+=(f.speed_mps-v)*alpha;w+=(std::max(-yaw_cap,std::min(yaw_cap,f.yaw_dps))-w)*alpha;peak=std::max(peak,v);
-            assert(f.speed_mps<=speed && f.lookahead_mm>=40 && f.lookahead_mm<=250);
+            assert(f.speed_mps<=speed && f.lookahead_mm>=40 && f.lookahead_mm<=250 && std::abs(f.yaw_dps)<=configured_yaw+1e-9 && f.yaw_limit_dps==configured_yaw);
             if(f.stage==RouteStage::Done || f.stage==RouteStage::Fault)break;
         }
-        std::cout<<"right="<<right<<" speed="<<speed<<" lag="<<lag<<" yaw_cap="<<yaw_cap<<" peak="<<peak<<" max_front_error_mm="<<error
+        std::cout<<"configured_yaw="<<configured_yaw<<" right="<<right<<" speed="<<speed<<" lag="<<lag<<" yaw_cap="<<yaw_cap<<" peak="<<peak<<" max_front_error_mm="<<error
                  <<" stage="<<int(f.stage)<<" time="<<ticks*.005<<std::endl;
         assert(f.stage==RouteStage::Done && error<65);
         if(speed==1)assert(peak>.2); // 不能靠固定退回0.16m/s伪装成自适应限速。
@@ -42,7 +42,7 @@ int main() {
         r.points={{{0,270},{-290,361},{-281,771},{29,974}}};
         BoardRouteFollower follower;BoardRouteFeedback f;double v=0;int ticks=0;
         for(;ticks<1000;++ticks) {
-            f=follower.update(r,.005,0,v,v,1.25);v=f.speed_mps;
+            f=follower.update(r,.005,0,v,v,1.25,720);v=f.speed_mps;
             if(f.stage==RouteStage::Fault)break;
         }
         assert(f.stage==RouteStage::Fault && ticks<400 && f.y<80 && !f.speed_mps && !f.yaw_dps && !f.allow_black);
@@ -53,7 +53,7 @@ int main() {
         r.points={{{0,270},{0,1500},{0,2700},{0,3900}}};
         BoardRouteFollower follower;BoardRouteFeedback f;double v=0,w=0,peak=0,look=0,arrival_speed=0;
         for(int i=0;i<9000;++i) {
-            f=follower.update(r,.005,w,v,v,1.25);
+            f=follower.update(r,.005,w,v,v,1.25,720);
             peak=std::max(peak,f.speed_mps);look=std::max(look,f.lookahead_mm);
             if(f.stage==RouteStage::Drive) {
                 assert(f.speed_mps-v<=r.accel_mps2*.005+1e-9 && v-f.speed_mps<=r.decel_mps2*.005+1e-9);
@@ -70,7 +70,7 @@ int main() {
         r.points={{{0,270},{-290,361},{-281,771},{29,974}}};
         BoardRouteFollower follower;BoardRouteFeedback f;
         for(int i=0;i<200;++i) {
-            f=follower.update(r,.005,0,1,1,1.25);
+            f=follower.update(r,.005,0,1,1,1.25,720);
             if(f.stage==RouteStage::Fault)break;
         }
         assert(f.stage==RouteStage::Fault && std::string(f.reason)=="route_off_path" && !f.allow_black && !f.speed_mps && !f.yaw_dps);

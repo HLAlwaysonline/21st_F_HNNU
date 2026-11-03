@@ -283,21 +283,23 @@ Output Controller::path_step(const Input& in, std::uint64_t now, bool yaw_test)
     out.control_dt_s = dt;
     previous_ns_ = now;
     out.deviation_px = deviation;
-    if (!yaw_test && !in.board_route.valid && config_.schedule.enabled)
-    {
-        const auto& s = config_.schedule;
-        const double ratio = limit((std::abs(deviation) - s.low_px) / (s.high_px - s.low_px), 0, 1);
-        out.turn_kp = config_.turn.kp + ratio * (s.kp_high - config_.turn.kp);
-    }
     out.target_yaw_dps = yaw_test ? test_yaw_dps_ : limit(deviation * config_.vision_gain,
                               -config_.max_yaw_dps, config_.max_yaw_dps);
     if (!yaw_test && in.board_route.valid) {
         if (!in.board_vision || in.ring_vision || !usable) {out.status=Status::BadVision;reset();return out;}
-        out.route=route_.update(in.board_route,dt,out.measured_yaw_dps,in.left_mps,in.right_mps,config_.target_mps);
+        out.route=route_.update(in.board_route,dt,out.measured_yaw_dps,in.left_mps,in.right_mps,config_.target_mps,config_.max_yaw_dps);
         if(out.route.stage==RouteStage::Fault) {out.status=Status::BadVision;reset();return out;}
         if(out.route.stage==RouteStage::Done)return out; // 完成输出为零，由会话解除动力许可。
         out.target_mps=out.route.speed_mps;
         out.target_yaw_dps=limit(out.route.yaw_dps,-config_.max_yaw_dps,config_.max_yaw_dps);
+        // 四点路径没有图像像素偏差；用同一角速度对应的普通偏差选择同一份分段P。
+        deviation=out.target_yaw_dps/config_.vision_gain;out.deviation_px=deviation;
+    }
+    if (!yaw_test && config_.schedule.enabled)
+    {
+        const auto& s = config_.schedule;
+        const double ratio = limit((std::abs(deviation) - s.low_px) / (s.high_px - s.low_px), 0, 1);
+        out.turn_kp = config_.turn.kp + ratio * (s.kp_high - config_.turn.kp);
     }
     if (yaw_test && angle_hold_)
     {

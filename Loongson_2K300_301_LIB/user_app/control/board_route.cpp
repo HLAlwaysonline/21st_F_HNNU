@@ -23,14 +23,16 @@ bool valid_board_route(const BoardRouteCommand& r) {
     return true;
 }
 BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double dt,double yaw,
-    double left,double right,double max_speed) {
+    double left,double right,double max_speed,double max_yaw) {
     auto fail=[&](const char* why) {
         out_.stage=RouteStage::Fault;out_.reason=why;out_.allow_black=false;out_.speed_limit_mps=out_.speed_mps=out_.yaw_dps=0;return out_;
     };
     if(out_.stage==RouteStage::Fault || out_.stage==RouteStage::Done)return out_;
     if(!valid_board_route(r) || !std::isfinite(dt) || dt<=0 || dt>.020 || !std::isfinite(yaw) || std::abs(yaw)>2000 ||
         !std::isfinite(left) || !std::isfinite(right) || std::abs(left)>7 || std::abs(right)>7 ||
-        !std::isfinite(max_speed) || max_speed<=0 || max_speed>7)return fail("route_input");
+        !std::isfinite(max_speed) || max_speed<=0 || max_speed>7 ||
+        !std::isfinite(max_yaw) || max_yaw<=0 || max_yaw>1000)return fail("route_input");
+    out_.yaw_limit_dps=max_yaw;
     if(out_.stage==RouteStage::Idle) {route_=r;out_.token=r.token;out_.stage=RouteStage::Drive;out_.reason="follow_crop_reference";}
     if(r.token!=route_.token || r.final_heading_deg!=route_.final_heading_deg ||
         r.arrival_forward_mm!=route_.arrival_forward_mm || r.arrival_slope!=route_.arrival_slope ||
@@ -56,7 +58,7 @@ BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double 
     out_.speed_limit_mps=0;
     if(out_.stage==RouteStage::FinalAlign) {
         out_.heading_error_deg=wrap(route_.final_heading_deg-out_.heading_deg);
-        yaw_target=clamp(out_.heading_error_deg*3,-75,75);
+        yaw_target=clamp(out_.heading_error_deg*3,-max_yaw,max_yaw);
         if(std::abs(out_.heading_error_deg)<=3 && std::abs(yaw)<8)settled_+=dt;else settled_=0;
         if(settled_>=.08) {
             out_.stage=RouteStage::Done;out_.reason="done";out_.allow_black=false;
@@ -80,7 +82,7 @@ BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double 
             if(limit<speed) {speed=std::max(0.,limit);out_.reason=why;}
         };
         // ponytail: 四点折线用固定80mm圆角估算弯速；不是障碍物轮廓/车身扫掠碰撞规划。
-        // 0.4m/s²为本模块初始横向加速度策略，须实车标定；不提高已有75°/s转向上限。
+        // 0.4m/s²为本模块初始横向加速度策略，须实车标定；角速度上限由普通巡航传入。
         double remaining=std::hypot(route_.points[out_.target].x-front.x,route_.points[out_.target].y-front.y);
         const double braking_margin=actual_speed*.15;
         for(int i=out_.target;i<4;++i) {
@@ -97,9 +99,9 @@ BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double 
             if(i<3)remaining+=std::hypot(route_.points[i+1].x-route_.points[i].x,route_.points[i+1].y-route_.points[i].y);
         }
         limit_speed(speed*clamp((120-out_.cross_track_mm)/80,0,1),"path_error");
-        // 给转向纠偏保留一半角速度余量；先按路段方向限速，再选前瞻，不能先远望再切弯。
+        // 37.5°/s是弯速规划的舒适参考，不截断角速度指令；实际限幅统一用当前巡航值。
         const double side_fraction=std::abs(vx*cs-vy*sn)/std::max(1.,std::sqrt(len2));
-        limit_speed(route_.arrival_forward_mm*.001*(37.5*pi/180)/std::max(.001,side_fraction),"turn_limit");
+        limit_speed(route_.arrival_forward_mm*.001*(std::min(37.5,max_yaw*.5)*pi/180)/std::max(.001,side_fraction),"turn_limit");
         out_.lookahead_mm=clamp(std::max(actual_speed,speed)*250,40,250);
         double ahead=out_.lookahead_mm;
         for(int i=out_.target;i<4;++i) {
@@ -114,8 +116,8 @@ BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double 
         double gain=std::min(4.,speed/(out_.lookahead_mm*.001));
         // 同比例缩放前向/横向速度，不能仅截断omega而保持高速前冲。
         const double required_yaw=gain*ex/route_.arrival_forward_mm*180/pi;
-        if(std::abs(required_yaw)>75) {
-            const double ratio=75/std::abs(required_yaw);gain*=ratio;speed*=ratio;out_.reason="turn_limit";
+        if(std::abs(required_yaw)>max_yaw) {
+            const double ratio=max_yaw/std::abs(required_yaw);gain*=ratio;speed*=ratio;out_.reason="turn_limit";
         }
         yaw_target=gain*ex/route_.arrival_forward_mm*180/pi;
         speed_target=clamp(gain*ey*.001,0,speed);
@@ -132,7 +134,7 @@ BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double 
     }
     // 仅此独立绕行模块：限制目标变化，路段切换不清零前进速度。
     out_.speed_mps+=clamp(speed_target-out_.speed_mps,-route_.decel_mps2*dt,route_.accel_mps2*dt);
-    out_.yaw_dps+=clamp(yaw_target-out_.yaw_dps,-90*dt,90*dt);
+    out_.yaw_dps=clamp(out_.yaw_dps+clamp(yaw_target-out_.yaw_dps,-90*dt,90*dt),-max_yaw,max_yaw);
     return out_;
 }
 }

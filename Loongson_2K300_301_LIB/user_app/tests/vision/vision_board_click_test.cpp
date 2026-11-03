@@ -18,7 +18,7 @@ int main() {
     auto bottom=points;bottom[0]=pixel(80,92);
     assert(!calibrate_board_click(s,bottom,false,4,route)); // 下沿最后一个像素可直接选P0。
     assert(std::abs(route.arrival_forward_mm-270)<.01);
-    cruise::BoardRouteFollower follower;assert(follower.update(route,.005,0,0,0,.3).target==1);
+    cruise::BoardRouteFollower follower;assert(follower.update(route,.005,0,0,0,.3,75).target==1);
     // 改变裁切范围，必须按当前ROI的下沿换算，不拿原图119行或固定92行代替。
     const auto shorter=capture_board_click(binary,H,inverse,2,2,90);
     auto short_points=points;

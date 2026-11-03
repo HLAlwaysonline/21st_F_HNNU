@@ -71,6 +71,7 @@ std::string DebugServer::board_drive_json() const {
      <<",\"heading_deg\":"<<motor.route.heading_deg<<",\"distance_mm\":"<<motor.route.distance_mm
      <<",\"speed_limit_mps\":"<<motor.route.speed_limit_mps<<",\"lookahead_mm\":"<<motor.route.lookahead_mm
      <<",\"cross_track_mm\":"<<motor.route.cross_track_mm<<",\"target_yaw_dps\":"<<motor.target_yaw_dps
+     <<",\"yaw_limit_dps\":"<<motor.route.yaw_limit_dps
      <<",\"allow_black\":"<<(motor.route.allow_black?"true":"false")<<",\"reason\":\""<<motor.route.reason<<"\"}"
      <<",\"route_used\":"<<(board_route_used_?"true":"false")
      <<",\"route_ready\":"<<(board_.tuning.route.valid && !board_route_used_ && motion==cruise::MotionSource::None?"true":"false")

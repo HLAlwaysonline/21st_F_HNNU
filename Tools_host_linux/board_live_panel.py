@@ -152,8 +152,8 @@ class BoardLivePanel(QWidget):
         self.use_template=QCheckBox("按模板展开四点（冻结后点P0定位）")
         self.use_template.toggled.connect(lambda _:self.controls())
         form.insertRow(5,self.use_template)
-        hint=QLabel("巡航沿用遥控页已应用的二档参数；参数变更先停车。\n"
-                    "四点速度不超过二档基础上限；保存到电脑，读取后须应用、重新冻结并点P0定位。\n"
+        hint=QLabel("巡航沿用正常行驶当前已应用的PID和限幅；不自动切换档位，参数变更先停车。\n"
+                    "四点速度不超过当前巡航基础上限；保存到电脑，读取后须应用、重新冻结并点P0定位。\n"
                     "点选执行以四点坐标为准，45度和段长参数只用于几何预览。\n"
                     "关闭、切换录像页、最小化、断连、视觉失效均停止；重新连接需手动启动。\n"
                     "录制保存带标注画面及旁边的遥测日志，两路到达时间并非严格逐帧同步。")
@@ -367,11 +367,11 @@ class BoardLivePanel(QWidget):
         state="运行中" if data["running"] else {
             "stopped":"已停车","vision":"路线失效，已停车","disarmed":"已停车",
             "control_not_ready":"等待控制采样","drive_disabled":"当前板端仅联调，动力关闭",
-            "gear_uncalibrated":"二档未标定或未选中，请先在遥控页标定二档",
+            "gear_uncalibrated":"旧板端仍要求二档，请更新本轮main",
             "vision_source":"等待本窗口的新视觉帧","unsupported":"当前板端没有绕障巡航接口",
             "busy":"请先停止其他电机控制模式","ring_timeout":"调试心跳超时，已停车",
         }.get(data["reason"],data["reason"])
-        self.drive_label.setText(f"板端：{state} · 二档基础 {data['speed_mps']:.3f}米/秒 · PWM {data['left_pwm']}/{data['right_pwm']}")
+        self.drive_label.setText(f"板端：{state} · 当前巡航基础 {data['speed_mps']:.3f}米/秒 · PWM {data['left_pwm']}/{data['right_pwm']}")
         if all(type(data.get(k)) in (int,float) and math.isfinite(data[k]) for k in ("left_mps","right_mps")):
             self.drive_label.setText(self.drive_label.text()+f" · 实测轮速 L/R {data['left_mps']:+.4f}/{data['right_mps']:+.4f}米/秒")
         if self.plan_mode.currentIndex()==2:
@@ -407,7 +407,7 @@ class BoardLivePanel(QWidget):
             self.status.setText(self.operation_error)
             self.controls();return
         if line.startswith("ERR "):
-            self.stop();self.status.setText("板端拒绝请求："+line+"；旧main需要更新，二档需已标定");return
+            self.stop();self.status.setText("板端拒绝请求："+line+"；请核对已应用参数及板端版本");return
         if line.startswith("BYPASS_CAPTURE 5 "):
             data=json.loads(line[17:])
             if type(data["id"]) is not int or data["id"]<1 or data["width"]!=400 or data["height"]!=400 or data["p0_forward_mm"]!=270:
@@ -467,6 +467,8 @@ class BoardLivePanel(QWidget):
                          "route_off_path":"偏离路径，停车","route_turn_not_following":"转向持续未跟上，停车",
                          "final_align":"P3回正","done":"完成"}.get(route.get("reason"),route.get("reason",""))
                     self.stage_label.setText(self.stage_label.text()+f"\n{why} · 前瞻{route['lookahead_mm']/10:.1f}厘米 · 路径偏差{route['cross_track_mm']/10:.1f}厘米 · 目标角速度{route['target_yaw_dps']:+.1f}°/秒")
+                    if type(route.get("yaw_limit_dps")) in (int,float) and math.isfinite(route["yaw_limit_dps"]) and route["yaw_limit_dps"]>0:
+                        self.stage_label.setText(self.stage_label.text()+f" · 本轮角速度上限±{route['yaw_limit_dps']:.1f}°/秒")
             else:self.stage_label.setText(("视觉观察阶段（不代表到点）：" if v["plan_mode"] else "板端阶段：")+STAGES[data["stage"]])
             self.result_label.setText(f"锁定目标 {data['target_id']} · 路线 {'有效' if data['valid'] else '无效'} · 偏差 {data['deviation']:+.1f}像素\n"
                 f"{REASONS.get(data['reason'],data['reason'])} · {ROUTE_REASONS.get(data['route_reason'],data['route_reason'])}")

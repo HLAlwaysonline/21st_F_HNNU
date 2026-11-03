@@ -51,7 +51,7 @@ class DebugHandler(socketserver.StreamRequestHandler):
         return dict(supported=True,running=s.running,powered=s.powered,speed_mps=.3,reason="running" if s.running else "stopped",
                     route_speed_mps=s.values["route_speed_mmps"]/1000,route_target_mps=.12 if s.running else 0.,
                     route_ready=s.route_ready and not s.route_used,route_used=s.route_used,route=dict(stage=2 if s.running else 0,target=1,distance_mm=200,heading_deg=-45,
-                        lookahead_mm=80,cross_track_mm=12,target_yaw_dps=-25,reason="corner_brake"),left_pwm=100 if s.running else 0,right_pwm=90 if s.running else 0,yaw_valid=True,yaw_dps=5.)
+                        lookahead_mm=80,cross_track_mm=12,target_yaw_dps=-25,yaw_limit_dps=180,reason="corner_brake"),left_pwm=100 if s.running else 0,right_pwm=90 if s.running else 0,yaw_valid=True,yaw_dps=5.)
     def plan(self):
         v=self.server.values
         generated=bool(v["plan_mode"] and self.server.valid)
@@ -275,9 +275,11 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(self.debug.values["route_decel_mmps2"],800)
         self.assertAlmostEqual(self.panel.spins["route_speed_mmps"].value(),.24)
         self.assertIn("绕行上限 0.240米/秒",self.panel.drive_label.text())
+        self.assertIn("当前巡航基础",self.panel.drive_label.text())
         self.wait(lambda:"转弯前减速" in self.panel.stage_label.text())
         self.assertIn("转弯前减速",self.panel.stage_label.text())
         self.assertIn("前瞻8.0厘米",self.panel.stage_label.text())
+        self.assertIn("本轮角速度上限±180.0°/秒",self.panel.stage_label.text())
         self.assertNotIn("BYPASS_CRUISE 1",self.debug.commands)
 
     def test_save_load_relative_route_requires_new_freeze_anchor_and_apply(self):

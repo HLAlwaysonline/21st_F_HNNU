@@ -19,7 +19,7 @@ struct BoardRouteFeedback {
     int target=0;
     double x=0,y=0,heading_deg=0,distance_mm=0,heading_error_deg=0;
     double speed_mps=0,yaw_dps=0;
-    double speed_limit_mps=0,lookahead_mm=40,cross_track_mm=0;
+    double speed_limit_mps=0,lookahead_mm=40,cross_track_mm=0,yaw_limit_dps=0;
     bool allow_black=false;
     const char* reason="idle";
 };
@@ -28,7 +28,7 @@ bool valid_board_route(const BoardRouteCommand& route);
 class BoardRouteFollower {
 public:
     BoardRouteFeedback update(const BoardRouteCommand& route,double dt,double yaw_dps,
-        double left_mps,double right_mps,double max_speed_mps);
+        double left_mps,double right_mps,double max_speed_mps,double max_yaw_dps);
     bool active() const {return out_.stage!=RouteStage::Idle;}
     void reset() { *this=BoardRouteFollower{}; }
 private:
