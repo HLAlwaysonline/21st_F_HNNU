@@ -86,6 +86,7 @@ void Controller::reset()
         vision_loss_ns_ = last_vision_ns_ = 0;
         prediction_ns_ = 0; prediction_deviation_px_ = 0;
         route_.reset();
+        route_handover_=false;handover_speed_=handover_yaw_=0;
         angle_hold_ = false;
         angle_deg_ = angle_previous_rate_ = 0;
         angle_previous_ns_ = 0;
@@ -204,7 +205,8 @@ Output Controller::path_step(const Input& in, std::uint64_t now, bool yaw_test)
         std::isfinite(in.gyro_z_dps) && std::abs(in.gyro_z_dps) <= 2000;
     if (out.yaw_valid) out.measured_yaw_dps = in.gyro_z_dps * config_.gyro_z_sign;
     Status status = Status::Ready;
-    if(route_.active() && !in.board_route.valid)status=Status::BadVision;
+    if(!yaw_test && in.board_route.stop)status=Status::BadVision;
+    else if(route_.active() && !in.board_route.valid && !route_.completed_continuous())status=Status::BadVision;
     else if (!valid_config(config_)) status = Status::BadConfig;
     else if (!yaw_test && (in.vision_ns > now || !std::isfinite(in.deviation_px) || std::abs(in.deviation_px) > 320))
         status = Status::BadVision;
@@ -286,14 +288,36 @@ Output Controller::path_step(const Input& in, std::uint64_t now, bool yaw_test)
     out.target_yaw_dps = yaw_test ? test_yaw_dps_ : limit(deviation * config_.vision_gain,
                               -config_.max_yaw_dps, config_.max_yaw_dps);
     if (!yaw_test && in.board_route.valid) {
-        if (!in.board_vision || in.ring_vision || !usable) {out.status=Status::BadVision;reset();return out;}
+        if ((!in.board_vision && !in.board_route.continuous) ||
+            (in.board_vision && in.board_route.continuous) || in.ring_vision || !usable) {out.status=Status::BadVision;reset();return out;}
         out.route=route_.update(in.board_route,dt,out.measured_yaw_dps,in.left_mps,in.right_mps,config_.target_mps,config_.max_yaw_dps);
         if(out.route.stage==RouteStage::Fault) {out.status=Status::BadVision;reset();return out;}
-        if(out.route.stage==RouteStage::Done)return out; // 完成输出为零，由会话解除动力许可。
-        out.target_mps=out.route.speed_mps;
-        out.target_yaw_dps=limit(out.route.yaw_dps,-config_.max_yaw_dps,config_.max_yaw_dps);
+        if(out.route.stage==RouteStage::Done && !in.board_route.continuous)return out;
+        if(out.route.stage==RouteStage::Done) {
+            if(!in.board_route.lane_valid || !std::isfinite(in.board_route.lane_deviation_px)) {out.status=Status::BadVision;reset();return out;}
+            if(!route_handover_) {handover_speed_=out.route.speed_mps;handover_yaw_=out.route.yaw_dps;route_handover_=true;}
+            handover_speed_+=limit(config_.target_mps-handover_speed_,-in.board_route.decel_mps2*dt,in.board_route.accel_mps2*dt);
+            const double desired=limit(in.board_route.lane_deviation_px*config_.vision_gain,-config_.max_yaw_dps,config_.max_yaw_dps);
+            handover_yaw_+=limit(desired-handover_yaw_,-config_.max_yaw_dps*4*dt,config_.max_yaw_dps*4*dt);
+            out.target_mps=handover_speed_;out.target_yaw_dps=handover_yaw_;out.route.allow_black=false;
+        } else {route_handover_=false;out.target_mps=out.route.speed_mps;out.target_yaw_dps=limit(out.route.yaw_dps,-config_.max_yaw_dps,config_.max_yaw_dps);}
         // 四点路径没有图像像素偏差；用同一角速度对应的普通偏差选择同一份分段P。
         deviation=out.target_yaw_dps/config_.vision_gain;out.deviation_px=deviation;
+    } else if(!yaw_test && route_.active()) {
+        route_.reset();route_handover_=false;
+    }
+    if(!yaw_test && !in.board_route.valid && (in.board_route.continuous || route_handover_)) {
+        const auto& r=in.board_route;
+        if(!std::isfinite(r.speed_mps) || r.speed_mps<.05 || r.speed_mps>7 ||
+            !std::isfinite(r.accel_mps2) || r.accel_mps2<.05 || r.accel_mps2>5 ||
+            !std::isfinite(r.decel_mps2) || r.decel_mps2<.05 || r.decel_mps2>5 || in.board_vision || in.ring_vision) {
+            out.status=Status::BadVision;reset();return out;
+        }
+        if(!route_handover_) {handover_speed_=std::max(0.,(in.left_mps+in.right_mps)*.5);route_handover_=true;}
+        const double target=in.board_route.continuous?std::min(r.speed_mps,out.target_mps):out.target_mps;
+        handover_speed_+=limit(target-handover_speed_,-r.decel_mps2*dt,r.accel_mps2*dt);
+        out.target_mps=std::min(out.target_mps,handover_speed_);
+        if(!in.board_route.continuous && std::abs(handover_speed_-target)<.001)route_handover_=false;
     }
     if (!yaw_test && config_.schedule.enabled)
     {
@@ -366,7 +390,7 @@ const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_
     if (const char* reason = fault_code(latest_.status)) return reason;
     if (!input_.vision_valid || input_.vision_predicted || latest_.status == Status::VisionGrace) return "vision";
     if ((ring && board) || input_.ring_vision != ring || input_.board_vision != board) return "vision_source";
-    if (input_.board_route.valid && (!board || !valid_board_route(input_.board_route)))return "route";
+    if (input_.board_route.valid && ((!board && !input_.board_route.continuous) || !valid_board_route(input_.board_route)))return "route";
     if (!fresh(input_.vision_ns, now, 100000000)) return "vision";
     if (!fresh(input_.imu_ns, now, 20000000)) return "imu";
     if (!controller_.configure_speed(target_mps, max_turn_mps, turn_kp, left_limit, right_limit, turn_kd, speed, schedule)) return "config";
@@ -486,7 +510,8 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
     state.control_age_ms = updated_ns_ && updated_ns_ <= now ? (now-updated_ns_)/1000000 : 999999;
     // 停车后也报告控制样本年龄，避免采集线程停止后把旧轮速标成实时值。
     state.age_ms = sample && sample <= now ? (now - sample) / 1000000 : 999999;
-    state.route=route_feedback_;state.route.allow_black=state.route.allow_black && state.board_cruise;
+    state.route=route_feedback_;
+    state.route.allow_black=state.route.allow_black && armed_ && permitted_ && (board_ || input_.board_route.continuous);
     state.motion_epoch=motion_epoch_;state.gyro_motion_epoch=gyro_motion_epoch_;state.motion_source=motion_source_;
     state.left_position_mm=left_position_mm_;state.right_position_mm=right_position_mm_;
     state.motion_age_ms=motion_ns_ && now>=motion_ns_?(now-motion_ns_)/1000000:0;
@@ -569,7 +594,8 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
         if(yaw_moved) {++gyro_motion_epoch_;motion_deg_=0;}
     }
     auto effective=input;
-    effective.board_route.valid=input.board_route.valid && armed_ && board_;
+    effective.board_route.valid=input.board_route.valid && armed_ &&
+        (board_ || (input.board_route.continuous && !ring_ && !input.board_vision && !input.ring_vision));
     auto output = speed_test_ ? controller_.speed_test_step(effective, now) :
         yaw_test_ ? controller_.yaw_test_step(effective, now) : controller_.step(effective, now);
     if (!period_ok) output.status = Status::BadPeriod;
@@ -577,12 +603,13 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
     if(armed_ && (ring_ || board_) && (input.ring_vision!=ring_ || input.board_vision!=board_ || input.vision_predicted))output.status=Status::BadVision;
     if(armed_ && board_ && (!input.vision_valid || !fresh(input.vision_ns,now,100000000)))output.status=Status::BadVision;
     if(armed_ && (ring_ || board_) && !fresh(ring_keep_ns_,now,500000000))output.status=Status::BadVision;
-    if(effective.board_route.valid) {
+    if(effective.board_route.valid || effective.board_route.stop) {
         if(output.route.stage!=RouteStage::Idle)route_feedback_=output.route;
         if(output.status!=Status::Ready) {
             route_feedback_.stage=RouteStage::Fault;route_feedback_.allow_black=false;
-            route_feedback_.reason=fault_code(output.status)?fault_code(output.status):"vision";
-        } else if(output.route.stage==RouteStage::Done) {
+            route_feedback_.reason=output.route.stage==RouteStage::Fault?output.route.reason:
+                fault_code(output.status)?fault_code(output.status):"vision";
+        } else if(output.route.stage==RouteStage::Done && !effective.board_route.continuous) {
             armed_=permitted_=board_=false;controller_.reset();
         }
     }

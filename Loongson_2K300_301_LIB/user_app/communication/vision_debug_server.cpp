@@ -297,6 +297,50 @@ bool DebugServer::ring_command(int client,const std::string& line) {
     return send_line(client,reply);
 }
 //========发送当前状态给客户端=========
+MainBypassConfig DebugServer::main_bypass_config() const {
+    std::lock_guard<std::mutex> lock(mutex_);return main_bypass_;
+}
+void DebugServer::publish_main_bypass(const MainBypassResult& result) {
+    std::lock_guard<std::mutex> lock(mutex_);main_bypass_result_=result;
+}
+std::string DebugServer::main_bypass_line() const {
+    MainBypassConfig c;MainBypassResult r;
+    {std::lock_guard<std::mutex> lock(mutex_);c=main_bypass_;r=main_bypass_result_;}
+    const auto m=motor_read_?motor_read_():cruise::MotorState{};
+    std::ostringstream s;
+    s<<"MAIN_BYPASS 1 {\"enabled\":"<<(c.enabled?"true":"false")<<",\"right\":"<<(c.right?"true":"false")
+     <<",\"revision\":"<<c.revision<<",\"speed_mps\":"<<c.pattern.speed_mps<<",\"near_y\":"<<c.near_y
+     <<",\"accel_mps2\":"<<c.pattern.accel_mps2<<",\"decel_mps2\":"<<c.pattern.decel_mps2
+     <<",\"stage\":"<<int(r.stage)<<",\"reason\":\""<<r.reason
+     <<"\",\"board_ms\":"<<monotonic_ms()<<",\"control_age_ms\":"<<m.control_age_ms
+     <<",\"mode\":"<<int(m.mode)<<",\"powered\":"<<(m.powered?"true":"false")
+     <<",\"target_mps\":"<<m.target_mps<<",\"left_target_mps\":"<<m.left_target_mps
+     <<",\"right_target_mps\":"<<m.right_target_mps<<",\"left_mps\":"<<m.left_mps<<",\"right_mps\":"<<m.right_mps
+     <<",\"left_pwm\":"<<m.left_pwm<<",\"right_pwm\":"<<m.right_pwm
+     <<",\"left_limit\":"<<m.left_limit<<",\"right_limit\":"<<m.right_limit
+     <<",\"yaw_valid\":"<<(m.yaw_valid?"true":"false")<<",\"target_yaw_dps\":"<<m.target_yaw_dps
+     <<",\"measured_yaw_dps\":"<<m.measured_yaw_dps<<",\"route_token\":"<<m.route.token
+     <<",\"route_stage\":"<<int(m.route.stage)<<",\"point\":"<<m.route.target
+     <<",\"distance_mm\":"<<m.route.distance_mm<<",\"cross_track_mm\":"<<m.route.cross_track_mm
+     <<",\"allow_black\":"<<(m.route.allow_black?"true":"false")<<",\"route_reason\":\""<<m.route.reason<<"\"}\n";
+    return s.str();
+}
+bool DebugServer::main_bypass_command(int client,const std::string& line) {
+    MainBypassConfig c;std::string extra;int enabled=-1,right=-1;
+    std::istringstream in(line);std::string tag;int version=0;
+    bool valid=bool(in>>tag>>version>>enabled>>right>>c.near_y>>c.pattern.speed_mps>>c.pattern.accel_mps2>>c.pattern.decel_mps2);
+    for(int i=1;i<4;++i)valid=valid && bool(in>>c.pattern.points[i].x>>c.pattern.points[i].y);
+    c.enabled=enabled==1;c.right=right==1;
+    if(!valid || tag!="MAIN_BYPASS_SET" || version!=1 || (in>>extra) || (enabled!=0 && enabled!=1) ||
+        (right!=0 && right!=1) || !valid_main_bypass_config(c))return send_line(client,"ERR main_bypass_range\n");
+    const auto m=motor_read_?motor_read_():cruise::MotorState{};
+    if(!motor_read_ || m.mode!=cruise::MotorMode::Stopped || m.left_pwm || m.right_pwm || m.control_age_ms>20)
+        return send_line(client,"ERR main_bypass_stopped_required\n");
+    {std::lock_guard<std::mutex> lock(mutex_);
+        if(board_.active || ring_.active)return send_line(client,"ERR main_bypass_debug_busy\n");
+        c.revision=main_bypass_.revision+1;main_bypass_=c;main_bypass_result_={};}
+    return send_line(client,main_bypass_line());
+}
 bool DebugServer::send_state(int client)
     {
     DebugConfig c;
@@ -341,12 +385,15 @@ bool DebugServer::send_state(int client)
                   << std::lround(motor.right_mps * 1000) << ' '
                   << motor.left_pwm << ' ' << motor.right_pwm << '\n';
         }
-        return send_line(client, out.str() + path_out.str() + system_out.str() + extra.str());
+        return send_line(client, out.str() + path_out.str() + system_out.str() + extra.str()+main_bypass_line());
     }
 //========处理客户端命令=========
 bool DebugServer::command(int client, const std::string& line)
     {
         if (line == "GET") return send_state(client);
+        if (line.compare(0,12,"MAIN_BYPASS_")==0)return main_bypass_command(client,line);
+        if((line=="BYPASS_OPEN" || line=="RING_OPEN") && main_bypass_config().enabled)
+            return send_line(client,"ERR main_bypass_enabled\n");
         if (line.compare(0,7,"BYPASS_")==0) return board_command(client,line);
         if (line.compare(0,5,"RING_")==0) return ring_command(client,line);
         if (line.compare(0, 11, "CAMERA_FPS ") == 0)

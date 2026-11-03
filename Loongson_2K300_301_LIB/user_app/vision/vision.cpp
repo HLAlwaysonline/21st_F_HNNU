@@ -1,6 +1,7 @@
 #include "vision.hpp"
 #include "vision_preview.hpp"
 #include "vision_main_path.hpp"
+#include "vision_main_bypass.hpp"
 #include "vision_debug_server.hpp"
 #include "vision_binary_capture.hpp"
 #include "lq_camera_ex.hpp"
@@ -44,6 +45,7 @@ bool stream_gray_http(void (*on_frame)(),
                 return false;
             }
             MainPathProcessor main_path;
+            MainBypassProcessor main_bypass;
             RingDebugProcessor ring_debug;
             BoardLiveProcessor board_debug;
             unsigned board_revision=0;bool was_board_debug=false;
@@ -98,14 +100,14 @@ bool stream_gray_http(void (*on_frame)(),
                 const auto ring_request=debug_control.ring_request();
                 const auto board_request=debug_control.board_request();
                 if(board_request.active!=was_board_debug || (board_request.active && board_request.revision!=board_revision)) {
-                    board_debug.reset();main_path.reset();ring_debug.reset();
+                    board_debug.reset();main_path.reset();ring_debug.reset();main_bypass.reset();
                     board_revision=board_request.revision;was_board_debug=board_request.active;
                 }
                 const DebugConfig config = board_request.active?board_request.config:ring_request.active?ring_request.config:debug_control.config();
                 if(ring_request.active!=was_ring_debug ||
                     (ring_request.active && ring_revision!=ring_request.revision))
                 {
-                    ring_debug.reset();main_path.reset();
+                    ring_debug.reset();main_path.reset();main_bypass.reset();
                     ring_revision=ring_request.revision;was_ring_debug=ring_request.active;
                 }
                 if (config.threshold != previous_config.threshold ||
@@ -162,15 +164,19 @@ bool stream_gray_http(void (*on_frame)(),
                     continue; // 普通/十字的扫线、角点、中线、自适应前瞻和预测均不再执行。
                 }
                 const int border_top_y = roi.y;
+                const auto main_bypass_config=debug_control.main_bypass_config();
                 const auto result=main_path.update(binary,config,ground_H,ground_inverse,
-                    frame_number+1,timestamp_ms,border_top_y,ring_request.tuning);
+                    frame_number+1,timestamp_ms,border_top_y,ring_request.tuning,main_bypass.busy(),main_bypass_config.enabled);
+                const auto bypass=main_bypass.update(binary,config,result,ground_H,ground_inverse,
+                    main_bypass_config,motor_read?motor_read():cruise::MotorState{},frame_number+1,timestamp_ms);
+                debug_control.publish_main_bypass(bypass);
                 const auto& start=result.start;
                 const auto& cross=result.cross;
                 const auto& guidance=result.ring.guidance;
                 DebugConfig selected = config;
                 if (guidance.result.target_y >= border_top_y && guidance.result.target_y <= start.y)
                     selected.lookahead = start.y - guidance.result.target_y;
-                const auto& path = guidance.result;
+                const auto& path = bypass.path;
                 if (on_result) on_result(path);
 
                 auto diagnostic = diagnose_elements(result.trace, start, selected);
@@ -223,6 +229,9 @@ bool stream_gray_http(void (*on_frame)(),
                             std::string("CROSS ")+cross_phase_name(cross.phase)+"/"+cross_reason_name(cross.reason);
                         cv::putText(cropped_overlay, element,
                             {3, 17}, cv::FONT_HERSHEY_SIMPLEX, 0.25, cv::Scalar(255, 255, 255), 1);
+                        if(bypass.stage!=MainBypassStage::Watching)
+                            cv::putText(cropped_overlay,"BYPASS "+std::to_string(int(bypass.stage))+"/"+bypass.reason,
+                                {3,26},cv::FONT_HERSHEY_SIMPLEX,.25,cv::Scalar(0,255,255),1);
                         const std::string deviation = path.valid
                             ? cv::format(path.target_found ? "DEV %+.1f" : "TURN %+.1f",
                                 path.deviation_x2 / 2.0) : "DEV INVALID";

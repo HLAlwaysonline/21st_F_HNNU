@@ -180,6 +180,7 @@ class VisionHost(QMainWindow):
         self.video_count = 0
         self.video_index = 0
         self.recording: cv2.VideoWriter | None = None
+        self.recording_log=None
         self.recorded_frames = 0
         self.recording_size: tuple[int, int] | None = None
         self.corners: list[tuple[int, int]] = []
@@ -387,6 +388,7 @@ class VisionHost(QMainWindow):
 
         self.board_debug_dialog = BoardVisionDialog(FrameCanvas, self, embedded=True)
         self.board_debug_dialog.image_received.connect(self._write_recording_frame)
+        self.board_debug_dialog.telemetry_received.connect(self._record_telemetry)
         self.teleop_dock = TeleopDock(root, self._teleop_video_ready)
         self.teleop_panel = self.teleop_dock.panel
 
@@ -1031,6 +1033,13 @@ class VisionHost(QMainWindow):
         if not writer.isOpened():
             QMessageBox.warning(self, APP_TITLE, "无法创建 AVI 文件，请检查保存路径。")
             return
+        try:
+            self.recording_log=Path(path).with_suffix('.jsonl').open('w',encoding='utf-8')
+            self.recording_log.write(json.dumps({'schema':1,'kind':'recording','video':Path(path).name,
+                'note':'Diagnostics arrival samples and video frame markers; not synchronized control-cycle samples.'})+'\n')
+        except OSError as exc:
+            writer.release();self._stop_recording()
+            QMessageBox.warning(self,APP_TITLE,"无法创建遥测日志："+str(exc));return
         self.recording = writer
         self.recording_size = (width, height)
         self.recorded_frames = 0
@@ -1088,11 +1097,26 @@ class VisionHost(QMainWindow):
                                           value=0)
             self.recording.write(frame)
             self.recorded_frames += 1
-        except cv2.error:
+            if self.recording_log:self.recording_log.write(json.dumps({'kind':'frame','record_frame':self.recorded_frames,
+                'host_monotonic':time.monotonic()})+'\n')
+        except (cv2.error,OSError):
             self._stop_recording()
             self.statusBar().showMessage("录制失败，已停止。", 8000)
 
+    def _record_telemetry(self,data):
+        if self.recording_log is None:return
+        try:
+            self.recording_log.write(json.dumps({'kind':'telemetry','host_monotonic':time.monotonic(),
+                'record_frame':self.recorded_frames,'telemetry':data},ensure_ascii=False,allow_nan=False)+'\n')
+            self.recording_log.flush()
+        except (OSError,ValueError):
+            self._stop_recording();self.statusBar().showMessage("遥测日志写入失败，录像已停止。",8000)
+
     def _stop_recording(self) -> None:
+        if self.recording_log is not None:
+            try:self.recording_log.close()
+            except OSError:pass
+            self.recording_log=None
         if self.recording is not None:
             self.recording.release()
             self.recording = None

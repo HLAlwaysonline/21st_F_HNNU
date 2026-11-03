@@ -190,6 +190,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                   << " 门控输出快照PWM=" << applied.left_pwm << '/' << applied.right_pwm
                   << " 左右限幅=" << applied.left_limit << '/' << applied.right_limit
                   << " 到限幅转向/L/R=" << out.turn_at_limit << '/' << out.left_at_limit << '/' << out.right_at_limit
+                  << " 绕行令牌/阶段/点=" << out.route.token << '/' << int(out.route.stage) << '/' << out.route.target
+                  << " 绕行原因=" << out.route.reason << " 路径偏差(mm)=" << out.route.cross_track_mm
                   << " 当拍计算间隔(ms)=" << out.control_dt_s * 1000.0
                   << " 最大读取/周期(us)=" << snapshot.max_read_us << '/' << snapshot.max_period_us
                   << " 最大编码器/闭环含输出/整拍(us)=" << snapshot.max_encoder_us << '/' << snapshot.max_step_us << '/' << snapshot.max_execution_us

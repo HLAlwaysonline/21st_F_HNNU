@@ -159,6 +159,8 @@ private:
     std::uint64_t prediction_ns_ = 0;
     double prediction_deviation_px_ = 0;
     BoardRouteFollower route_;
+    bool route_handover_=false;
+    double handover_speed_=0,handover_yaw_=0;
 };
 
 // 网络启停与控制步进共享一把锁；停车回调与PWM写入不可交错。write不可回调本对象。
