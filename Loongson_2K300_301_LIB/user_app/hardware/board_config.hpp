@@ -70,9 +70,6 @@ constexpr float kGroundImageCorners[4][2] = {
     {64.5f, 53.5f}, {89.5f, 53.5f},
     {94.5f, 67.5f}, {59.5f, 68.5f}
 };
-// 用户确认：画面近端P0在驱动轮轴线前27厘米；P0须选在车身前向中心线上。
-constexpr double kBoardP0AxleForwardMm = 270.0;
-constexpr int kVehicleWidthMm = 190; // 用户提供：含轮胎最宽尺寸。
 constexpr float kGroundWidthMm = 297.0f;
 constexpr float kGroundLengthMm = 210.0f;
 

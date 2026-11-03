@@ -45,7 +45,6 @@ class DebugServer
             unsigned revision=0;
             DebugConfig config;
             BoardLiveTuning tuning;
-            bool capture_requested=false;
         };
         BoardRequest board_request();
         VisionResult board_path(const BoardLiveFrame& frame,unsigned revision);
@@ -66,17 +65,12 @@ class DebugServer
         void close_board();
         std::string board_config_line() const;
         std::string board_drive_json() const;
-        cruise::MotionSource capture_motion(const cruise::MotorState& motor) const; // 调用者持mutex_。
         std::string config_path_;
         const std::function<cruise::MotorState()> motor_read_;
         const cruise::RingDriveCommand ring_drive_;
         const cruise::RingDriveCommand board_drive_;
         BoardRequest board_;
-        bool board_driving_=false,board_route_used_=false;
-        BoardClickSnapshot board_capture_;
-        mutable cruise::MotionSource board_capture_motion_=cruise::MotionSource::None;
-        std::string board_capture_reply_;
-        std::uint64_t board_capture_until_ms_=0;
+        bool board_driving_=false;
         const char* board_drive_reason_="stopped";
         std::uint64_t board_until_ms_=0;
         std::string board_result_;

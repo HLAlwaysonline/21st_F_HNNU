@@ -253,7 +253,6 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     input.vision_predicted = path.source == vision::PathSource::TrendPrediction;
                     input.ring_vision = path.ring_debug;
                     input.board_vision = path.board_debug;
-                    input.board_route = path.board_route;
                     input.vision_ns = path.timestamp_ms * 1000000;
                     input.deviation_px = vision::control_deviation_px(path);
                     input.imu_valid = sample.timestamp_ns != 0;
@@ -377,10 +376,11 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                 if(debug_owner && debug_owner!=owner)return "debug_busy";
                 if(state.mode!=MotorMode::Stopped && state.mode!=MotorMode::Manual)return "ring_autonomous";
                 if(board && state.mode==MotorMode::Manual)session.stop();
-                if(!board) {
-                    if(profiles.gears.size()<2 || !profiles.gears[1].calibrated)return "gear_uncalibrated";
+                const bool calibrated=profiles.gears.size()>=2 && profiles.gears[1].calibrated;
+                if(!board || calibrated) {
+                    if(!calibrated)return "gear_uncalibrated";
                     if(const char* error=apply_profile(ProfileAction::Select,2,profiles.revision,profiles.current))return error;
-                } // 绕障保留普通巡航当前已应用参数及档位，不加载任何保存档。
+                } // 绕障只读画面不依赖档位标定；有二档时仍与环岛相同加载并回读。
                 debug_owner=owner;return nullptr;
             }
             if(action==RingDriveAction::Close || action==RingDriveAction::Stop) {
@@ -396,7 +396,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
             if((board && state.board_cruise) || (!board && state.ring_cruise))return nullptr; // 重复启动不能重置PID或复活失效巡航。
             if(state.mode!=MotorMode::Stopped)return "busy";
             if(!drive)return "drive_disabled";
-            if(board && !profile_valid(profiles.current))return "config";
+            if(board && (profiles.gears.size()<2 || !profiles.gears[1].calibrated || profiles.selected!=2))
+                return "gear_uncalibrated";
             session.stop();screen.pause();
             const bool ready=session.wait_for_control_sample(now_ns(),std::chrono::milliseconds(200));
             const auto& saved=profiles.current.control;

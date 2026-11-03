@@ -10,7 +10,6 @@ namespace cruise
 namespace
 {
 constexpr std::uint64_t kVisionLossGraceNs = 500000000;
-constexpr double kFrozenWheelNoiseMps=.05; // 本车静止SDK库值±1约0.0445m/s；仅冻结检查用。
 // 限幅函数，返回 value 限制在 [low, high] 范围内的值。
 double limit(double value, double low, double high)
     {
@@ -85,7 +84,6 @@ void Controller::reset()
         last_deviation_px_ = 0.0;
         vision_loss_ns_ = last_vision_ns_ = 0;
         prediction_ns_ = 0; prediction_deviation_px_ = 0;
-        route_.reset();
         angle_hold_ = false;
         angle_deg_ = angle_previous_rate_ = 0;
         angle_previous_ns_ = 0;
@@ -204,8 +202,7 @@ Output Controller::path_step(const Input& in, std::uint64_t now, bool yaw_test)
         std::isfinite(in.gyro_z_dps) && std::abs(in.gyro_z_dps) <= 2000;
     if (out.yaw_valid) out.measured_yaw_dps = in.gyro_z_dps * config_.gyro_z_sign;
     Status status = Status::Ready;
-    if(route_.active() && !in.board_route.valid)status=Status::BadVision;
-    else if (!valid_config(config_)) status = Status::BadConfig;
+    if (!valid_config(config_)) status = Status::BadConfig;
     else if (!yaw_test && (in.vision_ns > now || !std::isfinite(in.deviation_px) || std::abs(in.deviation_px) > 320))
         status = Status::BadVision;
     else if (!in.imu_valid || !fresh(in.imu_ns, now, 20000000) ||
@@ -283,24 +280,14 @@ Output Controller::path_step(const Input& in, std::uint64_t now, bool yaw_test)
     out.control_dt_s = dt;
     previous_ns_ = now;
     out.deviation_px = deviation;
-    out.target_yaw_dps = yaw_test ? test_yaw_dps_ : limit(deviation * config_.vision_gain,
-                              -config_.max_yaw_dps, config_.max_yaw_dps);
-    if (!yaw_test && in.board_route.valid) {
-        if (!in.board_vision || in.ring_vision || !usable) {out.status=Status::BadVision;reset();return out;}
-        out.route=route_.update(in.board_route,dt,out.measured_yaw_dps,in.left_mps,in.right_mps,config_.target_mps,config_.max_yaw_dps);
-        if(out.route.stage==RouteStage::Fault) {out.status=Status::BadVision;reset();return out;}
-        if(out.route.stage==RouteStage::Done)return out; // 完成输出为零，由会话解除动力许可。
-        out.target_mps=out.route.speed_mps;
-        out.target_yaw_dps=limit(out.route.yaw_dps,-config_.max_yaw_dps,config_.max_yaw_dps);
-        // 四点路径没有图像像素偏差；用同一角速度对应的普通偏差选择同一份分段P。
-        deviation=out.target_yaw_dps/config_.vision_gain;out.deviation_px=deviation;
-    }
     if (!yaw_test && config_.schedule.enabled)
     {
         const auto& s = config_.schedule;
         const double ratio = limit((std::abs(deviation) - s.low_px) / (s.high_px - s.low_px), 0, 1);
         out.turn_kp = config_.turn.kp + ratio * (s.kp_high - config_.turn.kp);
     }
+    out.target_yaw_dps = yaw_test ? test_yaw_dps_ : limit(deviation * config_.vision_gain,
+                              -config_.max_yaw_dps, config_.max_yaw_dps);
     if (yaw_test && angle_hold_)
     {
         if (now < angle_previous_ns_ || now - angle_previous_ns_ > 20000000)
@@ -366,11 +353,9 @@ const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_
     if (const char* reason = fault_code(latest_.status)) return reason;
     if (!input_.vision_valid || input_.vision_predicted || latest_.status == Status::VisionGrace) return "vision";
     if ((ring && board) || input_.ring_vision != ring || input_.board_vision != board) return "vision_source";
-    if (input_.board_route.valid && (!board || !valid_board_route(input_.board_route)))return "route";
     if (!fresh(input_.vision_ns, now, 100000000)) return "vision";
     if (!fresh(input_.imu_ns, now, 20000000)) return "imu";
     if (!controller_.configure_speed(target_mps, max_turn_mps, turn_kp, left_limit, right_limit, turn_kd, speed, schedule)) return "config";
-    route_feedback_={};
     left_limit_ = left_limit; right_limit_ = right_limit;
     armed_ = permitted_ = true; fault_ = nullptr;ring_=ring;board_=board;ring_keep_ns_=now;
     return nullptr;
@@ -486,10 +471,6 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
     state.control_age_ms = updated_ns_ && updated_ns_ <= now ? (now-updated_ns_)/1000000 : 999999;
     // 停车后也报告控制样本年龄，避免采集线程停止后把旧轮速标成实时值。
     state.age_ms = sample && sample <= now ? (now - sample) / 1000000 : 999999;
-    state.route=route_feedback_;state.route.allow_black=state.route.allow_black && state.board_cruise;
-    state.motion_epoch=motion_epoch_;state.gyro_motion_epoch=gyro_motion_epoch_;state.motion_source=motion_source_;
-    state.left_position_mm=left_position_mm_;state.right_position_mm=right_position_mm_;
-    state.motion_age_ms=motion_ns_ && now>=motion_ns_?(now-motion_ns_)/1000000:0;
     return state;
 }
 const char* RemoteSession::heartbeat()
@@ -546,46 +527,13 @@ Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!permitted_) controller_.reset();
-    const double motion_dt=updated_ns_ && now>updated_ns_ && now-updated_ns_<=20000000?(now-updated_ns_)*1e-9:0;
-    if(!motion_ns_)motion_ns_=now;
-    if(std::isfinite(input.left_mps) && std::isfinite(input.right_mps)) {
-        // 近零抖动不会因随机正负不平衡而漂移；代价是本检查不识别噪声带内的慢推。
-        if(std::abs(input.left_mps)>kFrozenWheelNoiseMps)left_position_mm_+=input.left_mps*1000*motion_dt;
-        if(std::abs(input.right_mps)>kFrozenWheelNoiseMps)right_position_mm_+=input.right_mps*1000*motion_dt;
-    }
-    // 仅冻结图的运动检查：200ms平滑、0.2度/秒近零带，再按正负积分。
-    // 不把静止时正负1度/秒噪声整流成持续转动；执行器/转向反馈仍用原始校正样本。
-    if(input.imu_valid && std::isfinite(input.gyro_z_dps) && motion_dt>0) {
-        motion_filtered_yaw_+=motion_dt/(.2+motion_dt)*(input.gyro_z_dps-motion_filtered_yaw_);
-        if(std::abs(motion_filtered_yaw_)>.2)motion_deg_+=motion_filtered_yaw_*motion_dt;
-    }
-    const bool wheels_moved=std::abs(left_position_mm_-motion_left_mm_)>=kStationaryWheelToleranceMm ||
-        std::abs(right_position_mm_-motion_right_mm_)>=kStationaryWheelToleranceMm;
-    const bool yaw_moved=std::abs(motion_deg_)>=.5 || std::abs(motion_filtered_yaw_)>1;
-    if(wheels_moved || yaw_moved) {
-        ++motion_epoch_;motion_source_=wheels_moved?MotionSource::Encoder:MotionSource::Gyro;
-        motion_ns_=now;
-        if(wheels_moved) {motion_left_mm_=left_position_mm_;motion_right_mm_=right_position_mm_;}
-        if(yaw_moved) {++gyro_motion_epoch_;motion_deg_=0;}
-    }
-    auto effective=input;
-    effective.board_route.valid=input.board_route.valid && armed_ && board_;
-    auto output = speed_test_ ? controller_.speed_test_step(effective, now) :
-        yaw_test_ ? controller_.yaw_test_step(effective, now) : controller_.step(effective, now);
+    auto output = speed_test_ ? controller_.speed_test_step(input, now) :
+        yaw_test_ ? controller_.yaw_test_step(input, now) : controller_.step(input, now);
     if (!period_ok) output.status = Status::BadPeriod;
     // 短暂漏目标/停帧复用普通巡航已有500ms缓降；错误来源/预测和窗口失联仍立即停。
     if(armed_ && (ring_ || board_) && (input.ring_vision!=ring_ || input.board_vision!=board_ || input.vision_predicted))output.status=Status::BadVision;
     if(armed_ && board_ && (!input.vision_valid || !fresh(input.vision_ns,now,100000000)))output.status=Status::BadVision;
     if(armed_ && (ring_ || board_) && !fresh(ring_keep_ns_,now,500000000))output.status=Status::BadVision;
-    if(effective.board_route.valid) {
-        if(output.route.stage!=RouteStage::Idle)route_feedback_=output.route;
-        if(output.status!=Status::Ready) {
-            route_feedback_.stage=RouteStage::Fault;route_feedback_.allow_black=false;
-            route_feedback_.reason=fault_code(output.status)?fault_code(output.status):"vision";
-        } else if(output.route.stage==RouteStage::Done) {
-            armed_=permitted_=board_=false;controller_.reset();
-        }
-    }
     if (output.status != Status::Ready && output.status != Status::VisionGrace && !manual_)
     {
         if (armed_) fault_ = fault_code(output.status);

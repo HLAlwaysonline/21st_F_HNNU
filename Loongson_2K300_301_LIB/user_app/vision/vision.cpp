@@ -125,7 +125,7 @@ bool stream_gray_http(void (*on_frame)(),
                 if(board_request.active)
                 {
                     const auto result=board_debug.update(binary,config,board_request.tuning,ground_H,
-                        ground_inverse,frame_number+1,timestamp_ms,roi.y,motor_read?motor_read():cruise::MotorState{},board_request.capture_requested);
+                        ground_inverse,frame_number+1,timestamp_ms,roi.y);
                     if(on_result)on_result(debug_control.board_path(result,board_request.revision));
                     if(stream_cadence.due(timestamp_ns)) {
                         debug_control.publish_board(result,board_request.revision);
