@@ -26,6 +26,7 @@ int main() {
     assert(line(fd,"BYPASS_OPEN")=="ERR main_bypass_enabled");
     assert(line(fd,"RING_OPEN")=="ERR main_bypass_enabled");
     assert(line(fd,enable+" extra")=="ERR main_bypass_range");
+    assert(line(fd,"MAIN_BYPASS_SET 1 1 1 65 1 0.4 0.6 -290.252 90.704 -281.182 500.685 29.0252 703.862")=="ERR main_bypass_left_only");
     motor.mode=MotorMode::Cruise;
     assert(line(fd,enable)=="ERR main_bypass_stopped_required");
     assert(server.main_bypass_config().revision==1);

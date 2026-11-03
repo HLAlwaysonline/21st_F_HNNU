@@ -320,9 +320,11 @@ std::string DebugServer::main_bypass_line() const {
      <<",\"left_limit\":"<<m.left_limit<<",\"right_limit\":"<<m.right_limit
      <<",\"yaw_valid\":"<<(m.yaw_valid?"true":"false")<<",\"target_yaw_dps\":"<<m.target_yaw_dps
      <<",\"measured_yaw_dps\":"<<m.measured_yaw_dps<<",\"route_token\":"<<m.route.token
-     <<",\"route_stage\":"<<int(m.route.stage)<<",\"point\":"<<m.route.target
+     <<",\"route_stage\":"<<int(m.route.stage)<<",\"point\":"<<r.target
      <<",\"distance_mm\":"<<m.route.distance_mm<<",\"cross_track_mm\":"<<m.route.cross_track_mm
-     <<",\"allow_black\":"<<(m.route.allow_black?"true":"false")<<",\"route_reason\":\""<<m.route.reason<<"\"}\n";
+     <<",\"allow_black\":"<<(m.route.allow_black?"true":"false")<<",\"route_reason\":\""<<m.route.reason<<"\",\"points_image\":[";
+    for(int i=0;i<4;++i) {if(i)s<<',';s<<'['<<(r.projected[i]?r.points[i].x:0)<<','<<(r.projected[i]?r.points[i].y:0)<<','<<(r.projected[i]?1:0)<<']';}
+    s<<"]}\n";
     return s.str();
 }
 bool DebugServer::main_bypass_command(int client,const std::string& line) {
@@ -331,6 +333,7 @@ bool DebugServer::main_bypass_command(int client,const std::string& line) {
     bool valid=bool(in>>tag>>version>>enabled>>right>>c.near_y>>c.pattern.speed_mps>>c.pattern.accel_mps2>>c.pattern.decel_mps2);
     for(int i=1;i<4;++i)valid=valid && bool(in>>c.pattern.points[i].x>>c.pattern.points[i].y);
     c.enabled=enabled==1;c.right=right==1;
+    if(c.enabled && c.right)return send_line(client,"ERR main_bypass_left_only\n");
     if(!valid || tag!="MAIN_BYPASS_SET" || version!=1 || (in>>extra) || (enabled!=0 && enabled!=1) ||
         (right!=0 && right!=1) || !valid_main_bypass_config(c))return send_line(client,"ERR main_bypass_range\n");
     const auto m=motor_read_?motor_read_():cruise::MotorState{};

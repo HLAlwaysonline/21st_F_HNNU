@@ -138,6 +138,20 @@ class MainBoardWorkspaceTests(unittest.TestCase):
             self.assertEqual(sample['telemetry'],data);self.assertGreater(sample['host_monotonic'],0)
             self.assertTrue(any(row['kind']=='frame' for row in rows));self.assertIsNone(self.host.recording_log)
 
+    def test_left_only_ready_and_point_states_with_visual_start_preflight(self):
+        self.host.connect_stream();self.wait_for(self.host._teleop_video_ready)
+        panel=self.host.board_debug_dialog;self.assertEqual(panel.main_bypass_direction.count(),1)
+        panel._handle_line('PATH 5 43 123457 0 55 160 0 91 33')
+        self.assertIn('当前路径无效',self.host.teleop_panel.cruise_start_check())
+        panel._handle_line('PATH 5 44 123458 1 55 160 0 91 33')
+        data=dict(enabled=True,right=False,yaw_valid=True,revision=1,stage=5,mode=0,control_age_ms=0,
+                  target_yaw_dps=0.,measured_yaw_dps=0.,left_mps=0.,right_mps=0.,reason='route_ready',point=0)
+        panel._handle_line('MAIN_BYPASS 1 '+json.dumps(data))
+        self.assertIn('左绕路径就绪',panel.main_bypass_status.text());self.assertEqual(panel.cruise_start_block_reason(),'')
+        for point,label in ((1,'P0→P1'),(2,'P1→P2'),(3,'P2→P3')):
+            data.update(stage=1,point=point,mode=2,reason='following')
+            panel._handle_line('MAIN_BYPASS 1 '+json.dumps(data));self.assertIn(label,panel.main_bypass_status.text())
+
     def test_raw_frame_is_requested_once_and_preview_tab_can_keep_it_running(self):
         self.host.connect_stream()
         self.wait_for(lambda: self.overlay_stream.active)

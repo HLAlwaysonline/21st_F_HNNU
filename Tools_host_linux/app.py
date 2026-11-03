@@ -391,6 +391,7 @@ class VisionHost(QMainWindow):
         self.board_debug_dialog.telemetry_received.connect(self._record_telemetry)
         self.teleop_dock = TeleopDock(root, self._teleop_video_ready)
         self.teleop_panel = self.teleop_dock.panel
+        self.teleop_panel.cruise_start_check=self.board_debug_dialog.cruise_start_block_reason
 
         tools = QGroupBox("常用操作")
         tool_grid = QGridLayout(tools)

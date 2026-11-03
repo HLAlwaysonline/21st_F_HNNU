@@ -27,7 +27,7 @@ BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double 
     auto fail=[&](const char* why) {
         out_.stage=RouteStage::Fault;out_.reason=why;out_.allow_black=false;out_.speed_limit_mps=out_.speed_mps=out_.yaw_dps=0;return out_;
     };
-    if(out_.stage==RouteStage::Fault || out_.stage==RouteStage::Done)return out_;
+    if(out_.stage==RouteStage::Fault || (out_.stage==RouteStage::Done && !route_.continuous))return out_;
     if(!valid_board_route(r) || !std::isfinite(dt) || dt<=0 || dt>.020 || !std::isfinite(yaw) || std::abs(yaw)>2000 ||
         !std::isfinite(left) || !std::isfinite(right) || std::abs(left)>7 || std::abs(right)>7 ||
         !std::isfinite(max_speed) || max_speed<=0 || max_speed>7 ||
@@ -47,6 +47,7 @@ BoardRouteFeedback BoardRouteFollower::update(const BoardRouteCommand& r,double 
     const double travel=(left+right)*.5*1000*dt;
     out_.x+=travel*std::sin(heading_mid);out_.y+=travel*std::cos(heading_mid);
     out_.heading_deg=wrap(out_.heading_deg+yaw*dt);
+    if(out_.stage==RouteStage::Done)return out_; // 连续回归期间仍更新真实里程/航向，供相机实时投影。
     const double sn=std::sin(out_.heading_deg*pi/180),cs=std::cos(out_.heading_deg*pi/180);
     const auto& goal=route_.points[out_.target];
     const double dx=goal.x-out_.x,dy=goal.y-out_.y;

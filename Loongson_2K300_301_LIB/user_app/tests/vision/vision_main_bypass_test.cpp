@@ -3,7 +3,8 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
-int main() {
+#include <fstream>
+int main(int argc,char** argv) {
     using namespace vision;using namespace cruise;
     cv::Mat image(120,160,CV_8UC1,cv::Scalar(0));image(cv::Rect(65,25,30,68)).setTo(255);
     image(cv::Rect(75,65,10,6)).setTo(0);
@@ -18,6 +19,32 @@ int main() {
     MainBypassProcessor machine;std::uint64_t ms=1000,number=1;
     auto tick=[&] {ms+=20;return machine.update(image,{},frame,H,inverse,config,motor,number++,ms);};
     assert(!tick().path.board_route.valid); // 默认关闭。
+    { // 真正启动链复现：底座已到行，普通路径被挡，停车时必须先提供可核验绕行路径。
+        MainBypassProcessor stopped;auto enabled=config;enabled.enabled=true;
+        auto blocked=frame;blocked.ring.guidance.result.valid=false;
+        auto quiet=motor;quiet.mode=MotorMode::Stopped;quiet.control_age_ms=0;quiet.yaw_valid=true;
+        const auto ready=stopped.update(image,{},blocked,H,inverse,enabled,quiet,1,1000);
+        assert(ready.path.valid && ready.path.board_route.valid); // 旧版在这里拒绝巡航，负压预启动随后停止。
+        assert(ready.stage==MainBypassStage::Ready && ready.projected[0] && ready.projected[3]);
+        const auto stable=stopped.update(image,{},blocked,H,inverse,enabled,quiet,2,1020);
+        assert(stable.path.board_route.token==ready.path.board_route.token); // 启动前不逐帧换令牌。
+        cv::Mat overlay;cv::cvtColor(image,overlay,cv::COLOR_GRAY2BGR);draw_main_bypass(overlay,ready,25,92);
+        for(const auto& color:{cv::Vec3b(255,255,0),cv::Vec3b(255,0,255),cv::Vec3b(0,165,255)}) {
+            int count=0;for(int y=25;y<=92;++y)for(int x=0;x<160;++x)count+=overlay.at<cv::Vec3b>(y,x)==color;
+            assert(count>0);
+        }
+        Config c;c.gyro_z_sign=1;RemoteSession actual(c,true,[](int l,int r){assert(!l && !r);});
+        Input sample;sample.vision_valid=ready.path.valid;sample.board_route=ready.path.board_route;
+        sample.imu_valid=true;sample.vision_ns=sample.imu_ns=1000000000;
+        actual.step(sample,1000000000);assert(!actual.arm(1000000000,.3,.3));
+        quiet.mode=MotorMode::Cruise;quiet.route.token=ready.path.board_route.token;
+        quiet.route.stage=RouteStage::Drive;quiet.route.target=1;
+        auto executing=stopped.update(image,{},blocked,H,inverse,enabled,quiet,3,1040);
+        assert(executing.stage==MainBypassStage::Following && executing.target==1);
+        quiet.route.target=2;quiet.route.y=20;
+        executing=stopped.update(image,{},blocked,H,inverse,enabled,quiet,4,1060);
+        assert(executing.target==2 && executing.points[3].y>ready.points[3].y); // 按真实位姿移动点位。
+    }
     {
         MainBypassProcessor approach;auto prep=config;prep.enabled=true;
         auto far=frame;far.board.current.box.y=45;auto moving=motor;
@@ -39,6 +66,21 @@ int main() {
         assert(std::abs(previous-1)<.001);
     }
     config.enabled=true;++config.revision;motor.mode=MotorMode::Stopped;assert(!tick().path.board_route.valid);
+    { // 触发行之前：保留此前有效路线，当前底座黑块不应造成普通视觉启动死锁。
+        MainBypassProcessor approach;auto far=frame;far.board.current.box.y=45;
+        auto good=far;good.board.observed=good.board.confirmed=false;
+        good.ring.guidance.center={{79.5f,92.f},{81.5f,61.f},{83.f,25.f}};
+        good.ring.guidance.result.deviation_x2=4;
+        MotorState m;m.mode=MotorMode::Stopped;m.yaw_valid=true;m.control_age_ms=0;
+        approach.update(image,camera_debug_config(),good,H,inverse,config,m,1,1000);
+        far.ring.guidance.result.valid=false;
+        auto held=approach.update(image,camera_debug_config(),far,H,inverse,config,m,2,1020);
+        assert(held.path.valid && !held.path.board_route.valid && held.path.board_route.continuous);
+        assert(held.path.deviation_x2==4 && held.approach_line==good.ring.guidance.center);
+        m.mode=MotorMode::Cruise;approach.update(image,camera_debug_config(),far,H,inverse,config,m,3,1040);
+        far.board.observed=false;
+        assert(approach.update(image,camera_debug_config(),far,H,inverse,config,m,4,1060).path.board_route.stop);
+    }
     motor.mode=MotorMode::Cruise;lane.deviation_x2=8;auto active=tick();
     assert(active.stage==MainBypassStage::Following && active.path.board_route.continuous && !active.path.board_debug);
     auto route=active.path.board_route;assert(route.valid && std::abs(route.points[0].y-270)<.001);
@@ -62,7 +104,8 @@ int main() {
     motor.mode=MotorMode::Stopped;assert(tick().stage==MainBypassStage::Fault);
     ++config.revision;assert(tick().stage==MainBypassStage::Watching); // 停车后重新应用才复位，故障原因不闪退。
     motor.mode=MotorMode::Cruise;config.right=true;++config.revision;active=tick();
-    assert(active.path.board_route.valid && active.path.board_route.points[1].x>0);
+    assert(active.stage==MainBypassStage::Fault && !active.path.board_route.valid); // 主程序只接左绕。
+    config.right=false;++config.revision;active=tick();assert(active.path.board_route.valid);
     motor.route.token=active.path.board_route.token;motor.route.stage=RouteStage::Fault;motor.route.reason="route_off_path";
     motor.mode=MotorMode::Stopped;active=tick();assert(active.stage==MainBypassStage::Fault && active.path.board_route.stop);
     // 真实RemoteSession：普通巡航进入连续路线，无独立调试心跳，P3后不解除动力许可。
@@ -89,5 +132,32 @@ int main() {
     assert(std::abs(output.target_mps-1.5)<.001 && std::abs(output.target_yaw_dps)<.001);
     in.board_route={};assert(step().status==Status::Ready); // 交回普通循迹不能被“路线消失”保护误停。
     in.board_route.stop=true;step();assert(lp==0 && rp==0 && session.motor_state(time).mode==MotorMode::Stopped);
-    std::cout<<"PASS main bypass opt-in, current-road alignment, mirrored template, moving entry, shared PID/limits, continuous P3 handover, cooldown and fault zero-output\n";
+    if(argc>=2) {
+        std::ifstream input(argv[1],std::ios::binary);cv::Mat raw(120,160,CV_8UC1);
+        input.read(reinterpret_cast<char*>(raw.data),19200);assert(input);
+        std::vector<cv::Point2f> corners;for(auto p:board::kGroundImageCorners)corners.emplace_back(p[0],p[1]);
+        const auto matrix=make_ground_homography(corners,board::kGroundWidthMm,board::kGroundLengthMm,{160,120});
+        cv::Mat inv;cv::invert(matrix,inv);MainPathProcessor main;MainBypassProcessor left;
+        auto cfg=config;cfg.right=false;cfg.enabled=true;auto m=motor;m.mode=MotorMode::Stopped;m.control_age_ms=0;m.yaw_valid=true;
+        m.left_mps=m.right_mps=0;m.route={};MainBypassResult observed;MainPathFrame current;
+        for(int n=1;n<=20;++n) {
+            current=main.update(raw,camera_debug_config(),matrix,inv,n,1000+n*20,25,{},left.busy(),true);
+            observed=left.update(raw,camera_debug_config(),current,matrix,inv,cfg,m,n,1000+n*20);
+        }
+        std::cout<<"CURRENT_FRAME normal_valid="<<current.ring.guidance.result.valid<<" reason="<<current.ring.guidance.reason
+                 <<" base="<<current.board.confirmed<<" bottom="<<current.board.current.box.br().y-1
+                 <<" main_valid="<<observed.path.valid<<" stage="<<int(observed.stage)<<" reason="<<observed.reason<<'\n';
+        if(current.board.confirmed) {
+            auto at_row=cfg;at_row.near_y=current.board.current.box.br().y-1;++at_row.revision;
+            const auto at_trigger=left.update(raw,camera_debug_config(),current,matrix,inv,at_row,m,21,1420);
+            std::cout<<"FRAME_GEOMETRY_AT_ITS_ROW stage="<<int(at_trigger.stage)<<" reason="<<at_trigger.reason<<'\n';
+            if(argc==3 && at_trigger.stage==MainBypassStage::Ready) {
+                cv::Mat overlay;cv::cvtColor(raw,overlay,cv::COLOR_GRAY2BGR);draw_main_bypass(overlay,at_trigger,25,92);
+                cv::Mat rgb;cv::cvtColor(overlay(cv::Rect(0,25,160,68)),rgb,cv::COLOR_BGR2RGB);
+                std::ofstream picture(argv[2],std::ios::binary);picture<<"P6\n160 68\n255\n";
+                picture.write(reinterpret_cast<const char*>(rgb.data),rgb.total()*rgb.elemSize());assert(picture);
+            }
+        }
+    }
+    std::cout<<"PASS left-only main bypass stopped preview/ARM, colored route, pose projection, moving entry, shared limits, P3 handover and fault stop\n";
 }

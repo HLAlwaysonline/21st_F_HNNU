@@ -117,6 +117,7 @@ bool stream_gray_http(void (*on_frame)(),
                     config.lookahead != previous_config.lookahead || config.max_shift != previous_config.max_shift)
                 {
                     main_path.reset();
+                    main_bypass.reset(); // 裁切/处理参数改变后，不能沿用旧下沿投影和停车预览。
                 }
                 previous_config = config;
 
@@ -219,8 +220,10 @@ bool stream_gray_http(void (*on_frame)(),
                         draw_detected_corners(overlay, result.left_path, result.left_corners, result.left_types, true);
                         draw_detected_corners(overlay, result.right_path, result.right_corners, result.right_types, false);
                         draw_board_track(overlay,result.board,border_top_y);
+                        draw_main_bypass(overlay,bypass,roi.y,roi.y+roi.height-1);
                         auto cropped_overlay = overlay(roi);
-                        cv::putText(cropped_overlay, std::string("GUIDE ") + guidance.reason,
+                        cv::putText(cropped_overlay, std::string("GUIDE ") +
+                            (!bypass.approach_line.empty() || bypass.stage!=MainBypassStage::Watching?bypass.reason:guidance.reason),
                             {3, 8}, cv::FONT_HERSHEY_SIMPLEX, 0.25,
                             path.valid && path.source != PathSource::TrendPrediction ?
                                 cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255), 1);
@@ -230,7 +233,7 @@ bool stream_gray_http(void (*on_frame)(),
                         cv::putText(cropped_overlay, element,
                             {3, 17}, cv::FONT_HERSHEY_SIMPLEX, 0.25, cv::Scalar(255, 255, 255), 1);
                         if(bypass.stage!=MainBypassStage::Watching)
-                            cv::putText(cropped_overlay,"BYPASS "+std::to_string(int(bypass.stage))+"/"+bypass.reason,
+                            cv::putText(cropped_overlay,"LEFT P"+std::to_string(bypass.target)+"/"+bypass.reason,
                                 {3,26},cv::FONT_HERSHEY_SIMPLEX,.25,cv::Scalar(0,255,255),1);
                         const std::string deviation = path.valid
                             ? cv::format(path.target_found ? "DEV %+.1f" : "TURN %+.1f",
