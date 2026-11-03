@@ -101,62 +101,6 @@ class MainBoardWorkspaceTests(unittest.TestCase):
         panel._last_image_at = time.monotonic() - 2
         self.assertFalse(self.host._teleop_video_ready())
 
-    def test_main_bypass_is_explicit_and_applies_template_without_starting(self):
-        self.host.connect_stream();panel=self.host.board_debug_dialog
-        self.wait_for(self.host._teleop_video_ready)
-        self.assertFalse(panel.main_bypass_enabled.isChecked())
-        self.assertFalse(panel.main_bypass_apply.isEnabled())  # 旧板端不冒充支持。
-        data=dict(enabled=False,right=False,yaw_valid=True,revision=0,stage=0,mode=0,control_age_ms=5,
-                  target_yaw_dps=30.,measured_yaw_dps=15.,left_mps=0.,right_mps=0.,reason='disabled')
-        panel._handle_line('MAIN_BYPASS 1 '+json.dumps(data));self.assertTrue(panel.main_bypass_apply.isEnabled())
-        panel.main_bypass_enabled.setChecked(True)
-        template={'values':{'right':0,'near_y':65,'route_accel_mmps2':400,'route_decel_mmps2':600},
-                  'offsets_mm':[[0,0],[-290.252,90.704],[-281.182,500.685],[29.0252,703.862]]}
-        with patch('board_live_panel.read_template',return_value=template):panel.main_bypass_apply.click()
-        self.wait_for(lambda:any(c.startswith('MAIN_BYPASS_SET') for c in self.board.commands))
-        command=next(c for c in self.board.commands if c.startswith('MAIN_BYPASS_SET'))
-        self.assertIn('-290.252 90.704',command);self.assertFalse(any('CRUISE' in c or 'ARM' in c for c in self.board.commands))
-        panel._handle_line('MAIN_BYPASS 1 '+json.dumps(data));self.assertEqual(panel._main_bypass_pending,1)
-        self.assertTrue(panel.main_bypass_enabled.isChecked())  # 旧回读不能覆盖待确认编辑。
-        data.update(enabled=True,revision=1);panel._handle_line('MAIN_BYPASS 1 '+json.dumps(data))
-        self.assertIsNone(panel._main_bypass_pending)
-        panel._handle_line('MOTION 1 0 1 0 0 0 0 0 0 0')
-        self.assertIn('目标 +30.0 / 实测 +15.0','\n'.join(panel.motion_lines()))
-        data['mode']=2;panel._handle_line('MAIN_BYPASS 1 '+json.dumps(data));self.assertFalse(panel.main_bypass_apply.isEnabled())
-
-    def test_main_recording_saves_angle_and_speed_log_beside_video(self):
-        self.host.connect_stream();self.wait_for(self.host._teleop_video_ready)
-        with tempfile.TemporaryDirectory() as directory:
-            video=Path(directory)/'normal.avi'
-            with patch('app.QFileDialog.getSaveFileName',return_value=(str(video),'')):self.host.toggle_recording()
-            data=dict(enabled=False,right=False,yaw_valid=True,revision=0,stage=0,mode=2,control_age_ms=5,
-                      target_yaw_dps=80.,measured_yaw_dps=65.,left_mps=1.6,right_mps=1.4,reason='disabled')
-            self.host.board_debug_dialog._handle_line('MAIN_BYPASS 1 '+json.dumps(data))
-            self.host.toggle_recording()
-            rows=[json.loads(line) for line in video.with_suffix('.jsonl').read_text().splitlines()]
-            sample=next(row for row in rows if row['kind']=='telemetry')
-            self.assertEqual(sample['telemetry'],data);self.assertGreater(sample['host_monotonic'],0)
-            self.assertTrue(any(row['kind']=='frame' for row in rows));self.assertIsNone(self.host.recording_log)
-
-    def test_left_only_ready_and_point_states_with_visual_start_preflight(self):
-        self.host.connect_stream();self.wait_for(self.host._teleop_video_ready)
-        panel=self.host.board_debug_dialog;self.assertEqual(panel.main_bypass_direction.count(),1)
-        panel._handle_line('PATH 5 43 123457 0 55 160 0 91 33')
-        self.assertIn('当前路径无效',self.host.teleop_panel.cruise_start_check())
-        panel._handle_line('PATH 5 44 123458 1 55 160 0 91 33')
-        data=dict(enabled=True,right=False,yaw_valid=True,revision=1,stage=5,mode=0,control_age_ms=0,
-                  target_yaw_dps=0.,measured_yaw_dps=0.,left_mps=0.,right_mps=0.,reason='route_ready',point=0)
-        panel._handle_line('MAIN_BYPASS 1 '+json.dumps(data))
-        self.assertIn('左绕路径就绪',panel.main_bypass_status.text());self.assertEqual(panel.cruise_start_block_reason(),'')
-        for point,label in ((1,'P0→P1'),(2,'P1→P2'),(3,'P2→P3')):
-            data.update(stage=1,point=point,mode=2,reason='following')
-            panel._handle_line('MAIN_BYPASS 1 '+json.dumps(data));self.assertIn(label,panel.main_bypass_status.text())
-
-        for reason,label in (('recovering_reference','沿终点切线纠偏'),('recovering_lane','按当前道路恢复循迹')):
-            data.update(stage=2,point=3,reason=reason)
-            panel._handle_line('MAIN_BYPASS 1 '+json.dumps(data))
-            self.assertIn(label,panel.main_bypass_status.text())
-
     def test_raw_frame_is_requested_once_and_preview_tab_can_keep_it_running(self):
         self.host.connect_stream()
         self.wait_for(lambda: self.overlay_stream.active)

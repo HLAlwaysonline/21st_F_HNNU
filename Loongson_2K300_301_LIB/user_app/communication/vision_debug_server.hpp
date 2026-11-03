@@ -6,7 +6,6 @@
 #include "board_system_monitor.hpp"
 #include "vision_ring_debug.hpp"
 #include "vision_board_live.hpp"
-#include "vision_main_bypass.hpp"
 
 #include <atomic>
 #include <mutex>
@@ -51,18 +50,12 @@ class DebugServer
         BoardRequest board_request();
         VisionResult board_path(const BoardLiveFrame& frame,unsigned revision);
         void publish_board(const BoardLiveFrame& frame,unsigned revision);
-        MainBypassConfig main_bypass_config() const;
-        void publish_main_bypass(const MainBypassResult& result);
     void publish(const ElementDiagnostic& result, const VisionResult& path,
                  const DebugConfig& applied);
 
     private:
         void serve();
         bool command(int client, const std::string& line);
-        bool main_bypass_command(int client,const std::string& line);
-        std::string main_bypass_line() const;
-        MainBypassConfig main_bypass_;
-        MainBypassResult main_bypass_result_;
         bool send_state(int client);
         bool save_config(const DebugConfig& config);
         bool ring_command(int client,const std::string& line);

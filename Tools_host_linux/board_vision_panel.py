@@ -13,32 +13,15 @@ from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, Qt, QTimer, Sig
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
-    QLineEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter,QComboBox,QDoubleSpinBox,
+    QLineEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter,
     QVBoxLayout, QWidget,
 )
 
 from mjpeg_stream import MjpegStream
 
-MAIN_BYPASS_REASONS={
-    'disabled':'开关关闭','waiting_cruise':'等待手动启动正常巡航','watching_target':'观察目标底座',
-    'preparing_speed':'目标已稳定，提前准备绕行速度','following':'跟随四点路径',
-    'recovering_reference':'沿终点切线纠偏，等待当前道路接管','recovering_lane':'按当前道路恢复循迹并加速','cooldown':'本次完成，等待目标离场',
-    'entry_speed_too_high':'进入点前未降到绕行速度，请增加准备距离',
-    'near_road_missing':'近端道路不完整','road_tangent_uncertain':'当前道路方向不可靠',
-    'ground_calibration_missing':'逆透视标定不可用','template_invalid':'四点模板无效',
-    'click_range':'模板超出当前逆透视范围','click_outside_camera':'模板端点超出当前可见范围',
-    'endpoint_must_be_white':'起点或回归点未落在当前白路上','end_tangent_missing':'回归点道路方向不完整',
-    'recovery_lane_missing':'回归搜索达到时间或距离上限，仍未找到有效道路','recovery_timeout':'道路或速度交接超时',
-    'route_off_path':'偏离路径过大','route_turn_not_following':'转向未跟上路径',
-    'route_ready':'左绕路径已核验，等待手动启动巡航','waiting_control':'等待新鲜控制和陀螺仪反馈',
-    'approach_previous_path':'沿此前有效路线接近，尚未到触发行',
-    'approach_road_missing':'接近阶段近端道路不完整','approach_target_lost':'接近时丢失目标，停车检查',
-    'approach_timeout':'保持接近路线超时，停车检查','main_bypass_left_only':'主程序当前只接入左绕',
-}
 
 class BoardVisionDialog(QDialog):
     image_received = Signal()
-    telemetry_received = Signal(dict)
 
     def __init__(self, canvas_class, parent=None,
                  debug_port: int = 8091, image_port: int = 8081,
@@ -76,8 +59,6 @@ class BoardVisionDialog(QDialog):
         self._camera_pending_sequence = 0
         self._camera_pending_at = 0.0
         self.motion_data = None
-        self.main_bypass_data=None;self._main_bypass_at=0.;self._main_bypass_pending=None;self._main_bypass_synced=False;self._main_bypass_error=""
-        self._control_path_valid=None;self._control_path_at=0.
         self._motion_at = 0.0
         self._motion_age = 0.0
         self._last_query_at = 0.0
@@ -180,20 +161,6 @@ class BoardVisionDialog(QDialog):
         self.motion_label = QLabel("板端速度 / PWM：等待回传")
         self.motion_label.setWordWrap(True)
         parameter_layout.addWidget(self.motion_label)
-
-        bypass=QGroupBox("正常巡航左绕（停车设置）")
-        bypass_layout=QVBoxLayout(bypass)
-        self.main_bypass_enabled=QCheckBox("启用目标板绕行")
-        self.main_bypass_direction=QComboBox();self.main_bypass_direction.addItem("左绕（当前只接入左绕）")
-        self.main_bypass_speed=QDoubleSpinBox();self.main_bypass_speed.setRange(.05,7);self.main_bypass_speed.setDecimals(2)
-        self.main_bypass_speed.setValue(1.0);self.main_bypass_speed.setSuffix(" 米/秒")
-        self.main_bypass_apply=QPushButton("读取已保存四点并应用开关")
-        self.main_bypass_apply.setEnabled(False);self.main_bypass_apply.clicked.connect(self.apply_main_bypass)
-        self.main_bypass_status=QLabel("需新版板端；每次程序启动默认关闭，不自动启动巡航。")
-        self.main_bypass_status.setWordWrap(True)
-        for widget in (self.main_bypass_enabled,self.main_bypass_direction,QLabel("绕行速度上限（受当前巡航上限约束）"),
-                       self.main_bypass_speed,self.main_bypass_apply,self.main_bypass_status):bypass_layout.addWidget(widget)
-        parameter_layout.addWidget(bypass)
 
         basic = QGroupBox("基础扫线参数（修改后点击应用到板端）")
         basic_layout = QVBoxLayout(basic)
@@ -347,54 +314,14 @@ class BoardVisionDialog(QDialog):
             return [f"目标速度 m/s：左 — / 右 —（{reason}）",
                     "实际速度 m/s：左 — / 右 —", "板端PWM指令：左 — / 右 —"]
         powered, mode, lt, rt, lm, rm, left, right = self.motion_data
-        lines=[f"目标速度 m/s：左 {lt / 1000:+.3f} / 右 {rt / 1000:+.3f}",
+        return [f"目标速度 m/s：左 {lt / 1000:+.3f} / 右 {rt / 1000:+.3f}",
                 f"实际速度 m/s：左 {lm / 1000:+.3f} / 右 {rm / 1000:+.3f}",
                 f"板端PWM指令：左 {left:+d} / 右 {right:+d}" +
                 ("（仅联调，无电机输出）" if not powered else "")]
-        data=self.main_bypass_data
-        if data and time.monotonic()-self._main_bypass_at<.5:
-            lines.append(f"角速度 °/s：目标 {data['target_yaw_dps']:+.1f} / 实测 {data['measured_yaw_dps']:+.1f}"
-                         if data['yaw_valid'] else "角速度：无有效反馈")
-            lines.append(f"绕行：{self.main_bypass_status.text()}")
-        return lines
-
-    def apply_main_bypass(self):
-        if not self.main_bypass_apply.isEnabled():return
-        data=self.main_bypass_data
-        try:
-            from board_live_panel import read_template
-            enabled=self.main_bypass_enabled.isChecked()
-            template=read_template() if enabled else None
-            points=template['offsets_mm'] if template else [[0,0]]*4
-            sign=-1 if template and template['values']['right'] else 1
-            values=template['values'] if template else {}
-            command=[1,int(enabled),self.main_bypass_direction.currentIndex(),values.get('near_y',65),
-                     self.main_bypass_speed.value(),values.get('route_accel_mmps2',400)/1000,
-                     values.get('route_decel_mmps2',600)/1000]
-            for x,y in points[1:]:command.extend((x*sign,y))
-            self._main_bypass_pending=data['revision']+1
-            self._main_bypass_error=""
-            self.socket.write(("MAIN_BYPASS_SET "+" ".join(map(str,command))+"\n").encode('ascii'))
-            self.main_bypass_apply.setEnabled(False)
-            self.main_bypass_status.setText("等待板端确认；不会自动启动巡航。")
-        except (OSError,ValueError,KeyError,TypeError) as exc:
-            self.main_bypass_status.setText("模板读取失败："+str(exc))
-
-    def cruise_start_block_reason(self):
-        now=time.monotonic();data=self.main_bypass_data
-        if data and now-self._main_bypass_at<.5:
-            if data['control_age_ms']>20:return "板端控制采样尚未就绪或已过期"
-            if not data['yaw_valid']:return "板端陀螺仪反馈无效"
-            if data['enabled'] and data['stage']==4:return self.main_bypass_status.text()
-        if self._control_path_valid is False and now-self._control_path_at<.5:
-            return "当前路径无效；等待目标到触发行并显示左绕点位，或调整车位后检查画面"
-        return ""
 
     def _connected(self) -> None:
         host = self.host_edit.text().strip()
         self._clear_board_telemetry()
-        self.main_bypass_data=None;self._main_bypass_pending=None;self._main_bypass_synced=False;self.main_bypass_apply.setEnabled(False)
-        self._control_path_valid=None;self._control_path_at=0.
         self._connected_at = time.monotonic()
         self._image_fps_since = self._connected_at
         self._image_count = 0
@@ -415,8 +342,6 @@ class BoardVisionDialog(QDialog):
         self.status_label.setText("已连接板端，等待 C++ 扫线结果…")
 
     def _disconnected(self) -> None:
-        self.main_bypass_data=None;self._main_bypass_pending=None;self.main_bypass_apply.setEnabled(False)
-        self.main_bypass_status.setText("诊断已断开；普通巡航是否运行请查看遥控状态。")
         self._clear_board_telemetry()
         self._request_sent_at = 0.0
         self.image_fps = 0.0
@@ -572,39 +497,6 @@ class BoardVisionDialog(QDialog):
     def _handle_line(self, line: str) -> None:
         if line == "BOARDVISION 5":
             return
-        if line.startswith("MAIN_BYPASS 1 "):
-            try:
-                data=json.loads(line[len("MAIN_BYPASS 1 "):])
-                if (not isinstance(data,dict) or any(type(data[k]) is not bool for k in ('enabled','right','yaw_valid')) or
-                    any(type(data[k]) is not int or data[k]<0 for k in ('revision','stage','mode','control_age_ms')) or
-                    any(type(data[k]) not in (int,float) or not np.isfinite(data[k]) for k in
-                        ('target_yaw_dps','measured_yaw_dps','left_mps','right_mps'))):return
-                if data['stage']>5 or data['mode']>4 or not isinstance(data['reason'],str):return
-            except (ValueError,KeyError,TypeError):return
-            if self.main_bypass_data and data['revision']<self.main_bypass_data['revision']:return
-            self.main_bypass_data=data;self._main_bypass_at=time.monotonic()
-            acknowledged=self._main_bypass_pending==data['revision']
-            if acknowledged:self._main_bypass_pending=None
-            if not self._main_bypass_synced or acknowledged:
-                self.main_bypass_enabled.setChecked(data['enabled']);self.main_bypass_direction.setCurrentIndex(0)
-                if data['enabled'] and type(data.get('speed_mps')) in (int,float) and .05<=data['speed_mps']<=7:
-                    self.main_bypass_speed.setValue(data['speed_mps'])
-                self._main_bypass_synced=True
-            self.main_bypass_apply.setEnabled(data['mode']==0 and data['control_age_ms']<=20 and self._main_bypass_pending is None)
-            stages=("等待目标","四点跟随","恢复循迹","冷却","故障停车","左绕路径就绪")
-            point=data.get('point',0)
-            phase=("P0起点","P0→P1 左绕出","P1→P2 侧向通过","P2→P3 回到赛道")
-            text=(stages[data['stage']] if data['enabled'] else "已关闭")+" · "+MAIN_BYPASS_REASONS.get(data['reason'],data['reason'])
-            if data['enabled'] and data['stage']==1 and type(point) is int and 0<=point<=3:text=phase[point]+" · "+MAIN_BYPASS_REASONS.get(data['reason'],data['reason'])
-            if data['stage']==4:text+="；停车后重新应用开关复位"
-            self.main_bypass_status.setText(self._main_bypass_error or text)
-            self.telemetry_received.emit(data)
-            return
-        if line.startswith("ERR main_bypass_"):
-            self._main_bypass_pending=None
-            self._main_bypass_error="板端拒绝："+line+"；请停车并关闭独立环岛/绕行调试后重试。"
-            self.main_bypass_status.setText(self._main_bypass_error)
-            return
         if line.startswith("ERR camera_"):
             self._camera_pending = False
             self.camera_apply.setEnabled(self._camera_sequence >= 0)
@@ -719,7 +611,6 @@ class BoardVisionDialog(QDialog):
                 return
             if not 43 <= target <= 61:
                 return
-            self._control_path_valid=bool(valid);self._control_path_at=time.monotonic()
             self.lookahead.setValue(target - 25)
             if valid:
                 width_text = f"赛道宽度 {width}px" if width > 0 else "赛道宽度未测（推断路径）"
@@ -819,7 +710,6 @@ class BoardVisionDialog(QDialog):
 
     def _poll(self) -> None:
         now = time.monotonic()
-        if not self.main_bypass_data or now-self._main_bypass_at>.5:self.main_bypass_apply.setEnabled(False)
         if self._want_connection and self._request_sent_at and now - self._request_sent_at > 3:
             self._recover_connection("板端诊断请求超过 3 秒无有效应答")
             return

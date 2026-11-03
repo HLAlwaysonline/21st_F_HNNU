@@ -1041,15 +1041,6 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertFalse(self.board.esc_enabled)
         self.assertFalse(any(line.startswith("SET_ESC ") for line in self.board.lines))
 
-    def test_invalid_visual_preflight_never_enables_pressure_or_arm(self):
-        self.prepare_pressure_cruise()
-        self.panel.cruise_start_check=lambda:'当前路径无效'
-        self.panel.cruise_start_button.click();QTest.qWait(50)
-        self.assertIn('当前路径无效',self.panel.status_label.text())
-        self.assertFalse(self.board.esc_enabled)
-        self.assertFalse(any(line.startswith('SET_ESC 1') or line.startswith('ARM') for line in self.board.lines))
-        self.assertFalse(self.panel._arming)
-
     def test_cruise_waits_one_second_with_pressure_on(self):
         self.prepare_pressure_cruise()
         requested = time.monotonic()

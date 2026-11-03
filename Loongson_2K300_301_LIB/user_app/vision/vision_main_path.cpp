@@ -3,15 +3,13 @@
 namespace vision {
 MainPathFrame MainPathProcessor::update(const cv::Mat& binary,const DebugConfig& config,
     const cv::Mat& H,const cv::Mat& inverse,std::uint64_t number,std::uint64_t timestamp,
-    int top,const RingPatchTuning& tuning,bool bypass_active,bool bypass_enabled) {
+    int top,const RingPatchTuning& tuning) {
     MainPathFrame f;
     f.start=find_start_line(binary,config.bottom_skip,config.min_width);
     trace_borders(binary,f.start,f.left,f.right,top);
     f.board=board_.update(binary,f.start,number,timestamp,top);
-    const bool preparing=bypass_enabled && f.board.observed && f.board.confirmed;
-    if(bypass_active) {ring_.reset();cross_={};predictor_={};lookahead_={};}
-    else f.ring=ring_.update(binary,f.start,f.left,f.right,H,inverse,config,number,timestamp,
-        top,cross_.phase()==CrossPhase::Normal && !preparing,tuning);
+    f.ring=ring_.update(binary,f.start,f.left,f.right,H,inverse,config,number,timestamp,
+        top,cross_.phase()==CrossPhase::Normal,tuning);
     if(f.ring.active()) {
         cross_={};predictor_={};lookahead_={};
         if(f.ring.ring.status.stage!=RingPatchStage::Inside)return f;
@@ -32,8 +30,6 @@ MainPathFrame MainPathProcessor::update(const cv::Mat& binary,const DebugConfig&
         guidance=select_guidance_path(binary,f.start,f.trace,{},left,right,H,inverse,
             selected,number,timestamp,top);
         f.ring.selection_reason="INSIDE_NORMAL_55";
-    } else if(bypass_active || (preparing && cross_.phase()==CrossPhase::Normal)) {
-        guidance=select_guidance_path(binary,f.start,f.trace,{},left,right,H,inverse,config,number,timestamp,top);
     } else {
         guidance=lookahead_.select(binary,f.start,f.trace,cross_,f.cross,left,right,H,inverse,
             config,number,timestamp,top);

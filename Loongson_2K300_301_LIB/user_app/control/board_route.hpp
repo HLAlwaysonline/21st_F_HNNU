@@ -6,10 +6,6 @@ namespace cruise {
 struct RoutePoint { double x=0,y=0; }; // 毫米：车轴初始位置为0，右为x正，前为y正。
 struct BoardRouteCommand {
     bool valid=false;
-    bool stop=false; // 主程序规划/回归失败，立即停车，不使用普通丢线缓降。
-    bool continuous=false; // 主程序使用；独立调试仍按原来的停车完成方式。
-    bool lane_valid=false;
-    double lane_deviation_px=0;
     std::uint64_t token=0;
     std::array<RoutePoint,4> points{};
     double final_heading_deg=0;
@@ -34,13 +30,11 @@ public:
     BoardRouteFeedback update(const BoardRouteCommand& route,double dt,double yaw_dps,
         double left_mps,double right_mps,double max_speed_mps,double max_yaw_dps);
     bool active() const {return out_.stage!=RouteStage::Idle;}
-    bool completed_continuous() const {return route_.continuous && out_.stage==RouteStage::Done;}
     void reset() { *this=BoardRouteFollower{}; }
 private:
-    BoardRouteFeedback follow_continuous(double dt,double yaw,double max_speed,double max_yaw);
     BoardRouteCommand route_;
     BoardRouteFeedback out_;
-    double elapsed_=0,settled_=0,off_path_=0,turn_lag_=0,recovery_travel_=0;
+    double elapsed_=0,settled_=0,off_path_=0,turn_lag_=0;
 };
 }
 #endif

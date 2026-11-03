@@ -47,7 +47,6 @@ class TeleopPanel(QGroupBox):
         super().__init__("小车遥控（按住行驶，松开停车）", parent)
         self._main_window = parent.window()
         self._can_drive = can_drive
-        self.cruise_start_check=lambda: "" # 主窗口可先提示当前视觉/控制拒绝原因，不发送负压启动。
         self._ready = False
         self._arming = False
         self._armed = False
@@ -909,10 +908,6 @@ class TeleopPanel(QGroupBox):
             return
         if not self._ready or self._disarming:
             return
-        if cruise:
-            reason=self.cruise_start_check()
-            if reason:
-                self.status_label.setText("暂不能启动巡航："+reason);return
         if cruise and self._uses_schedule() and not self._valid_tuning(self._tuning_values()):
             self.status_label.setText("当前巡航参数不合理，请检查速度、PID、限幅与偏差阈值")
             return

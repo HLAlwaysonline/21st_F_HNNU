@@ -3,7 +3,6 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
-#include <string>
 #include <algorithm>
 #include <utility>
 int main() {
@@ -91,24 +90,6 @@ int main() {
         assert(std::hypot(f.x-r.points[3].x,f.y-r.points[3].y)>100); // 下沿到点时车轴仍在P3后方。
         assert(std::abs(f.heading_deg-end)<3 && !f.speed_mps && !f.yaw_dps);
         assert(machine.update({},.005,0,0,0,.3,75).stage==RouteStage::Done);
-    }
-    { // 连续路线到P3后：允许有界找路；不能只延迟一两帧后仍误停，也不能无限盲走。
-        auto r=route;r.continuous=true;r.speed_mps=1;
-        BoardRouteFollower follower;BoardRouteFeedback f;double v=1,w=0;
-        for(int i=0;i<5000;++i) {
-            f=follower.update(r,.005,w,v,v,1.5,360);v=f.speed_mps;w=f.yaw_dps;
-            assert(f.stage!=RouteStage::Fault);
-            if(f.stage==RouteStage::Done)break;
-        }
-        assert(f.stage==RouteStage::Done);
-        for(double measured:{0.,2.}) {
-            auto lost=follower;auto current=f;int ticks=0;
-            for(;ticks<200 && current.stage!=RouteStage::Fault;++ticks)
-                current=lost.update(r,.005,current.yaw_dps,measured,measured,1.5,360);
-            assert(current.stage==RouteStage::Fault && !current.speed_mps && !current.yaw_dps && !current.allow_black);
-            assert(std::string(current.reason)=="recovery_lane_missing");
-            assert(ticks<=161 && (measured==0 || ticks<=41)); // 时间、里程任一到限均拒绝。
-        }
     }
     auto run_speed=[&](const BoardRouteCommand& geometry,double speed,double ceiling) {
         auto r=geometry;r.speed_mps=speed;BoardRouteFollower follower;BoardRouteFeedback f;double v=0,w=0,peak=0;

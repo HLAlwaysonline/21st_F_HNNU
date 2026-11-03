@@ -64,7 +64,6 @@ int main(int argc, char** argv)
     assert(read_line(fd).find("SYSTEM 1 ") == 0);
     assert(read_line(fd) == "CAMERA 1 0 90 90000 2");
     assert(read_line(fd) == "MOTION 1 5 1 0 300 250 290 240 600 500");
-    assert(read_line(fd).find("MAIN_BYPASS 1 ")==0);
     assert(server.config().lookahead == 31);
     vision::DebugServer restarted(running, argv[1]);
     assert(restarted.config().lookahead == 31 && restarted.config().bottom_skip == 27);
@@ -93,7 +92,6 @@ int main(int argc, char** argv)
     for (int i = 0; i < 3; ++i) assert(!read_line(fd).empty());
     assert(read_line(fd) == "CAMERA 1 1 60 90000 1"); // 排队尚未改变摄像头。
     assert(read_line(fd).find("MOTION 1 ") == 0);
-    assert(read_line(fd).find("MAIN_BYPASS 1 ")==0);
     assert(server.camera_status().requested == 60);
     server.publish_camera(1, 60, 30000.0 / 1001, true);
     server.publish_camera(0, 90, 90, true); // 迟到的旧确认不能覆盖新请求。
@@ -101,7 +99,6 @@ int main(int argc, char** argv)
     for (int i = 0; i < 3; ++i) assert(!read_line(fd).empty());
     assert(read_line(fd) == "CAMERA 1 1 60 29970 2");
     assert(read_line(fd).find("MOTION 1 ") == 0);
-    assert(read_line(fd).find("MAIN_BYPASS 1 ")==0);
     send_text(fd, "DRIVE 9000 9000\n");
     assert(read_line(fd) == "ERR syntax"); // 诊断连接没有底盘控制入口。
     // 默认位置按真实可执行文件定位，与工作目录无关。测试二进制也位于Data。
