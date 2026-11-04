@@ -66,7 +66,7 @@ int main()
         assert(out.status == cruise::Status::BadImu && !out.angle_valid && left == 0 && right == 0);
         input.imu_valid = true; tick(0);
         assert(!session.angle_test(now, 0, 3, 0, 1, 20, config));
-        out = tick(20, 25000000);
+        out = tick(20, 55000000);
         assert(out.status == cruise::Status::BadPeriod && left == 0 && right == 0);
         tick(0);
         assert(session.angle_test(now, 361, 3, 0, 1, 20, config));

@@ -10,6 +10,8 @@
 
 namespace cruise
 {
+// 控制采样与IMU缺采的统一容错上限；不刷新旧样本时刻，超限停车后须手动重启。
+constexpr std::uint64_t kControlSampleTimeoutNs = 50000000;
 enum class RingDriveAction { Open, Start, Keep, Stop, Close };
 using RingDriveCommand = std::function<const char*(RingDriveAction)>;
 struct PidGains

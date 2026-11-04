@@ -121,10 +121,10 @@ int main()
         auto time = now + 5000000;
         in = fresh(time);
         if (fault == 0) in.deviation_px = std::numeric_limits<double>::quiet_NaN();
-        if (fault == 1) in.imu_ns -= 20000001;
+        if (fault == 1) in.imu_ns -= 50000001;
         if (fault == 2) in.left_mps = std::numeric_limits<double>::quiet_NaN();
         if (fault == 3) in.vision_ns = time + 1;
-        if (fault == 4) { time += 20000000; in = fresh(time); }
+        if (fault == 4) { time += 50000000; in = fresh(time); }
         out = invalid.step(in, time);
         assert(out.status != Status::Ready && out.left_pwm == 0 && out.right_pwm == 0);
     }
@@ -158,7 +158,7 @@ int main()
     assert(!remote.arm(now) && left == 0 && !remote.heartbeat());
     remote.step(fresh(now + 5000000), now + 5000000);
     assert(left > 0 && right > 0);
-    assert(remote.fault(now + 30000001));
+    assert(remote.fault(now + 60000001));
     assert(left == 0 && right == 0 && remote.heartbeat());
     remote.stop();
     // 负PWM也必须经过启用门控，传感器失效或停车后立即清零且不自动恢复。

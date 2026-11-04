@@ -138,10 +138,10 @@ int main()
         controller.reset(); controller.step(sample(start), start);
         auto input = sample(start + tick, false);
         if (fault == 0) input.vision_ns = start + tick + 1;
-        if (fault == 1) input.imu_ns -= 20000001;
+        if (fault == 1) input.imu_ns -= 50000001;
         if (fault == 2) input.left_mps = 8;
         if (fault == 3) input.deviation_px = std::numeric_limits<double>::quiet_NaN();
-        const auto out = controller.step(input, fault == 4 ? start + 20000001 : start + tick);
+        const auto out = controller.step(input, fault == 4 ? start + 50000001 : start + tick);
         assert(out.status != Status::VisionGrace && out.left_pwm == 0 && out.right_pwm == 0);
     }
 

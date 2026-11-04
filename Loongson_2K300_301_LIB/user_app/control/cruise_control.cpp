@@ -57,9 +57,9 @@ const char* status_name(Status status)
         case Status::BadConfig: return "控制参数非法";
         case Status::UnknownDirection: return "Z轴方向待确认";
         case Status::BadVision: return "视觉未就绪、数据非法或连续无有效结果达到500毫秒";
-        case Status::BadImu: return "IMU无效或超过20毫秒";
+        case Status::BadImu: return "IMU无效或超过50毫秒";
         case Status::BadEncoder: return "编码器速度异常";
-        case Status::BadPeriod: return "控制间隔异常或超过20毫秒";
+        case Status::BadPeriod: return "控制间隔异常或超过50毫秒";
         case Status::VisionGrace: return "视觉停帧或丢线，500毫秒内目标速度缓降";
         }
         return "未知状态";
@@ -133,7 +133,7 @@ bool Controller::configure_angle_test(double target, double kp, double rate_limi
 {
     if (!std::isfinite(target) || std::abs(target) > 360 || !std::isfinite(kp) || kp <= 0 || kp > 20 ||
         !std::isfinite(rate_limit) || rate_limit < 1 || rate_limit > std::min(720.0, config_.max_yaw_dps) ||
-        !input.imu_valid || !fresh(input.imu_ns, now, 20000000) || !config_.gyro_z_sign ||
+        !input.imu_valid || !fresh(input.imu_ns, now, kControlSampleTimeoutNs) || !config_.gyro_z_sign ||
         !std::isfinite(input.gyro_z_dps) || std::abs(input.gyro_z_dps) > 2000) return false;
     angle_hold_ = true; angle_target_ = target; angle_kp_ = kp; angle_rate_limit_ = rate_limit;
     angle_deg_ = 0; angle_previous_ns_ = now;
@@ -161,7 +161,7 @@ Output Controller::speed_test_step(const Input& in, std::uint64_t now)
 {
     Output out;
     // 仅供遥测显示，IMU缺失或无效仍不影响独立轮速闭环。
-    out.yaw_valid = config_.gyro_z_sign != 0 && in.imu_valid && fresh(in.imu_ns, now, 20000000) &&
+    out.yaw_valid = config_.gyro_z_sign != 0 && in.imu_valid && fresh(in.imu_ns, now, kControlSampleTimeoutNs) &&
         std::isfinite(in.gyro_z_dps) && std::abs(in.gyro_z_dps) <= 2000;
     if (out.yaw_valid) out.measured_yaw_dps = in.gyro_z_dps * config_.gyro_z_sign;
     out.status = Status::Ready;
@@ -169,7 +169,7 @@ Output Controller::speed_test_step(const Input& in, std::uint64_t now)
     else if (!std::isfinite(in.left_mps) || !std::isfinite(in.right_mps) ||
         std::abs(in.left_mps) > 7 || std::abs(in.right_mps) > 7)
         out.status = Status::BadEncoder;
-    else if (previous_ns_ && (now <= previous_ns_ || now - previous_ns_ > 20000000))
+    else if (previous_ns_ && (now <= previous_ns_ || now - previous_ns_ > kControlSampleTimeoutNs))
         out.status = Status::BadPeriod;
     if (out.status != Status::Ready) { reset(); return out; }
     const double dt = previous_ns_ ? (now - previous_ns_) * 1e-9 : 0.005;
@@ -198,21 +198,21 @@ Output Controller::path_step(const Input& in, std::uint64_t now, bool yaw_test)
     out.max_turn_mps = config_.max_turn_mps;
     out.turn_kp = yaw_test ? test_yaw_kp_ : config_.turn.kp;
     out.turn_kd = yaw_test ? test_yaw_kd_ : config_.turn.kd;
-    out.yaw_valid = config_.gyro_z_sign != 0 && in.imu_valid && fresh(in.imu_ns, now, 20000000) &&
+    out.yaw_valid = config_.gyro_z_sign != 0 && in.imu_valid && fresh(in.imu_ns, now, kControlSampleTimeoutNs) &&
         std::isfinite(in.gyro_z_dps) && std::abs(in.gyro_z_dps) <= 2000;
     if (out.yaw_valid) out.measured_yaw_dps = in.gyro_z_dps * config_.gyro_z_sign;
     Status status = Status::Ready;
     if (!valid_config(config_)) status = Status::BadConfig;
     else if (!yaw_test && (in.vision_ns > now || !std::isfinite(in.deviation_px) || std::abs(in.deviation_px) > 320))
         status = Status::BadVision;
-    else if (!in.imu_valid || !fresh(in.imu_ns, now, 20000000) ||
+    else if (!in.imu_valid || !fresh(in.imu_ns, now, kControlSampleTimeoutNs) ||
              !std::isfinite(in.gyro_z_dps) || std::abs(in.gyro_z_dps) > 2000)
         status = Status::BadImu;
     else if (!std::isfinite(in.left_mps) || !std::isfinite(in.right_mps) ||
              std::abs(in.left_mps) > 7 || std::abs(in.right_mps) > 7)
         status = Status::BadEncoder;
     else if (config_.gyro_z_sign == 0) status = Status::UnknownDirection;
-    else if (previous_ns_ && (now <= previous_ns_ || now - previous_ns_ > 20000000))
+    else if (previous_ns_ && (now <= previous_ns_ || now - previous_ns_ > kControlSampleTimeoutNs))
         status = Status::BadPeriod;
     // 两种情况共用最后有效帧的500ms期限：新帧识别丢线，或相机停帧超过100ms。
     // 同一旧帧、倒序帧和重复无效帧都不能刷新期限；恢复必须收到新的有效帧。
@@ -290,7 +290,7 @@ Output Controller::path_step(const Input& in, std::uint64_t now, bool yaw_test)
                               -config_.max_yaw_dps, config_.max_yaw_dps);
     if (yaw_test && angle_hold_)
     {
-        if (now < angle_previous_ns_ || now - angle_previous_ns_ > 20000000)
+        if (now < angle_previous_ns_ || now - angle_previous_ns_ > kControlSampleTimeoutNs)
         { out.status = Status::BadPeriod; reset(); return out; }
         // 控制线程实际时间间隔梯形积分；新鲜IMU门控通过后才累计，不用网络/图像时间。
         angle_deg_ += (angle_previous_rate_ + out.measured_yaw_dps) * 0.5 * (now - angle_previous_ns_) * 1e-9;
@@ -349,12 +349,12 @@ const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_
     controller_.reset();
     write_pwm(0, 0);
     if (fatal_) return fault_;
-    if (!fresh(updated_ns_, now, 20000000)) return "control_not_ready";
+    if (!fresh(updated_ns_, now, kControlSampleTimeoutNs)) return "control_not_ready";
     if (const char* reason = fault_code(latest_.status)) return reason;
     if (!input_.vision_valid || input_.vision_predicted || latest_.status == Status::VisionGrace) return "vision";
     if ((ring && board) || input_.ring_vision != ring || input_.board_vision != board) return "vision_source";
     if (!fresh(input_.vision_ns, now, 100000000)) return "vision";
-    if (!fresh(input_.imu_ns, now, 20000000)) return "imu";
+    if (!fresh(input_.imu_ns, now, kControlSampleTimeoutNs)) return "imu";
     if (!controller_.configure_speed(target_mps, max_turn_mps, turn_kp, left_limit, right_limit, turn_kd, speed, schedule)) return "config";
     left_limit_ = left_limit; right_limit_ = right_limit;
     armed_ = permitted_ = true; fault_ = nullptr;ring_=ring;board_=board;ring_keep_ns_=now;
@@ -394,7 +394,7 @@ const char* RemoteSession::speed_test(std::uint64_t now, double target, PidGains
     std::lock_guard<std::mutex> lock(mutex_);
     if ((armed_ && !speed_test_) || manual_) return "busy";
     if (fatal_) return fault_;
-    if (!fresh(updated_ns_, now, 20000000)) return "control_not_ready";
+    if (!fresh(updated_ns_, now, kControlSampleTimeoutNs)) return "control_not_ready";
     if (!std::isfinite(input_.left_mps) || !std::isfinite(input_.right_mps) ||
         std::abs(input_.left_mps) > 7 || std::abs(input_.right_mps) > 7) return "encoder";
     if (!controller_.configure_speed_test(target, gains, left_limit_, right_limit_)) return "config";
@@ -418,8 +418,8 @@ const char* RemoteSession::start_turn_test(std::uint64_t now, double target, dou
     std::lock_guard<std::mutex> lock(mutex_);
     if ((armed_ && (!yaw_test_ || angle_kp > 0 || latest_.angle_valid)) || manual_) return "busy";
     if (fatal_) return fault_;
-    if (!fresh(updated_ns_, now, 20000000)) return "control_not_ready";
-    if (!input_.imu_valid || !fresh(input_.imu_ns, now, 20000000) ||
+    if (!fresh(updated_ns_, now, kControlSampleTimeoutNs)) return "control_not_ready";
+    if (!input_.imu_valid || !fresh(input_.imu_ns, now, kControlSampleTimeoutNs) ||
         !std::isfinite(input_.gyro_z_dps) || std::abs(input_.gyro_z_dps) > 2000) return "imu";
     if (!std::isfinite(input_.left_mps) || !std::isfinite(input_.right_mps) ||
         std::abs(input_.left_mps) > 7 || std::abs(input_.right_mps) > 7) return "encoder";
@@ -462,7 +462,7 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
         state.right_target_mps = latest_.right_target_mps;
         state.target_yaw_dps = latest_.target_yaw_dps;
     }
-    state.yaw_valid = latest_.yaw_valid && fresh(input_.imu_ns, now, 20000000);
+    state.yaw_valid = latest_.yaw_valid && fresh(input_.imu_ns, now, kControlSampleTimeoutNs);
     state.measured_yaw_dps = state.yaw_valid ? latest_.measured_yaw_dps : 0;
     state.angle_valid = state.yaw_valid && armed_ && permitted_ && latest_.angle_valid;
     if (state.angle_valid)
@@ -494,10 +494,10 @@ const char* RemoteSession::fault(std::uint64_t now)
     std::lock_guard<std::mutex> lock(mutex_);
     if (armed_ && !fault_)
     {
-        if (!fresh(updated_ns_, now, 20000000)) fault_ = "period";
+        if (!fresh(updated_ns_, now, kControlSampleTimeoutNs)) fault_ = "period";
         else if (!speed_test_ && !yaw_test_ && latest_.vision_loss_deadline_ns && now >= latest_.vision_loss_deadline_ns) fault_ = "vision";
         else if (!speed_test_ && !yaw_test_ && !latest_.vision_loss_deadline_ns && !fresh(input_.vision_ns, now, kVisionLossGraceNs)) fault_ = "vision";
-        else if (!speed_test_ && !fresh(input_.imu_ns, now, 20000000)) fault_ = "imu";
+        else if (!speed_test_ && !fresh(input_.imu_ns, now, kControlSampleTimeoutNs)) fault_ = "imu";
         if (fault_)
         {
             armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = board_ = false;

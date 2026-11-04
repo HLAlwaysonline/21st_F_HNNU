@@ -19,9 +19,11 @@ std::uint64_t now_ns() {
 }
 void Recorder::publish(const Sample& s) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if(s.status>0 && s.status<9 && s.status!=7 && !data_.fault[s.status].seq &&
-        (s.status!=data_.latest.status || s.mode_before!=data_.latest.mode_before)) {
-        data_.before[s.status]=data_.latest;data_.fault[s.status]=s;
+    const int kind=s.imu_result==2?8:s.status; // 可恢复的IMU读错也锁存，status仍保留真实控制结果。
+    if(kind>0 && kind<9 && kind!=7 && !data_.fault[kind].seq &&
+        (s.status!=data_.latest.status || s.mode_before!=data_.latest.mode_before ||
+         (s.imu_result==2)!=(data_.latest.imu_result==2))) {
+        data_.before[kind]=data_.latest;data_.fault[kind]=s;
     }
     data_.latest=s;
 }

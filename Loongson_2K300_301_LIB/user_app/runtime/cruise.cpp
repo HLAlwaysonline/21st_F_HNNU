@@ -43,7 +43,7 @@ struct Telemetry
     double left_sdk = 0, right_sdk = 0;
     long long max_read_us = 0, max_period_us = 0;
     long long max_encoder_us = 0, max_step_us = 0, max_execution_us = 0;
-    std::uint64_t overruns = 0;
+    std::uint64_t overruns = 0, imu_errors = 0, imu_error_streak = 0;
 };
 }
 
@@ -200,6 +200,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                   << " 当拍计算间隔(ms)=" << out.control_dt_s * 1000.0
                   << " 最大读取/周期(us)=" << snapshot.max_read_us << '/' << snapshot.max_period_us
                   << " 最大编码器/闭环含输出/整拍(us)=" << snapshot.max_encoder_us << '/' << snapshot.max_step_us << '/' << snapshot.max_execution_us
+                  << " IMU读错累计/连续=" << snapshot.imu_errors << '/' << snapshot.imu_error_streak
                   << " 调度超期次数=" << snapshot.overruns << '\n';
     };
 
@@ -248,8 +249,12 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                         trace.gyro_raw=sample.gyro_raw[2];trace.z_dps=sample.gyro_dps[2];
                         if(status==gyro::ReadStatus::Ok)trace.read_mask|=1;
                     }
-                    if (status == gyro::ReadStatus::Error)
-                        throw std::runtime_error(imu.last_error());
+                    if (status == gyro::ReadStatus::Error) {
+                        ++current.imu_errors; ++current.imu_error_streak;
+                        if(diagnostic_on)std::snprintf(trace.error.data(),trace.error.size(),"%s",imu.last_error().c_str());
+                    } else current.imu_error_streak=0;
+                    // 读错/NoData仍在下一拍重读；sample保留真实的最后成功时间戳。
+                    // 短暂缺采允许沿用至50ms，过期由控制器停车，不退出线程或自动恢复动力。
 
                     vision::VisionResult path;
                     {
@@ -279,7 +284,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     input.right_mps = current.right_mps;
                     if (!ls_system_running.load()) break;
                     const auto step_start = Clock::now();
-                    const bool period_ok=period_us<=20000 && Clock::now()-tick<=std::chrono::milliseconds(20);
+                    const bool period_ok=period_us<=static_cast<long long>(kControlSampleTimeoutNs/1000) &&
+                        Clock::now()-tick<=std::chrono::nanoseconds(kControlSampleTimeoutNs);
                     current.output = session.step(input, now_ns(), period_ok);
                     const auto finished = Clock::now();
                     if(diagnostic_on) {
@@ -346,7 +352,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                         if(debug_owner && (request.action!=teleop::CruiseAction::ArmManual ||
                             session.motor_state(now_ns()).ring_cruise || session.motor_state(now_ns()).board_cruise))return "ring_debug_active";
                         // 先停掉可能耗时的屏幕I/O，再等待停显之后实际读取的新控制采样。
-                        // 不sleep猜延迟，不放宽20ms保护；此处仅等待，不启用电机。
+                        // 不sleep猜延迟，沿用统一采样时限；此处仅等待，不启用电机。
                         session.stop();
                         screen.pause();
                         if (!session.wait_for_control_sample(now_ns(), std::chrono::milliseconds(200)))

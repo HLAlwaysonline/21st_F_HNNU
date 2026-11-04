@@ -27,6 +27,12 @@ int main(int argc,char** argv) {
     fault.seq=4;recorder.publish(fault);assert(recorder.snapshot().fault[5].seq==2); // 原始故障不被后续覆盖。
     Sample io=good;io.seq=5;io.status=8;io.read_mask=0;std::strcpy(io.error.data(),"I2C error, read\nfailed");recorder.publish(io);
     const auto line=encode('F',io,2000000000);assert(line.find("I2C error  read failed")!=std::string::npos);
+    Recorder recovering;auto ready=good;ready.seq=20;ready.imu_result=0;recovering.publish(ready);
+    auto missed=ready;missed.seq=21;missed.imu_result=2;missed.read_mask=14;
+    missed.motor.mode=cruise::MotorMode::Cruise;std::strcpy(missed.error.data(),"I2C transient error");
+    recovering.publish(missed);auto recovered=ready;recovered.seq=22;recovering.publish(recovered);
+    assert(recovering.snapshot().fault[8].seq==21 && recovering.snapshot().fault[8].status==0);
+    assert(recovering.snapshot().before[8].seq==20); // 不中断控制的短暂读错也必须留证据。
     int master=posix_openpt(O_RDWR|O_NOCTTY|O_NONBLOCK);assert(master>=0 && !grantpt(master) && !unlockpt(master));
     {
         Serial observer(recorder);assert(observer.start(ptsname(master)));

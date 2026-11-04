@@ -60,7 +60,7 @@ int main(int argc, char** argv)
         assert(session.motor_state(now).mode == cruise::MotorMode::SpeedTest);
         assert(!session.fault(now)); // 不能因缺少视觉或IMU停车。
         assert(session.speed_test(now, -0.1, {1000, 0, 0}));
-        session.step(input, now += 25000000);
+        session.step(input, now += 55000000);
         assert(left == 0 && right == 0); // 调度失效仍停车。
         session.step(input, now += 5000000);
         assert(!session.speed_test(now, 0.5, {1000, 0, 0}));
@@ -111,7 +111,7 @@ int main(int argc, char** argv)
         input.imu_valid = true; input.imu_ns = now += 5000000;
         session.step(input, now);
         assert(!session.yaw_test(now, 0, 3, 0, c));
-        assert(session.fault(now + 25000000)); assert(left == 0 && right == 0);
+        assert(session.fault(now + 55000000)); assert(left == 0 && right == 0);
         session.stop();
         c.gyro_z_sign = 0;
         assert(session.yaw_test(now, 0, 3, 0, c));

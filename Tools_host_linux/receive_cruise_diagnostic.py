@@ -24,6 +24,7 @@ def parse(line):
         value = float(out[key]) if key in FLOATS else int(out[key])
         out[key] = value if not isinstance(value,float) or math.isfinite(value) else None
     out['status_name'] = STATUS.get(out['status'],'unknown')
+    out['event_name'] = 'imu_read_error' if out['imu_result'] == 2 else out['status_name']
     out['host_time'] = time.time()
     out['host_monotonic'] = time.monotonic()
     return out
