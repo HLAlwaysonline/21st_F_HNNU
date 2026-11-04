@@ -162,8 +162,9 @@ bool stream_gray_http(void (*on_frame)(),
                     continue; // 普通/十字的扫线、角点、中线、自适应前瞻和预测均不再执行。
                 }
                 const int border_top_y = roi.y;
+                const double forward_mps = motor_read ? lookahead_speed_mps(motor_read()) : 0.0;
                 const auto result=main_path.update(binary,config,ground_H,ground_inverse,
-                    frame_number+1,timestamp_ms,border_top_y,ring_request.tuning);
+                    frame_number+1,timestamp_ms,border_top_y,ring_request.tuning,forward_mps);
                 const auto& start=result.start;
                 const auto& cross=result.cross;
                 const auto& guidance=result.ring.guidance;
