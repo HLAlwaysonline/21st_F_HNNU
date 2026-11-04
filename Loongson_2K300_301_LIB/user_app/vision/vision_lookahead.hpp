@@ -14,6 +14,7 @@ constexpr double kLookaheadSpeedRowsPerMps = 10.0;
 constexpr int kLookaheadSpeedExtraRows = 8;
 constexpr double kLookaheadSpeedFilterMs = 100.0;
 
+// 设置的基础目标须严格>2m/s才允许外扩；幅度仍取实测轮速。
 // 复用运行层只读快照；停车/独立调试、过期或异常轮速不扩大前瞻。
 double lookahead_speed_mps(const cruise::MotorState& state);
 

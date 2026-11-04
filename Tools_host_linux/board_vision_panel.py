@@ -178,7 +178,7 @@ class BoardVisionDialog(QDialog):
         self.bottom.setToolTip("仍采集160×120；裁切后默认保留160×68。画面顶部为第0行，前瞻及结果行号按裁切后的画面显示。")
         self.width.setToolTip("允许跟踪的连续白色区域最小宽度，单位为原始图像像素")
         self.shift.setToolTip("相邻扫描行的白色区域中心最大位移，单位为像素")
-        self.lookahead.setToolTip("板端自动前瞻：裁切后y=18～36，普通巡航随实测车速最多远看到10行；从顶部第0行开始，越大越近。急弯或远端不足时靠近36行，看远逐帧恢复；这里只读显示实际选中行。完整中线不受前瞻行截断。")
+        self.lookahead.setToolTip("板端自动前瞻：裁切后y=18～36；仅当设置的目标速度大于2.0m/s时，普通巡航才随实测车速最多远看到10行。从顶部第0行开始，越大越近。急弯或远端不足时靠近36行，看远逐帧恢复；这里只读显示实际选中行。完整中线不受前瞻行截断。")
         self.auto.toggled.connect(lambda checked: self.threshold.setEnabled(not checked))
         self.threshold.setEnabled(not self.auto.isChecked())
         basic_items = (("固定阈值", self.threshold), ("底部跳过行数", self.bottom),

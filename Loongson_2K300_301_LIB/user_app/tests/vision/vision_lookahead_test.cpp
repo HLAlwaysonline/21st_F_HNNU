@@ -73,11 +73,18 @@ int main()
     const auto refused=ja.select(junction,seed,observed,jt,jc,{l,lp,lc,lt},{r,rp,rc,rt},
         {},{},config,1,1000,25);
     assert(jc.candidate && jc.reason==CrossReason::NoUpper && !refused.result.valid);
-    // 速度来自实测平均值，不读基础目标；与控制层相同的50ms/±7m/s边界。
+    // 基础目标只作>2m/s启用门槛，幅度来自实测平均值；保留50ms/±7m/s边界。
     cruise::MotorState motor;
     motor.mode=cruise::MotorMode::Cruise; motor.control_age_ms=50;
     motor.left_mps=1.4; motor.right_mps=1.6; motor.target_mps=7;
     assert(std::abs(lookahead_speed_mps(motor)-1.5)<1e-9);
+    for(double target:{0.0,1.99,2.0,7.01,std::numeric_limits<double>::infinity(),
+                       std::numeric_limits<double>::quiet_NaN()}) {
+        motor.target_mps=target; motor.left_mps=3; motor.right_mps=3;
+        assert(lookahead_speed_mps(motor)==0); // 实测很快也不能绕过设置值门槛。
+    }
+    motor.target_mps=std::nextafter(2.0,3.0); motor.left_mps=1.4; motor.right_mps=1.6;
+    assert(std::abs(lookahead_speed_mps(motor)-1.5)<1e-9); // 刚大于2即允许，幅度不读设置值。
     motor.control_age_ms=51; assert(lookahead_speed_mps(motor)==0);
     motor.control_age_ms=0;
     for(auto mode:{cruise::MotorMode::Stopped,cruise::MotorMode::Manual,
@@ -107,6 +114,27 @@ int main()
     const auto slow=settled(0.7,early_bend,image),fast=settled(1.5,early_bend,image);
     assert(slow.result.valid && slow.result.target_y==43 && slow.result.deviation_x2==0);
     assert(fast.result.valid && fast.result.target_y==35 && fast.result.deviation_x2==8);
+    // 运行中把设置值降至2，下一帧必须清掉已积累的速度外扩。
+    {
+        AdaptiveLookahead a; CrossTracker ct; CrossStraightPath cp; GuidancePath p;
+        motor.target_mps=2.1; motor.left_mps=1.5; motor.right_mps=1.5;
+        for(unsigned i=1;i<=100;++i)
+            p=a.select(image,start,early_bend,ct,cp,missing,missing,{},{},config,i,i*11,25,
+                lookahead_speed_mps(motor));
+        assert(p.result.valid && p.result.target_y==35);
+        motor.target_mps=2.0;
+        p=a.select(image,start,early_bend,ct,cp,missing,missing,{},{},config,101,1111,25,
+            lookahead_speed_mps(motor));
+        assert(p.result.valid && p.result.target_y==43);
+        motor.target_mps=2.1;
+        p=a.select(image,start,early_bend,ct,cp,missing,missing,{},{},config,102,1122,25,
+            lookahead_speed_mps(motor));
+        assert(p.result.valid && p.result.target_y>=42 && p.result.target_y<=43);
+        for(unsigned i=103;i<=202;++i)
+            p=a.select(image,start,early_bend,ct,cp,missing,missing,{},{},config,i,i*11,25,
+                lookahead_speed_mps(motor));
+        assert(p.result.valid && p.result.target_y==35); // 重新允许后仍平滑恢复外扩。
+    }
     assert(settled(1.0,early_bend,image).result.target_y==40);
     assert(settled(7.0,early_bend,image).result.target_y==35); // 外扩上限。
     assert(settled(1.5,early_bend,image,40).result.target_y==40); // 不越ROI。

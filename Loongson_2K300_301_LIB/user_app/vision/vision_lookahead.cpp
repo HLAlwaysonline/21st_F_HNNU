@@ -10,6 +10,7 @@ namespace vision
 double lookahead_speed_mps(const cruise::MotorState& state)
 {
     if (state.mode != cruise::MotorMode::Cruise || state.ring_cruise || state.board_cruise ||
+        !std::isfinite(state.target_mps) || state.target_mps <= 2.0 || state.target_mps > 7.0 ||
         state.control_age_ms > cruise::kControlSampleTimeoutNs / 1000000 ||
         !std::isfinite(state.left_mps) || !std::isfinite(state.right_mps) ||
         std::abs(state.left_mps) > 7.0 || std::abs(state.right_mps) > 7.0) return 0.0;
