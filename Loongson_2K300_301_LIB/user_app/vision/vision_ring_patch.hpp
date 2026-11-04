@@ -56,6 +56,7 @@ private:
     RingPatchStatus status_;
     bool timed_=false,confirming_=false,v_moved_=false;
     bool discovery_by_runs_=false;
+    std::uint64_t discovery_lost_ms_=0;
     std::uint64_t last_ms_=0,confirm_ms_=0;
     RingSide confirming_side_=RingSide::None;
     cv::Point first_a_{-1,-1},first_p_{-1,-1};

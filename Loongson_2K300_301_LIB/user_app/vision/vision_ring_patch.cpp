@@ -36,6 +36,7 @@ bool RingPatchMachine::start(RingSide side)
 {
     if(status_.stage!=RingPatchStage::Normal || (side!=RingSide::Left && side!=RingSide::Right))return false;
     status_={RingPatchStage::Discover,side};confirming_=false;discovery_by_runs_=false;
+    discovery_lost_ms_=0;
     first_a_=first_p_=last_v_=initial_v_={-1,-1};
     v_moved_=false;return true;
 }
@@ -47,6 +48,7 @@ bool RingPatchMachine::advance(RingPatchStage next)
     if(next!=expected)return false;
     status_.stage=next;confirming_=false;
     discovery_by_runs_=false;
+    discovery_lost_ms_=0;
     last_v_=initial_v_={-1,-1};v_moved_=false;
     if(next!=RingPatchStage::FirstSeen) first_a_=first_p_={-1,-1};
     if(next==RingPatchStage::Normal)status_.side=RingSide::None;
@@ -579,6 +581,9 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
         left.points.front()!=cv::Point(start.left_x,start.y) || right.points.front()!=cv::Point(start.right_x,start.y) ||
         (timed_ && now<=last_ms_)) {confirming_=false;return frame;}
     if(timed_ && now-last_ms_>500) {
+        if(discovery_by_runs_ && status_.stage==RingPatchStage::Discover) {
+            reset();frame={};frame.reason=RingFrameReason::Ordinary;return frame;
+        }
         confirming_=v_moved_=false;
         first_a_=first_p_=last_v_=initial_v_={-1,-1};
     }
@@ -615,8 +620,19 @@ RingPatchFrame RingPatchMachine::update(const cv::Mat& binary,const StartLine& s
         ap=locate_ring_points(binary,start,left,right,status_,top,false,tuning,
             status_.stage==RingPatchStage::Discover?cv::Point(-1,-1):first_a_,
             status_.stage==RingPatchStage::Discover?cv::Point(-1,-1):first_p_,true,{-1,-1},discovery_by_runs_);
-        if(ap.reason==RingAPReason::BadInput) {confirming_=false;return frame;}
         f=ap.features;
+        if(discovery_by_runs_ && status_.stage==RingPatchStage::Discover) {
+            // 仅游程确认的右环：复用当前轮廓/游程，目标缺失本身不能清空发现。
+            const bool evidence=ap.reason!=RingAPReason::BadInput && f.a.x>=0 && !f.a_held &&
+                (identified(ap) || ap.reason==RingAPReason::Approach || right_entry_runs(binary,start,left,f.a,top));
+            if(evidence)discovery_lost_ms_=0;
+            else if(!discovery_lost_ms_)discovery_lost_ms_=now;
+            // 复用发现确认时长（默认80ms）为连续缺证据宽限；不累加零散合格帧。
+            if(discovery_lost_ms_ && now-discovery_lost_ms_>=static_cast<unsigned>(tuning.confirm_ms[1])) {
+                reset();frame={};frame.reason=RingFrameReason::Ordinary;return frame;
+            }
+        }
+        if(ap.reason==RingAPReason::BadInput) {confirming_=false;return frame;}
     } else if(status_.stage==RingPatchStage::InitialEntry || status_.stage==RingPatchStage::Leaving) {
         ap=locate_ring_entry(binary,start,left,right,status_,top,tuning,last_v_);
         if(ap.reason==RingAPReason::BadInput) {confirming_=false;return frame;}

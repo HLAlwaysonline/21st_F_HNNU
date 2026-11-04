@@ -299,7 +299,7 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
     output.selected_boundary=straight?outer_side:inner_side;
     output.selection_reason=entry?(ring_left?"ENTRY_KEEP_LEFT":"ENTRY_KEEP_RIGHT"):
         leaving?(straight?"EXIT_STRAIGHT":ring_left?"EXIT_TURN_LEFT":"EXIT_TURN_RIGHT"):
-        distant?(ring_left?"APPROACH_RIGHT_55":"APPROACH_LEFT_55"):
+        distant?(ring_left?"APPROACH_RIGHT_55":"APPROACH_LEFT_55_80"):
         approach?"APPROACH_STRAIGHT":ring_left?"INNER_EXIT_LEFT":"INNER_EXIT_RIGHT";
     const auto candidate=[&](const BorderTrace& segment,bool left_side,const RingPatch* limit=nullptr,
                              bool limit_left=true) {
@@ -330,13 +330,12 @@ RingGuidanceFrame RingGuidance::update(const cv::Mat& binary, const StartLine& s
             }
         }
         if(approach && !ap_limit)output.selection_reason=ring_left?"APPROACH_RIGHT_P_MISSING":"APPROACH_LEFT_P_MISSING";
-        if(distant && straight_path.result.target_y!=kRingLookaheadNearY) {
+        if(distant && ring_left && straight_path.result.target_y!=kRingLookaheadNearY) {
             straight_path.result.valid=straight_path.result.target_found=false;
             straight_path.result.source=PathSource::None;
             straight_path.reason="RING_APPROACH_55_MISSING";
         }
-        // 新游程只负责提前发现；A/P尚未确认时，不能以不可用单边路线抢占普通寻迹。
-        if(distant && ring.discovery_by_runs && !straight_path.result.valid) {reset();return {};}
+        // 当前目标失效仍输出无效；发现状态由本帧入口证据的连续失效判定释放。
         if(leaving && ring.features.outer_v.x<0 && !ring.v_departing && !straight_path.result.valid) {
             straight_path.reason="RING_EXIT_V_MISSING";
         }
