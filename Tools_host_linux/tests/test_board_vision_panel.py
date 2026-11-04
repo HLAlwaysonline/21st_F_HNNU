@@ -137,7 +137,7 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.assertEqual(self.dialog.bottom.value(), 27)
         self.assertEqual(self.dialog.lookahead.value(), 36)
         self.assertEqual(self.dialog.lookahead.maximum(), 36)
-        self.assertEqual(self.dialog.lookahead.minimum(), 10)
+        self.assertEqual(self.dialog.lookahead.minimum(), 18)
         self.assertTrue(self.dialog.lookahead.isReadOnly())
         self.assertTrue(self.dialog._valid_values(self.dialog._values()))
         self.assertIn("不受前瞻行截断", self.dialog.lookahead.toolTip())
@@ -171,12 +171,7 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.dialog._handle_line("PATH 5 43 123457 1 43 162 2 0 30")
         self.assertEqual(self.dialog.lookahead.value(), 18)
         self.dialog._handle_line("PATH 5 43 123457 1 42 162 2 0 30")
-        self.assertEqual(self.dialog.lookahead.value(), 17)
-        self.dialog._handle_line("PATH 5 43 123457 1 35 162 2 0 30")
-        self.assertEqual(self.dialog.lookahead.value(), 10)
-        self.assertEqual(self.dialog._values()[5], 31)  # 高速实际行不写成固定前瞻。
-        self.dialog._handle_line("PATH 5 43 123457 1 34 162 2 0 30")
-        self.assertEqual(self.dialog.lookahead.value(), 10)
+        self.assertEqual(self.dialog.lookahead.value(), 18)
         self.dialog._handle_line("PATH 5 44 123458 0 61 0 0 0 0")
         self.assertEqual(self.dialog.lookahead.value(), 36)
         self.assertIn("无效", self.dialog.path_label.text())
@@ -198,7 +193,7 @@ class BoardVisionPanelTests(unittest.TestCase):
         payload["parameters"]["lookahead_y"] = 36
         self.config_path.write_text(json.dumps(payload))
         self.dialog._read_config(self.config_path)
-        self.assertEqual(self.dialog.lookahead.minimum(), 10)
+        self.assertEqual(self.dialog.lookahead.minimum(), 18)
         self.assertEqual(self.dialog.lookahead.value(), 36)
 
     def test_local_save_failure_stays_visible_after_board_state(self):

@@ -21,7 +21,7 @@ class MainPathProcessor {
 public:
     MainPathFrame update(const cv::Mat& binary,const DebugConfig& config,
         const cv::Mat& H,const cv::Mat& inverse,std::uint64_t frame,std::uint64_t timestamp,
-        int top_y,const RingPatchTuning& tuning={},double forward_mps=0.0);
+        int top_y,const RingPatchTuning& tuning={});
     void reset() { *this=MainPathProcessor{}; }
 private:
     CrossTracker cross_;

@@ -3,7 +3,7 @@
 namespace vision {
 MainPathFrame MainPathProcessor::update(const cv::Mat& binary,const DebugConfig& config,
     const cv::Mat& H,const cv::Mat& inverse,std::uint64_t number,std::uint64_t timestamp,
-    int top,const RingPatchTuning& tuning,double forward_mps) {
+    int top,const RingPatchTuning& tuning) {
     MainPathFrame f;
     f.start=find_start_line(binary,config.bottom_skip,config.min_width);
     trace_borders(binary,f.start,f.left,f.right,top);
@@ -32,7 +32,7 @@ MainPathFrame MainPathProcessor::update(const cv::Mat& binary,const DebugConfig&
         f.ring.selection_reason="INSIDE_NORMAL_55";
     } else {
         guidance=lookahead_.select(binary,f.start,f.trace,cross_,f.cross,left,right,H,inverse,
-            config,number,timestamp,top,forward_mps);
+            config,number,timestamp,top);
         if(guidance.result.target_y>=top && guidance.result.target_y<=f.start.y)
             selected.lookahead=f.start.y-guidance.result.target_y;
         predictor_.update(binary,f.start,f.cross,selected,guidance,top);
