@@ -14,9 +14,10 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from host_paths import data_directory
 
 
-DATA_DIRECTORY = Path("/home/hl/05_AI/01_codex/03_Data")
+DATA_DIRECTORY = data_directory()
 FRAME_BYTES = 160 * 120
 MAX_LINE = 256
 READ_TIMEOUT = 10

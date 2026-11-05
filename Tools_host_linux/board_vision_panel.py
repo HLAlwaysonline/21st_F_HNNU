@@ -52,7 +52,8 @@ class BoardVisionDialog(QDialog):
         self.applied_config: tuple[int, ...] | None = None
         self._pending_apply: tuple[int, ...] | None = None
         self._pending_save: tuple[int, ...] | None = None
-        self.config_path = config_path or Path("/home/hl/05_AI/01_codex/03_Data/vision-host/board_vision_params.json")
+        from host_paths import data_directory
+        self.config_path = config_path or data_directory("vision-host", "board_vision_params.json")
         self._error_text = ""
         self._camera_sequence = -1
         self._camera_pending = False

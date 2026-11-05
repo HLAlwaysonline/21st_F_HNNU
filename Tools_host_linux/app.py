@@ -49,9 +49,10 @@ from binary_stream import BinarySnapshotStream
 from teleop_dock import TeleopDock
 from board_vision_panel import BoardVisionDialog
 from vision_core import VisionParams, analyze, warp_birdseye
+from host_paths import data_directory, recording_directory
 
 
-APP_TITLE = "Linux 视觉调试上位机"
+APP_TITLE = "2K301 视觉调试上位机" if sys.platform == "win32" else "Linux 视觉调试上位机"
 IMAGE_FILTER = "图片 (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)"
 VIDEO_FILTER = "视频 (*.mp4 *.avi *.mov *.mkv *.mjpeg *.mpg *.mpeg)"
 MAX_PREVIEW_WIDTH = 1280
@@ -922,6 +923,11 @@ class VisionHost(QMainWindow):
             self.statusBar().showMessage("图像流已断开。")
 
     def show_camera_settings(self) -> None:
+        if sys.platform == "win32":
+            QMessageBox.information(self, APP_TITLE,
+                "此设置页使用 Linux V4L2。Windows 本机摄像头请使用设备厂商工具调节。\n"
+                "连接龙芯板时，摄像头帧率仍在板端参数区调整。")
+            return
         if self.local_camera_path is None:
             QMessageBox.information(self, APP_TITLE, "请先连接本机 USB 摄像头，例如 /dev/video2。网络图像源不能从这里调曝光。")
             return
@@ -1012,8 +1018,13 @@ class VisionHost(QMainWindow):
         if not self._teleop_video_ready():
             QMessageBox.information(self, APP_TITLE, "请先连接图像源并等待实时画面。")
             return
-        default = str(Path("/home/hl/图片/智能车/视频录像")
-                      / f"vision_{time.strftime('%Y%m%d_%H%M%S')}.avi")
+        directory = recording_directory()
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(self, APP_TITLE, f"无法创建录像目录：{exc}")
+            return
+        default = str(directory / f"vision_{time.strftime('%Y%m%d_%H%M%S')}.avi")
         path, _ = QFileDialog.getSaveFileName(self, "录制实时画面", default, "AVI 视频 (*.avi)")
         if not path:
             return
@@ -1177,7 +1188,7 @@ class VisionHost(QMainWindow):
         if self.current_frame is None:
             QMessageBox.information(self, APP_TITLE, "当前没有原始帧可保存。")
             return
-        directory = (Path("/home/hl/05_AI/01_codex/03_Data")
+        directory = (data_directory()
                      if self.stream is self.binary_stream else Path.home())
         default = str(directory / f"vision_raw_{time.strftime('%Y%m%d_%H%M%S')}.png")
         path, _ = QFileDialog.getSaveFileName(self, "保存原始帧", default, "PNG 图片 (*.png)")

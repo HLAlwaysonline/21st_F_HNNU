@@ -19,6 +19,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from app import VisionHost
+from host_paths import recording_directory
 from Tools_host_linux.tests.test_board_vision_panel import FakeVisionBoard
 
 
@@ -163,7 +164,7 @@ class MainBoardWorkspaceTests(unittest.TestCase):
             with patch("app.QFileDialog.getSaveFileName", return_value=(path, "")) as dialog:
                 self.host.toggle_recording()
             self.assertEqual(Path(dialog.call_args.args[2]).parent,
-                             Path("/home/hl/图片/智能车/视频录像"))
+                             recording_directory())
             self.assertIsNotNone(self.host.recording)
             self.assertFalse(self.raw_stream.active)
             sample = self.host._recording_frame()

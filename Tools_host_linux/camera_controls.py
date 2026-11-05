@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import errno
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows has no Linux V4L2 ioctl interface.
+    fcntl = None
 import os
 import struct
 from dataclasses import dataclass
@@ -91,6 +94,8 @@ class ControlInfo:
 
 class CameraControls:
     def __init__(self, device_path: str) -> None:
+        if fcntl is None:
+            raise OSError("Windows 不支持 Linux V4L2 设置；板端摄像头帧率仍可在右侧调整。")
         if not device_path.startswith(("/dev/video", "/dev/v4l/")):
             raise ValueError("只能调节本机 Linux 摄像头设备")
         self.device_path = device_path

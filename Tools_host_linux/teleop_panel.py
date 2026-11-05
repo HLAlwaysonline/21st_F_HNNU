@@ -20,8 +20,9 @@ from esc_pwm_dialog import EscPwmDialog
 from speed_loop_dialog import SpeedLoopDialog
 from yaw_loop_dialog import YawLoopDialog
 from cruise_gears import CruiseGears
+from host_paths import data_directory
 
-DEFAULT_CONFIG_PATH = Path("/home/hl/05_AI/01_codex/03_Data/vision-host/cruise_params.json")
+DEFAULT_CONFIG_PATH = data_directory("vision-host", "cruise_params.json")
 
 
 def wheel_pwm(keys: set[str], power: int) -> tuple[int, int]:

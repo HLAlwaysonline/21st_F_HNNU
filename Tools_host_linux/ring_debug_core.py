@@ -9,10 +9,11 @@ import subprocess
 import sys
 
 import numpy as np
+from host_paths import data_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "Loongson_2K300_301_LIB/user_app"
-DATA = Path("/home/hl/05_AI/01_codex/03_Data/vision-host-ring")
+DATA = data_directory("vision-host-ring")
 LIBRARY = DATA / "libring_debug.so"
 PARAMETER_FILE = DATA / "params.json"
 SOURCES = [Path(__file__).with_name("ring_debug_native.cpp")] + [

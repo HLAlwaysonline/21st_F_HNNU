@@ -15,8 +15,9 @@ from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabe
     QPushButton,QSpinBox,QComboBox,QFileDialog)
 from mjpeg_stream import MjpegStream
 from board_debug_core import PARAMETERS,STAGES,REASONS
+from host_paths import data_directory
 
-DATA=Path("/home/hl/05_AI/01_codex/03_Data/目标板绕行_20261101/实时巡航_20261102")
+DATA=data_directory("目标板绕行_20261101", "实时巡航_20261102")
 LIVE_PARAMETERS=PARAMETERS+(("vehicle_width_mm","车身最宽处含轮胎（毫米；0未标定）",0,600,0),
                             ("margin_mm","每侧额外余量（毫米；需实测）",0,150,0))
 KEYS=[p[0] for p in LIVE_PARAMETERS]+["right"]

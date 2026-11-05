@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import sys
 from urllib.parse import urlparse
 
 import cv2
@@ -69,7 +70,7 @@ class CaptureStream:
             capture = None
             try:
                 if isinstance(source, int) or source.startswith(("/dev/video", "/dev/v4l/")):
-                    capture = cv2.VideoCapture(source, cv2.CAP_V4L2)
+                    capture = cv2.VideoCapture(source, cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_V4L2)
                 else:
                     capture = cv2.VideoCapture(
                         source, cv2.CAP_FFMPEG,

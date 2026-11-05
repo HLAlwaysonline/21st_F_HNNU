@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHB
     QLabel, QListWidget, QMessageBox, QPushButton, QSlider, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 from board_debug_core import BoardEngine, DATA, PARAMETERS, REASONS, STAGES, camera_binary
 from board_live_panel import BoardLivePanel
+from host_paths import recording_directory
 
 class BoardDebugDialog(QDialog):
     def __init__(self, canvas_class, parent=None):
@@ -27,6 +28,9 @@ class BoardDebugDialog(QDialog):
         offline=QWidget();layout=QVBoxLayout(offline)
         self.tabs.addTab(self.live,"板端实时 / 巡航 / 录制")
         self.tabs.addTab(offline,"离线录像回放");root.addWidget(self.tabs)
+        if sys.platform == "win32":
+            self.tabs.setTabEnabled(1, False)
+            self.tabs.setTabToolTip(1, "Windows 包保留全部板端实时功能，不包含 Linux 本机 C++ 绕障重算。")
         self.tabs.currentChanged.connect(self.mode_changed)
         note = QLabel("独立的 C++ 视觉状态机实验：录像回放 / 逐帧 / 阈值调节。\n"
                       "手动选择绕行方向；绿框=稳定底座，橙框=本帧近端裁切候选。视觉完成仍需整车净空与里程验证。")
@@ -100,7 +104,7 @@ class BoardDebugDialog(QDialog):
         self.dirty=False
 
     def open_video(self):
-        path,_=QFileDialog.getOpenFileName(self,"打开未叠加的绕障录像","/home/hl/图片/智能车/视频录像","录像 (*.avi *.mp4 *.mkv)")
+        path,_=QFileDialog.getOpenFileName(self,"打开未叠加的绕障录像",str(recording_directory()),"录像 (*.avi *.mp4 *.mkv)")
         if path:self.load_video(path)
 
     def load_video(self,path):

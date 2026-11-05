@@ -9,10 +9,11 @@ import subprocess
 import sys
 import cv2
 import numpy as np
+from host_paths import data_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "Loongson_2K300_301_LIB/user_app"
-DATA = Path("/home/hl/05_AI/01_codex/03_Data/目标板绕行_20261101/190819")
+DATA = data_directory("目标板绕行_20261101", "190819")
 LIBRARY = DATA / "libboard_debug.so"
 SOURCES = [Path(__file__).with_name("board_debug_native.cpp")] + [
     APP / "vision" / (name + ".cpp") for name in
