@@ -480,7 +480,9 @@ int main(int argc, char** argv)
             switch (request.action)
             {
             case teleop::CruiseAction::Stop: braking.stop(); return nullptr;
-            case teleop::CruiseAction::QuickStop: return braking.quick_stop(ns());
+            case teleop::CruiseAction::QuickStop:
+                assert(!esc_enabled.load() && esc_duty.load() == 500); // 关闭负压必须早于启动制动。
+                return braking.quick_stop(ns());
             case teleop::CruiseAction::ArmManual: return braking.arm_manual(request.left_limit, request.right_limit);
             case teleop::CruiseAction::ManualDrive: return braking.manual_drive(request.left, request.right, ns());
             case teleop::CruiseAction::Check: return braking.fault(ns());
@@ -495,11 +497,12 @@ int main(int argc, char** argv)
         assert(client.line() == esc_status(false, 500) && client.line() == "MANUAL_ARMED 500 700");
         assert(client.line() == esc_status(true, 600) && client.line() == "ACK 1");
         client.send_text("BRAKE\nCRUISE 99\nARM_MANUAL 500 700\n");
+        assert(client.line() == esc_status(false, 500));
         for (int i = 0; i < 3; ++i) assert(client.line() == "STOPPING");
         const auto start = teleop::now_ms();
         while ((left.load() >= 0 || right.load() <= 0) && teleop::now_ms() - start < 200)
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        assert(left.load() < 0 && right.load() > 0 && esc_enabled.load());
+        assert(left.load() < 0 && right.load() > 0 && !esc_enabled.load());
     };
     {
         Client client(port_of(brake_listener)); begin_brake(client);
@@ -511,10 +514,10 @@ int main(int argc, char** argv)
     {
         Client client(port_of(brake_listener)); begin_brake(client); client.hangup();
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
-        assert(braking.motor_state(ns()).mode == cruise::MotorMode::Stopping && esc_enabled.load());
+        assert(braking.motor_state(ns()).mode == cruise::MotorMode::Stopping && !esc_enabled.load());
         wheel_left = wheel_right = 0;
         const auto start = teleop::now_ms();
-        while (esc_enabled.load() && teleop::now_ms() - start < 300)
+        while (braking.motor_state(ns()).mode != cruise::MotorMode::Stopped && teleop::now_ms() - start < 300)
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         assert(!esc_enabled.load() && left.load() == 0 && right.load() == 0);
     }

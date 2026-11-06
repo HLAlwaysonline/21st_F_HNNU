@@ -272,7 +272,7 @@ class ControlServer
                 const char* reason = cruise_(ControlRequest(CruiseAction::Check));
                 if (reason || read_motor_().mode == cruise::MotorMode::Stopped)
                 {
-                    neutral(); // 停稳/失败后才关闭负压，释放显示和所有输出。
+                    neutral(); // 停稳/失败后释放显示并撤销车轮输出，负压已在制动前关闭。
                     stopped_reason_ = reason ? reason : "disarmed";
                     outgoing_ += reason ? std::string("STOPPED ") + reason + "\n" : "DISARMED\n";
                 }
@@ -366,6 +366,7 @@ class ControlServer
             {
                 if (stopping_) { outgoing_ += "STOPPING\n"; return; }
                 pressure_wait_ = false; cruise_reply_.clear();
+                reset_esc(); // 先发送负压待机PWM，再允许轮速闭环开始制动。
                 const char* reason = cruise_(ControlRequest(CruiseAction::QuickStop));
                 if (reason)
                 {
