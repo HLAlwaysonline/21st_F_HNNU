@@ -24,7 +24,7 @@ public:
         address.sin_port = htons(port); address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         assert(connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
         timeval timeout{2, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED");
+        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED BRAKE");
     }
     ~Client() { close(fd); }
     void send_text(const std::string& text)
@@ -69,6 +69,7 @@ int main(int argc, char** argv)
                           << request.speed_gains.ki << ' ' << request.speed_gains.kd << std::endl;
             return reason;
         }
+        case teleop::CruiseAction::QuickStop: return session.quick_stop(ns());
         case teleop::CruiseAction::Stop: session.stop(); return nullptr;
         case teleop::CruiseAction::Heartbeat: return session.heartbeat();
         case teleop::CruiseAction::Check: return session.fault(ns());

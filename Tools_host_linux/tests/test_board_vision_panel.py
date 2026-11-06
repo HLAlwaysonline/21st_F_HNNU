@@ -130,6 +130,10 @@ class BoardVisionPanelTests(unittest.TestCase):
         self.dialog._handle_line("MOTION 1 5 1 4 60 -60 10 -10 200 -200")
         self.assertEqual(self.dialog.motion_data[1], 4)
         self.assertIn("+0.060", "\n".join(self.dialog.motion_lines()))
+        self.dialog._handle_line("MOTION 1 5 1 5 0 0 10 -10 -200 200")
+        self.assertEqual(self.dialog.motion_data[1], 5)
+        self.assertIn("制动中", "\n".join(self.dialog.motion_lines()))
+
         self.dialog.disconnect_board()
         self.assertIsNone(self.dialog.motion_data)
 

@@ -195,5 +195,52 @@ int main()
     in = fresh(now + 10000000); in.left_mps = in.right_mps = 0.6;
     check.step(in, now + 10000000);
     assert(left == 0 && right == 0); // 只联调模式也不得泄漏反向制动PWM。
+    // 按键停车：正反两轮均只施加制动力；单轮停转不等于整车停稳。
+    RemoteSession stopping(config, true, [&](int l, int r) { left = l; right = r; });
+    in = fresh(now); in.left_mps = 0.6; in.right_mps = -0.4;
+    stopping.step(in, now);
+    assert(!stopping.arm_manual(500, 700));
+    assert(!stopping.manual_drive(400, -400, now));
+    assert(!stopping.quick_stop(now));
+    assert(stopping.motor_state(now).mode == MotorMode::Stopping);
+    assert(stopping.arm(now)); // 启动请求不得打断制动。
+    assert(stopping.arm_manual(500, 700));
+    assert(stopping.speed_test(now, 0.3, config.speed));
+    assert(stopping.manual_drive(400, 400, now));
+    for (int i = 1; i <= 15; ++i)
+    {
+        const auto t = now + i * 5000000ULL;
+        in = fresh(t); in.vision_valid = false;
+        in.left_mps = i < 4 ? 0.6 : 0;
+        in.right_mps = i < 5 ? -0.4 : 0.02;
+        out = stopping.step(in, t);
+        assert(left <= 0 && right >= 0 && std::abs(left) <= 500 && std::abs(right) <= 700);
+        assert(out.left_target_mps == 0 && out.right_target_mps == 0 && out.turn_mps == 0);
+        if (i < 15) assert(stopping.motor_state(t).mode == MotorMode::Stopping);
+    }
+    assert(stopping.motor_state(now + 75000000).mode == MotorMode::Stopped && left == 0 && right == 0);
+    stopping.step(fresh(now + 80000000), now + 80000000);
+    assert(left == 0 && right == 0 && stopping.heartbeat()); // 不自动恢复。
+    for (int failure = 0; failure < 6; ++failure)
+    {
+        RemoteSession brake_fault(config, failure != 5, [&](int l, int r) { left = l; right = r; });
+        in = fresh(now); brake_fault.step(in, now);
+        assert(!brake_fault.arm_manual(500, 700) && !brake_fault.quick_stop(now));
+        for (int i = 1; i <= 200; ++i)
+        {
+            auto t = now + i * 5000000ULL;
+            in = fresh(t); in.left_mps = in.right_mps = 0.6;
+            if (failure == 0) in.left_mps = std::numeric_limits<double>::quiet_NaN();
+            if (failure == 1) in.imu_valid = false;
+            if (failure == 2) { brake_fault.step(in, t, false); break; }
+            if (failure == 3) { assert(brake_fault.fault(now + 50000001)); break; }
+            assert(!brake_fault.quick_stop(t)); // 重复请求不延长截止。
+            brake_fault.step(in, t);
+            if (failure < 2) break;
+            if (failure == 5) assert(left == 0 && right == 0);
+        }
+        assert(brake_fault.motor_state(now + kStopTimeoutNs).mode == MotorMode::Stopped);
+        assert(left == 0 && right == 0 && brake_fault.fault(now + kStopTimeoutNs));
+    }
     std::cout << "PASS：双轮速度闭环、零目标/双向超速制动、720度/秒限幅、负载及失效门控。\n";
 }

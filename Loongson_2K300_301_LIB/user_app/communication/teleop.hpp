@@ -13,7 +13,7 @@ namespace teleop
 // VH2 通过 IP 连接，无配对码；初始电机 PWM 为 0，须 ARM 并持续发送 DRIVE 心跳。
 bool run_with_vision(bool motor_control = true);
 
-enum class CruiseAction { Stop, Arm, Heartbeat, Check, ArmManual, ManualDrive, SpeedTest, YawTest, AngleTest };
+enum class CruiseAction { Stop, Arm, Heartbeat, Check, ArmManual, ManualDrive, SpeedTest, YawTest, AngleTest, QuickStop };
 // 回调返回稳定的ASCII拒绝原因；空指针表示接受。不会在网络线程运行PID。
 struct ControlRequest
 {

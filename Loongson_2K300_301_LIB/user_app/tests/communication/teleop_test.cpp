@@ -393,7 +393,7 @@ int main(int argc, char** argv)
     });
     std::thread lead_worker([&] { lead_server.run(); });
     const auto hello = [&](Client& client) {
-        assert(client.line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK ESC_LEAD");
+        assert(client.line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK ESC_LEAD BRAKE");
         assert(client.line() == esc_status(false, 500));
     };
     const auto enable_pressure = [&](Client& client) {
@@ -455,5 +455,81 @@ int main(int argc, char** argv)
         assert(starts.load() == 2 && !esc_enabled.load() && esc_left.load() == 0 && esc_right.load() == 0);
     }
     close(lead_listener);
+    // 真正的RemoteSession与TCP服务串联：停车不依赖上位机继续发心跳。
+    const int brake_listener = teleop::make_listener(0, INADDR_LOOPBACK);
+    assert(brake_listener >= 0);
+    auto ns = [] { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count()); };
+    cruise::Config brake_config; brake_config.gyro_z_sign = 1;
+    cruise::RemoteSession braking(brake_config, true, [&](int l, int r) { left = l; right = r; });
+    std::atomic<bool> brake_running{true};
+    std::atomic<double> wheel_left{0.6}, wheel_right{-0.4};
+    std::thread samples([&] {
+        while (brake_running.load())
+        {
+            const auto t = ns(); cruise::Input input;
+            input.imu_valid = input.vision_valid = true; input.imu_ns = input.vision_ns = t;
+            input.left_mps = wheel_left.load(); input.right_mps = wheel_right.load();
+            braking.step(input, t);
+            camera = teleop::now_ms();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    teleop::ControlServer brake_server(brake_listener, brake_running, camera, {},
+        [&](const teleop::ControlRequest& request) -> const char* {
+            switch (request.action)
+            {
+            case teleop::CruiseAction::Stop: braking.stop(); return nullptr;
+            case teleop::CruiseAction::QuickStop: return braking.quick_stop(ns());
+            case teleop::CruiseAction::ArmManual: return braking.arm_manual(request.left_limit, request.right_limit);
+            case teleop::CruiseAction::ManualDrive: return braking.manual_drive(request.left, request.right, ns());
+            case teleop::CruiseAction::Check: return braking.fault(ns());
+            default: return "unsupported";
+            }
+        }, true, [&] { return braking.motor_state(ns()); }, {}, {}, esc_control);
+    std::thread brake_network([&] { brake_server.run(); });
+    auto begin_brake = [&](Client& client) {
+        assert(client.line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED ESC_LEAD BRAKE");
+        assert(client.line() == esc_status(false, 500));
+        client.send_text("ARM_MANUAL 500 700\nSET_ESC 1 600\nDRIVE 1 400 -400\n");
+        assert(client.line() == esc_status(false, 500) && client.line() == "MANUAL_ARMED 500 700");
+        assert(client.line() == esc_status(true, 600) && client.line() == "ACK 1");
+        client.send_text("BRAKE\nCRUISE 99\nARM_MANUAL 500 700\n");
+        for (int i = 0; i < 3; ++i) assert(client.line() == "STOPPING");
+        const auto start = teleop::now_ms();
+        while ((left.load() >= 0 || right.load() <= 0) && teleop::now_ms() - start < 200)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        assert(left.load() < 0 && right.load() > 0 && esc_enabled.load());
+    };
+    {
+        Client client(port_of(brake_listener)); begin_brake(client);
+        wheel_left = wheel_right = 0;
+        assert(client.line() == esc_status(false, 500) && client.line() == "DISARMED");
+        assert(left.load() == 0 && right.load() == 0);
+    }
+    wheel_left = 0.6; wheel_right = -0.4;
+    {
+        Client client(port_of(brake_listener)); begin_brake(client); client.hangup();
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        assert(braking.motor_state(ns()).mode == cruise::MotorMode::Stopping && esc_enabled.load());
+        wheel_left = wheel_right = 0;
+        const auto start = teleop::now_ms();
+        while (esc_enabled.load() && teleop::now_ms() - start < 300)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        assert(!esc_enabled.load() && left.load() == 0 && right.load() == 0);
+    }
+    wheel_left = 0.6; wheel_right = -0.4;
+    {
+        Client client(port_of(brake_listener)); begin_brake(client);
+        assert(client.line() == esc_status(false, 500) && client.line() == "STOPPED stop_timeout");
+        assert(left.load() == 0 && right.load() == 0);
+    }
+    {
+        Client client(port_of(brake_listener)); begin_brake(client);
+        client.send_text("DISARM\n"); // 保留立即撤销输出的独立入口。
+        assert(client.line() == esc_status(false, 500) && client.line() == "DISARMED");
+        assert(left.load() == 0 && right.load() == 0);
+    }
+    brake_running = false; brake_network.join(); samples.join(); close(brake_listener);
     std::cout << "PASS: arm, fragmentation, watchdog, exclusive owner, validation, sequence, shutdown; ESC limits, malformed input, disarm, timeout and disconnect reset\n";
 }

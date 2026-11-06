@@ -23,7 +23,7 @@ public:
         address.sin_port = htons(port); address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         assert(connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
         timeval timeout{2, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE");
+        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE BRAKE");
     }
     ~Client() { close(fd); }
     void send_text(const std::string& value)
@@ -134,6 +134,7 @@ int main(int argc, char** argv)
     const auto command = [&](const teleop::ControlRequest& request) -> const char* {
         switch (request.action)
         {
+        case teleop::CruiseAction::QuickStop: return session.quick_stop(ns());
         case teleop::CruiseAction::Stop: session.stop(); return nullptr;
         case teleop::CruiseAction::SpeedTest: return session.speed_test(ns(), request.speed_mmps / 1000.0, request.speed_gains);
         case teleop::CruiseAction::YawTest: return session.yaw_test(ns(), request.yaw100 / 100.0, request.kp100 / 100.0, request.kd1000 / 1000.0, config);

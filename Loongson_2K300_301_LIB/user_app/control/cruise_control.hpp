@@ -84,7 +84,11 @@ struct Output
     int right_pwm = 0;
 };
 
-enum class MotorMode { Stopped, Manual, Cruise, SpeedTest, YawTest };
+// 初始停车判据/保护上限，待实车标定；超时只表示撤销输出，不表示已经停稳。
+constexpr double kStopSpeedMps = 0.03;
+constexpr std::uint64_t kStopSettleNs = 50000000;
+constexpr std::uint64_t kStopTimeoutNs = 1000000000;
+enum class MotorMode { Stopped, Manual, Cruise, SpeedTest, YawTest, Stopping };
 struct MotorState
 {
     int left_pwm = 0, right_pwm = 0; // 最后实际提交驱动的门控后指令，不是波形测量。
@@ -114,6 +118,7 @@ class Controller
 public:
     explicit Controller(const Config& config) : config_(config) {}
     Output step(const Input& input, std::uint64_t now_ns);
+    Output brake_step(const Input& input, std::uint64_t now_ns, int left_limit, int right_limit);
     Output speed_test_step(const Input& input, std::uint64_t now_ns);
     Output yaw_test_step(const Input& input, std::uint64_t now_ns);
     bool configure_yaw_test(double target_dps, double kp, double kd);
@@ -175,12 +180,16 @@ public:
     MotorState motor_state(std::uint64_t now);
     const char* heartbeat();
     const char* fault(std::uint64_t now);
+    const char* quick_stop(std::uint64_t now);
     void stop();
     void fail(const char* reason); // reason须为生命周期覆盖本对象的ASCII字面量。
     Output step(const Input& input, std::uint64_t now, bool period_ok = true);
 private:
     const char* start_turn_test(std::uint64_t now, double target, double kp, double kd,
                                const Config& saved, double angle_kp, double rate_limit);
+    void stop_locked(); // 调用者持锁；立即撤销输出。
+    bool stopping_ = false;
+    std::uint64_t stop_started_ns_ = 0, stopped_since_ns_ = 0;
     std::mutex mutex_;
     std::condition_variable sample_ready_;
     bool latest_period_ok_ = false;

@@ -157,6 +157,24 @@ double Controller::speed_step(SpeedState& state, double target, double measured,
     state.initialized = true;
     return state.pwm;
 }
+Output Controller::brake_step(const Input& in, std::uint64_t now, int left_limit, int right_limit)
+{
+    config_.left_limit = left_limit; config_.right_limit = right_limit;
+    test_target_mps_ = 0;
+    auto out = speed_test_step(in, now); // 复用轮速校验、实际dt和独立速度PID。
+    if (out.status != Status::Ready) return out;
+    // 只允许阻碍当前转动的力矩；接近零速即清除该轮积分，避免停车后倒转。
+    auto brake = [](SpeedState& state, double speed) {
+        if (std::abs(speed) <= kStopSpeedMps) state = SpeedState{};
+        else state.pwm = speed > 0 ? std::min(0.0, state.pwm) : std::max(0.0, state.pwm);
+        return static_cast<int>(std::lround(state.pwm));
+    };
+    out.left_pwm = brake(left_speed_, in.left_mps);
+    out.right_pwm = brake(right_speed_, in.right_mps);
+    out.left_at_limit = std::abs(out.left_pwm) >= left_limit;
+    out.right_at_limit = std::abs(out.right_pwm) >= right_limit;
+    return out;
+}
 Output Controller::speed_test_step(const Input& in, std::uint64_t now)
 {
     Output out;
@@ -344,6 +362,7 @@ const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_
                                int left_limit, int right_limit, double turn_kd, PidGains speed, TurnSchedule schedule, bool ring, bool board)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_) return "stopping";
     // 包括非法参数/重复启动在内的所有启用请求，都先保证旧输出已停止。
     armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = board_ = false;
     controller_.reset();
@@ -363,7 +382,7 @@ const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_
 bool RemoteSession::configure(const Config& config)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (armed_ || manual_ || !controller_.configure(config)) return false;
+    if (stopping_ || armed_ || manual_ || !controller_.configure(config)) return false;
     permitted_ = false;
     left_limit_ = config.left_limit; right_limit_ = config.right_limit;
     write_pwm(0, 0);
@@ -380,6 +399,7 @@ bool RemoteSession::wait_for_control_sample(std::uint64_t after_ns, std::chrono:
 const char* RemoteSession::arm_manual(int left_limit, int right_limit)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_) return "stopping";
     armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = board_ = false;
     controller_.reset(); write_pwm(0, 0);
     if (fatal_) return fault_;
@@ -392,7 +412,7 @@ const char* RemoteSession::arm_manual(int left_limit, int right_limit)
 const char* RemoteSession::speed_test(std::uint64_t now, double target, PidGains gains)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    if ((armed_ && !speed_test_) || manual_) return "busy";
+    if (stopping_ || (armed_ && !speed_test_) || manual_) return "busy";
     if (fatal_) return fault_;
     if (!fresh(updated_ns_, now, kControlSampleTimeoutNs)) return "control_not_ready";
     if (!std::isfinite(input_.left_mps) || !std::isfinite(input_.right_mps) ||
@@ -416,7 +436,7 @@ const char* RemoteSession::start_turn_test(std::uint64_t now, double target, dou
                                           const Config& saved, double angle_kp, double rate_limit)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    if ((armed_ && (!yaw_test_ || angle_kp > 0 || latest_.angle_valid)) || manual_) return "busy";
+    if (stopping_ || (armed_ && (!yaw_test_ || angle_kp > 0 || latest_.angle_valid)) || manual_) return "busy";
     if (fatal_) return fault_;
     if (!fresh(updated_ns_, now, kControlSampleTimeoutNs)) return "control_not_ready";
     if (!input_.imu_valid || !fresh(input_.imu_ns, now, kControlSampleTimeoutNs) ||
@@ -448,13 +468,13 @@ MotorState RemoteSession::motor_state(std::uint64_t now)
     MotorState state;
     state.left_pwm = actual_left_; state.right_pwm = actual_right_;
     state.left_limit = left_limit_; state.right_limit = right_limit_;
-    state.mode = manual_ ? MotorMode::Manual : speed_test_ ? MotorMode::SpeedTest : yaw_test_ ? MotorMode::YawTest : armed_ ? MotorMode::Cruise : MotorMode::Stopped;
+    state.mode = stopping_ ? MotorMode::Stopping : manual_ ? MotorMode::Manual : speed_test_ ? MotorMode::SpeedTest : yaw_test_ ? MotorMode::YawTest : armed_ ? MotorMode::Cruise : MotorMode::Stopped;
     state.powered = drive_;
     state.ring_cruise = ring_ && armed_;
     state.board_cruise = board_ && armed_;
     state.target_mps = controller_.target_mps();
     state.left_mps = input_.left_mps; state.right_mps = input_.right_mps;
-    if (armed_ && permitted_)
+    if ((armed_ || stopping_) && permitted_)
     {
         state.left_calculated_pwm = latest_.left_pwm;
         state.right_calculated_pwm = latest_.right_pwm;
@@ -492,6 +512,13 @@ const char* RemoteSession::ring_heartbeat(std::uint64_t now)
 const char* RemoteSession::fault(std::uint64_t now)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_)
+    {
+        if (!fresh(updated_ns_, now, kControlSampleTimeoutNs)) fault_ = "period";
+        else if (now < stop_started_ns_ || now - stop_started_ns_ >= kStopTimeoutNs) fault_ = "stop_timeout";
+        if (fault_) stop_locked();
+        return fault_;
+    }
     if (armed_ && !fault_)
     {
         if (!fresh(updated_ns_, now, kControlSampleTimeoutNs)) fault_ = "period";
@@ -507,9 +534,33 @@ const char* RemoteSession::fault(std::uint64_t now)
     }
     return fault_;
 }
+const char* RemoteSession::quick_stop(std::uint64_t now)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_) return nullptr; // 重复按键不能延长制动上限。
+    if (!(armed_ || manual_)) return nullptr;
+    if (fatal_ || !fresh(updated_ns_, now, kControlSampleTimeoutNs) || !latest_period_ok_)
+    {
+        if (!fault_) fault_ = "control_not_ready";
+        stop_locked();
+        return fault_;
+    }
+    armed_ = manual_ = speed_test_ = yaw_test_ = ring_ = board_ = false;
+    stopping_ = permitted_ = true;
+    stop_started_ns_ = now; stopped_since_ns_ = 0;
+    controller_.reset(); // 不把巡航积分或转向目标带入制动。
+    latest_.left_target_mps = latest_.right_target_mps = 0;
+    return nullptr;
+}
 void RemoteSession::stop()
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    stop_locked();
+}
+void RemoteSession::stop_locked()
+{
+    stopping_ = false;
+    stop_started_ns_ = stopped_since_ns_ = 0;
     armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = board_ = false;
     controller_.reset();
     write_pwm(0, 0);
@@ -518,6 +569,7 @@ void RemoteSession::fail(const char* reason)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     fault_ = reason; fatal_ = true;
+    stopping_ = false;
     armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = board_ = false;
     controller_.reset();
     write_pwm(0, 0);
@@ -526,6 +578,29 @@ void RemoteSession::fail(const char* reason)
 Output RemoteSession::step(const Input& input, std::uint64_t now, bool period_ok)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_)
+    {
+        auto output = controller_.brake_step(input, now, left_limit_, right_limit_);
+        const char* reason = fault_code(output.status);
+        if (!period_ok) { reason = "period"; output.status = Status::BadPeriod; }
+        else if (!input.imu_valid || !fresh(input.imu_ns, now, kControlSampleTimeoutNs) ||
+                 !std::isfinite(input.gyro_z_dps) || std::abs(input.gyro_z_dps) > 2000) { reason = "imu"; output.status = Status::BadImu; }
+        else if (now < stop_started_ns_ || now - stop_started_ns_ >= kStopTimeoutNs) reason = "stop_timeout";
+        if (reason) { fault_ = reason; stop_locked(); }
+        else
+        {
+            const bool slow = std::abs(input.left_mps) <= kStopSpeedMps && std::abs(input.right_mps) <= kStopSpeedMps;
+            if (!slow) stopped_since_ns_ = 0;
+            else if (!stopped_since_ns_) stopped_since_ns_ = now;
+            else if (now - stopped_since_ns_ >= kStopSettleNs) stop_locked();
+        }
+        if (!stopping_) output.left_pwm = output.right_pwm = 0;
+        write_pwm(output.left_pwm, output.right_pwm);
+        latest_ = output; input_ = input; updated_ns_ = now;
+        latest_period_ok_ = period_ok && output.status != Status::BadPeriod;
+        sample_ready_.notify_all();
+        return output;
+    }
     if (!permitted_) controller_.reset();
     auto output = speed_test_ ? controller_.speed_test_step(input, now) :
         yaw_test_ ? controller_.yaw_test_step(input, now) : controller_.step(input, now);

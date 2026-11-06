@@ -178,7 +178,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
         std::cout << "[巡航] " << status_name(out.status) << " 模式=" << (drive ? "动力" : "只联调")
                   << '/' << (applied.mode == MotorMode::Manual ? "手动" : applied.mode == MotorMode::Cruise ? "巡航" :
                               applied.mode == MotorMode::SpeedTest ? "独立速度环" :
-                              applied.mode == MotorMode::YawTest ? "角速度测试" : "停车")
+                              applied.mode == MotorMode::YawTest ? "角速度测试" :
+                              applied.mode == MotorMode::Stopping ? "制动中" : "停车")
                   << " 画面DEV(px)=" << path.deviation_x2 / 2.0 << " valid=" << path.valid
                   << " 控制DEV(px)=" << out.deviation_px
                   << " Z原轴(dps)=" << snapshot.z_dps
@@ -340,6 +341,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     const bool starting = request.action == teleop::CruiseAction::Arm ||
                         request.action == teleop::CruiseAction::ArmManual || request.action == teleop::CruiseAction::SpeedTest ||
                         request.action == teleop::CruiseAction::YawTest || request.action == teleop::CruiseAction::AngleTest;
+                    if (starting && session.motor_state(now_ns()).mode == MotorMode::Stopping) return "stopping";
                     // 黑屏完成后才交给现有控制器；析构器在成功/拒绝时均解除临时停显标志。
                     struct DisplayGate
                     {
@@ -385,6 +387,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                             request.angle_kp100 / 100.0, request.rate_limit100 / 100.0, saved_config);
                     case teleop::CruiseAction::Heartbeat: return session.heartbeat();
                     case teleop::CruiseAction::Check: return session.fault(now_ns());
+                    case teleop::CruiseAction::QuickStop: return session.quick_stop(now_ns());
                     case teleop::CruiseAction::Stop: session.stop(); screen.release(); return nullptr;
                     }
                     return "command";

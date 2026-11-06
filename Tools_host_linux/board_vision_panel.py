@@ -318,7 +318,7 @@ class BoardVisionDialog(QDialog):
         return [f"目标速度 m/s：左 {lt / 1000:+.3f} / 右 {rt / 1000:+.3f}",
                 f"实际速度 m/s：左 {lm / 1000:+.3f} / 右 {rm / 1000:+.3f}",
                 f"板端PWM指令：左 {left:+d} / 右 {right:+d}" +
-                ("（仅联调，无电机输出）" if not powered else "")]
+                ("（仅联调，无电机输出）" if not powered else "") + (" · 制动中" if mode == 5 else "")]
 
     def _connected(self) -> None:
         host = self.host_edit.text().strip()
@@ -569,7 +569,7 @@ class BoardVisionDialog(QDialog):
             except ValueError:
                 return
             if (version != 1 or not 0 <= age <= 999999999 or powered not in (0, 1) or
-                    mode not in (0, 1, 2, 3, 4) or max(abs(lt), abs(rt), abs(lm), abs(rm)) > 7000 or
+                    mode not in (0, 1, 2, 3, 4, 5) or max(abs(lt), abs(rt), abs(lm), abs(rm)) > 7000 or
                     max(abs(left), abs(right)) > 10000 or (not powered and (left or right))):
                 return
             self.motion_data = powered, mode, lt, rt, lm, rm, left, right

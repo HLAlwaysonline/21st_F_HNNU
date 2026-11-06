@@ -38,6 +38,7 @@ class TeleopPanel(QGroupBox):
     HEARTBEAT_SECONDS = 0.05
     ACK_TIMEOUT_SECONDS = 0.35
     HANDSHAKE_SECONDS = 2.0
+    BRAKE_TIMEOUT_SECONDS = 1.5
     MAX_BUFFER = 4096
     MAX_QUEUED_BYTES = 128
     KEY_NAMES = {
@@ -53,6 +54,7 @@ class TeleopPanel(QGroupBox):
         self._armed = False
         self._disarming = False
         self._closed = False
+        self._brake_supported = self._brake_pending = False
         self._service = ""
         self._esc_supported = self._esc_known = False
         self._esc_enabled = self._esc_only = False
@@ -794,6 +796,7 @@ class TeleopPanel(QGroupBox):
         self._clear_inputs()
         self._rx.clear()
         self._ready = self._arming = self._armed = self._disarming = False
+        self._brake_supported = self._brake_pending = False
         self._service = ""
         self.gears.reset()
         self._board_stop_text = ""
@@ -980,7 +983,10 @@ class TeleopPanel(QGroupBox):
             self.status_label.setText("正在启用，等待板端确认…")
         self._refresh_controls()
 
-    def disarm(self, reason: str = "遥控已停用", force: bool = False) -> None:
+    def disarm(self, reason: str = "遥控已停用", force: bool = False, brake: bool = False) -> None:
+        if brake and self._disarming:
+            return
+        self._brake_pending = brake and self._brake_supported
         self._pending_cruise = ""
         self._cruise_after_sync = False
         was_active = self._armed or self._arming or self._esc_test_active or (force and self._ready)
@@ -988,16 +994,17 @@ class TeleopPanel(QGroupBox):
         if was_active:
             print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] {reason}", flush=True)
         self._clear_inputs()
-        if self._armed and not self._active_cruise:
+        if self._armed and not self._active_cruise and not self._brake_pending:
             # A zero command is queued immediately, followed by protocol disarm.
             self._send_drive()
         self._armed = self._arming = False
         if was_active and self._ready:
             self._disarming = True
-            self._deadline = time.monotonic() + self.ACK_TIMEOUT_SECONDS
-            self._write("DISARM\n")
+            self._deadline = time.monotonic() + (self.BRAKE_TIMEOUT_SECONDS if self._brake_pending else self.ACK_TIMEOUT_SECONDS)
+            self._write("BRAKE\n" if self._brake_pending else "DISARM\n")
         if was_active or self.socket.state() != QAbstractSocket.UnconnectedState:
-            self.status_label.setText(reason)
+            self.status_label.setText("正在制动，等待板端确认停稳…" if self._brake_pending else
+                                      "旧板端不支持受控停车，已发送立即停用" if brake else reason)
         self._refresh_controls()
 
     def _send_drive(self) -> None:
@@ -1070,13 +1077,14 @@ class TeleopPanel(QGroupBox):
             if re.fullmatch(r"VH2 READY [0-9]+ [0-9]+ CONTROL_PD(?:_CHECK)?", line):
                 self._drop_connection("板端仍是PWM巡航，请更新为编码器速度闭环版main")
                 return
-            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CONTROL_SPEED_PD|CONTROL_SPEED_PD_CHECK|CONTROL_AUTO_SPEED|CONTROL_AUTO_SPEED_CHECK|CONTROL_AUTO_SPEED_GS(?:_TEST(?:_YAW(?:_ANGLE)?)?)?(?:_CHECK)?))?( ESC(?:_ONLY|_LEAD)?)?( GEARS)?", line)
+            match = re.fullmatch(r"VH2 READY ([0-9]{1,5}) ([0-9]{1,4})(?: (CONTROL_SPEED_PD|CONTROL_SPEED_PD_CHECK|CONTROL_AUTO_SPEED|CONTROL_AUTO_SPEED_CHECK|CONTROL_AUTO_SPEED_GS(?:_TEST(?:_YAW(?:_ANGLE)?)?)?(?:_CHECK)?))?( ESC(?:_ONLY|_LEAD)?)?( GEARS)?( BRAKE)?", line)
             if not match or not 1 <= int(match[1]) <= 10000 or not 100 <= int(match[2]) <= 300:
                 self._drop_connection("不是兼容的遥控服务，请检查板端程序和端口")
                 return
             self.power_spin.setMaximum(int(match[1]))
             self._service = match[3] or ""
             self.gears.supported = bool(match[5])
+            self._brake_supported = bool(match[6])
             self._esc_only = match[4] == " ESC_ONLY"
             self._esc_lead = match[4] == " ESC_LEAD"
             if self._service:
@@ -1196,7 +1204,7 @@ class TeleopPanel(QGroupBox):
                 f"板端已确认目标{values[0]/1000:.3f}m/s，PID={values[1:]}；PID将在停止测试后保存到小车。")
             self._send_drive(); self._refresh_controls()
             return
-        motor = re.fullmatch(r"MOTOR ([0-9]{1,18}) (-?[0-9]{1,5}) (-?[0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5}) ([01234]) ([01]) ([0-9]{1,9}) (-?[0-9]{1,5}) (-?[0-9]{1,5}) (-?[0-9]{1,5}) (-?[0-9]{1,5})", line)
+        motor = re.fullmatch(r"MOTOR ([0-9]{1,18}) (-?[0-9]{1,5}) (-?[0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5}) ([012345]) ([01]) ([0-9]{1,9}) (-?[0-9]{1,5}) (-?[0-9]{1,5}) (-?[0-9]{1,5}) (-?[0-9]{1,5})", line)
         if motor and self._service:
             seq, left, right, lcap, rcap, mode, powered, age, lt, rt, lm, rm = map(int, motor.groups())
             if seq < self._motor_seq:
@@ -1228,7 +1236,7 @@ class TeleopPanel(QGroupBox):
                 self._refresh_controls()
             self._motor_stamp = now - min(age / 1000.0 + now - self._motor_pending_at, 999)
             self._board_mode = mode
-            self._motor_text = f"板端指令PWM：左 {left:+d} / 右 {right:+d} · " + ("停车", "手动", "巡航", "独立速度环", "转向测试")[mode]
+            self._motor_text = f"板端指令PWM：左 {left:+d} / 右 {right:+d} · " + ("停车", "手动", "巡航", "独立速度环", "转向测试", "制动中")[mode]
             self._motor_text += f"\n轮速m/s：目标左{lt / 1000:+.3f}/右{rt / 1000:+.3f} · 实测左{lm / 1000:+.3f}/右{rm / 1000:+.3f}"
             if not powered:
                 self._motor_text += " · 只联调（实际PWM=0）"
@@ -1263,7 +1271,17 @@ class TeleopPanel(QGroupBox):
             if self._active_cruise and self._service.startswith("CONTROL_AUTO_SPEED"):
                 self.status_label.setText("板端自主巡航已启动；上位机仅观察，网络延迟不参与控制")
             self._refresh_controls()
+        elif line == "STOPPING" and self._brake_supported:
+            self._armed = self._arming = False
+            self._disarming = self._brake_pending = True
+            if not self._deadline:
+                self._deadline = now + self.BRAKE_TIMEOUT_SECONDS
+            self.status_label.setText("正在制动，等待两轮停稳后失能…")
+            self._refresh_controls()
         elif line == "DISARMED":
+            if self._brake_pending:
+                self.status_label.setText("板端已完成停车流程并停用；请重新启用")
+            self._brake_pending = False
             self._pending_cruise = ""
             self._esc_test_active = False
             if self._active_yaw_test and self.yaw_test_dialog is not None:
@@ -1296,6 +1314,7 @@ class TeleopPanel(QGroupBox):
                 if self._armed and seq >= self._arm_first_seq:
                     self._last_ack = now
         elif line.startswith("STOPPED "):
+            self._brake_pending = False
             self._pending_cruise = ""
             self._esc_test_active = False
             self._armed = self._arming = self._disarming = False
@@ -1308,13 +1327,14 @@ class TeleopPanel(QGroupBox):
                       "disarmed": "巡航已停用" if self._active_cruise else "遥控已停用",
                       "vision": "视觉无效或过期",
                       "imu": "IMU无效或过期", "encoder": "编码器异常",
-                      "period": "控制周期超限", "control_io": "控制设备读取失败",
+                      "period": "控制周期超限", "stop_timeout": "制动超时，已撤销输出，未确认停稳", "control_io": "控制设备读取失败",
                       "control_not_ready": "控制尚未就绪", "gyro_direction": "Z轴方向未确认",
                       "config": "控制参数非法", "pressure": "负压已关闭，预启动已取消",
                       "gear_unsaved": "板端仍使用旧的档位启动规则，请更新板端程序",
                       "gear_changed": "确认后参数或保存目标已变化，请重新确认"}.get(line[8:], line[8:])
-            print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] 板端已停车：{detail}", flush=True)
-            self._board_stop_text = f"板端已停车：{detail}；请检查后重新启用"
+            stopped_text = "板端已撤销输出" if line == "STOPPED stop_timeout" else "板端已停车"
+            print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [teleop] {stopped_text}：{detail}", flush=True)
+            self._board_stop_text = f"{stopped_text}：{detail}；请检查后重新启用"
             self.status_label.setText(self._board_stop_text)
             if self.speed_test_dialog is not None:
                 self.speed_test_dialog.status_label.setText(self.status_label.text())
@@ -1390,10 +1410,10 @@ class TeleopPanel(QGroupBox):
         if self._closed:
             return False
         kind = event.type()
-        # 急停独立于两轮ARM状态，覆盖仅开负压及尚未收到开启确认的情况。
+        # 按键停车独立于两轮ARM状态，覆盖仅开负压及尚未收到开启确认的情况。
         if self._ready and kind in (QEvent.KeyPress, QEvent.KeyRelease) and event.key() in (Qt.Key_Space, Qt.Key_Escape):
             if kind == QEvent.KeyPress and not event.isAutoRepeat():
-                self.disarm("已急停，请重新启用", force=True)
+                self.disarm("已请求停车，请重新启用", force=True, brake=True)
             return True  # 松键也拦截，避免焦点开关在急停后被空格重新勾选。
         if self._esc_test_active and kind in (QEvent.Close, QEvent.Hide, QEvent.WindowStateChange) and watched in (self._main_window, self.esc_test_dialog):
             if kind != QEvent.WindowStateChange or watched.isMinimized():

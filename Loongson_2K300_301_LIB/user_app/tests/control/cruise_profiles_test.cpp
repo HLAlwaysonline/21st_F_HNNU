@@ -130,6 +130,7 @@ int main(int argc, char** argv)
         const auto& c = profiles.current.control;
         switch (request.action)
         {
+        case teleop::CruiseAction::QuickStop: return session.quick_stop(ns());
         case teleop::CruiseAction::Stop: session.stop(); return nullptr;
         case teleop::CruiseAction::Check: return session.fault(ns());
         case teleop::CruiseAction::Heartbeat: return session.heartbeat();
@@ -185,7 +186,7 @@ int main(int argc, char** argv)
             return result;
         };
         const auto send_text = [&](std::string text) { assert(send(fd, text.data(), text.size(), MSG_NOSIGNAL) == ssize_t(text.size())); };
-        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK ESC_LEAD GEARS");
+        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK ESC_LEAD GEARS BRAKE");
         assert(line().find("ESC_PWM ") == 0);
         send_text("GET_GEARS\n"); assert(line().find("GEARS 2 ") == 0); assert(line().find("GEAR_VALUES 2 ") == 0);
         send_text("ARM_SAVED 999\n");

@@ -134,6 +134,9 @@ class FakeBoard:
                 self.send("MANUAL_ARMED " + " ".join(line.split()[1:]) + "\n")
             elif line.startswith("ARM "):
                 self.send("ERROR syntax\n")
+            elif line == "BRAKE":
+                self.motor_mode = 5
+                self.send("STOPPING\n")
             elif line == "DISARM" and self.send_disarm:
                 self.cruise_timer.stop(); self.cruise_reply = ""
                 self.motor_mode = self.motor_left = self.motor_right = 0
@@ -693,6 +696,38 @@ class TeleopPanelTests(unittest.TestCase):
         self.assertEqual(self.board.drives()[-1][1:], (-600, 600))
         self.release(Qt.Key_A)
         self.assertEqual(self.board.drives()[-1][1:], (0, 0))
+
+    def test_space_and_escape_wait_for_braking_and_show_mode_five(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_AUTO_SPEED BRAKE\n"
+        self.arm()
+        self.press(Qt.Key_W)
+        self.press(Qt.Key_Space)
+        self.wait_for(lambda: "BRAKE" in self.board.lines and self.panel._disarming)
+        self.assertNotIn("DISARM", self.board.lines)
+        before = len(self.board.drives())
+        deadline = self.panel._deadline
+        self.press(Qt.Key_Escape)
+        QTest.qWait(120)
+        self.assertEqual(self.board.lines.count("BRAKE"), 1)
+        self.assertEqual(len(self.board.drives()), before)
+        self.assertEqual(self.panel._deadline, deadline)
+        self.assertEqual(self.panel._board_mode, 5)
+        self.assertIn("制动中", self.panel.motor_label.text())
+        self.assertFalse(self.panel.arm_button.isEnabled())
+        self.board.send("DISARMED\n")
+        self.wait_for(lambda: not self.panel._disarming)
+        self.assertFalse(self.panel._armed)
+        self.assertIn("完成停车流程", self.panel.status_label.text())
+
+    def test_escape_requests_brake_and_timeout_does_not_claim_standstill(self):
+        self.board.banner = b"VH2 READY 2500 300 CONTROL_AUTO_SPEED BRAKE\n"
+        self.arm()
+        self.press(Qt.Key_Escape)
+        self.wait_for(lambda: "BRAKE" in self.board.lines)
+        self.board.send("STOPPED stop_timeout\n")
+        self.wait_for(lambda: not self.panel._disarming)
+        self.assertIn("未确认停稳", self.panel.status_label.text())
+        self.assertFalse(self.panel._armed)
 
     def test_emergency_stop_clears_keys_and_rearm_starts_zero(self):
         self.arm()

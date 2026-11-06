@@ -134,7 +134,7 @@ class ControlServer
             if (output_) output_(0, 0);
             while (running_.load())
             {
-                if (local_start_ && local_start_() && !armed_ && !cruise_active_ && profiles_.read)
+                if (local_start_ && local_start_() && !armed_ && !cruise_active_ && !stopping_ && profiles_.read)
                 {
                     const auto p = profiles_.read();
                     if (cruise::profile_valid(p.current))
@@ -202,7 +202,7 @@ class ControlServer
 
         void neutral(bool keep_pressure = false)
         {
-            pressure_wait_ = false;
+            pressure_wait_ = stopping_ = false;
             cruise_reply_.clear();
             if (!keep_pressure) reset_esc();
             if (cruise_) cruise_(ControlRequest(CruiseAction::Stop));
@@ -246,8 +246,8 @@ class ControlServer
 
         void disconnect()
         {
-            if (!cruise_active_) neutral();
-            else reset_esc(); // 电调独立回默认值，不改变自主巡航的断连规则。
+            if (!cruise_active_ && !stopping_) neutral();
+            else if (!stopping_) reset_esc(); // 电调独立回默认值，不改变自主巡航的断连规则。
             if (client_ >= 0) close(client_);
             client_ = -1;
             incoming_.clear();
@@ -258,7 +258,7 @@ class ControlServer
 
         void fail(const char* reason)
         {
-            if (!cruise_active_) neutral();
+            if (!cruise_active_ && !stopping_) neutral();
             const std::string message = std::string("ERROR ") + reason + "\n";
             // 非阻塞回告错误并断开；自主巡航的观察连接错误不改变底盘运行。
             if (client_ >= 0) send(client_, message.data(), message.size(), MSG_NOSIGNAL);
@@ -267,6 +267,17 @@ class ControlServer
 
         void check_watchdogs()
         {
+            if (stopping_)
+            {
+                const char* reason = cruise_(ControlRequest(CruiseAction::Check));
+                if (reason || read_motor_().mode == cruise::MotorMode::Stopped)
+                {
+                    neutral(); // 停稳/失败后才关闭负压，释放显示和所有输出。
+                    stopped_reason_ = reason ? reason : "disarmed";
+                    outgoing_ += reason ? std::string("STOPPED ") + reason + "\n" : "DISARMED\n";
+                }
+                return;
+            }
             if (pressure_wait_)
             {
                 if (now_ms() < pressure_ready_ms_) return;
@@ -314,8 +325,9 @@ class ControlServer
                 outgoing_.insert(outgoing_.size() - 1, cruise_ ? " ESC_LEAD" : !output_ ? " ESC_ONLY" : " ESC");
             if (profiles_.read && profiles_.write)
                 outgoing_.insert(outgoing_.find('\n'), " GEARS");
+            if (cruise_ && read_motor_) outgoing_.insert(outgoing_.find('\n'), " BRAKE");
             last_sequence_ = 0;
-            if (!cruise_active_) neutral();
+            if (!cruise_active_ && !stopping_) neutral();
             else if (esc_.read && esc_.write) outgoing_ += esc_status();
         }
 
@@ -347,6 +359,27 @@ class ControlServer
 
         void command(const std::string& line)
         {
+            // 制动期间只允许查询、重复停车或立即失能；旧运动指令不能取消制动。
+            if (stopping_ && line != "DISARM" && line != "BRAKE" && line.compare(0, 4, "GET_") != 0)
+            { outgoing_ += "STOPPING\n"; return; }
+            if (line == "BRAKE" && cruise_ && read_motor_)
+            {
+                if (stopping_) { outgoing_ += "STOPPING\n"; return; }
+                pressure_wait_ = false; cruise_reply_.clear();
+                const char* reason = cruise_(ControlRequest(CruiseAction::QuickStop));
+                if (reason)
+                {
+                    neutral(); stopped_reason_ = reason;
+                    outgoing_ += std::string("STOPPED ") + reason + "\n";
+                }
+                else
+                {
+                    armed_ = cruise_active_ = test_active_ = angle_active_ = false;
+                    stopping_ = true;
+                    outgoing_ += "STOPPING\n";
+                }
+                return;
+            }
             if (profiles_.read && profiles_.write && (line == "GET_GEARS" ||
                 line.compare(0, 5, "GEAR_") == 0 || line.compare(0, 14, "SET_TUNING_REV") == 0))
             {
@@ -685,6 +718,7 @@ class ControlServer
         std::int64_t pressure_ready_ms_ = 0;
         ControlRequest pending_cruise_{CruiseAction::Arm};
         std::string cruise_reply_;
+        bool stopping_ = false;
         bool armed_ = false;
         bool cruise_active_ = false;
         bool test_active_ = false; // 独立轮速调试需要心跳，断连即停车，不依赖摄像头。
