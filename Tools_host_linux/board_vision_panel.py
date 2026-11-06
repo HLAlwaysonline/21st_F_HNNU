@@ -172,19 +172,19 @@ class BoardVisionDialog(QDialog):
         self.bottom = self._spin(0, 93, 27)
         self.width = self._spin(1, 160, 6)
         self.shift = self._spin(1, 160, 18)
-        self.lookahead = self._spin(10, 36, 36)
+        self.lookahead = self._spin(18, 36, 36)
         self.lookahead.setReadOnly(True)
         self.lookahead.setButtonSymbols(QSpinBox.NoButtons)
         self.threshold.setToolTip("固定二值化阈值；开启大津法时使用板端自动计算值")
         self.bottom.setToolTip("仍采集160×120；裁切后默认保留160×68。画面顶部为第0行，前瞻及结果行号按裁切后的画面显示。")
         self.width.setToolTip("允许跟踪的连续白色区域最小宽度，单位为原始图像像素")
         self.shift.setToolTip("相邻扫描行的白色区域中心最大位移，单位为像素")
-        self.lookahead.setToolTip("板端自动前瞻：裁切后y=18～36；仅当设置的目标速度大于2.0m/s时，普通巡航才随实测车速最多远看到10行。从顶部第0行开始，越大越近。急弯或远端不足时靠近36行，看远逐帧恢复；这里只读显示实际选中行。完整中线不受前瞻行截断。")
+        self.lookahead.setToolTip("板端按道路形状自动选择前瞻：裁切后y=18～36，不随车速外扩。从顶部第0行开始，越大越近。急弯或远端不足时靠近36行，看远逐帧恢复；这里只读显示实际选中行。完整中线不受前瞻行截断。")
         self.auto.toggled.connect(lambda checked: self.threshold.setEnabled(not checked))
         self.threshold.setEnabled(not self.auto.isChecked())
         basic_items = (("固定阈值", self.threshold), ("底部跳过行数", self.bottom),
                        ("最小白色宽度", self.width), ("每行最大位移", self.shift),
-                       ("动态前瞻 y（裁切后10～36）", self.lookahead))
+                       ("动态前瞻 y（裁切后18～36）", self.lookahead))
         for index, (title, widget) in enumerate(basic_items):
             pair = QHBoxLayout()
             pair.setSpacing(5)
@@ -610,7 +610,7 @@ class BoardVisionDialog(QDialog):
                 return
             if version != 5:
                 return
-            if not 35 <= target <= 61:
+            if not 43 <= target <= 61:
                 return
             self.lookahead.setValue(target - 25)
             if valid:

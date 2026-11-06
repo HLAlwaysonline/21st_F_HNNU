@@ -4217,3 +4217,30 @@ ponytail full/review：Lean already. Ship. 复用原控件、参数编码与档�
 旧协议拒绝）；修正板端菜单保留后6项真实档位集成检查复验通过。
 本机控制器/参数文件/档位与按键菜单检查通过，完整LoongArch main和mpu6050_check构建通过。
 未部署板端、未启动电机，未验证板端耗时、波形或实车效果。
+
+## 2026-11-06：删除随速度外扩的前瞻
+
+用户要求删除“根据速度变化外扩前瞻行”。删除`lookahead_speed_mps()`、
+0.7m/s基准、每m/s外扩行数、8行上限、100ms速度滤波与跨帧速度状态，
+同时删除`vision.cpp → MainPathProcessor::update → AdaptiveLookahead::select`
+上的速度参数传递；不保留关闭开关或空用参数。
+
+普通前瞻只按原图43/61行的中线横移选择43～61（裁切后18～36），
+近看立即生效、远看每帧最多恢复1行；近端回退仍从帧前十字状态重新核验，
+保留十字等待、未知角点、黑/无效像素和丢线保护。环岛及目标板路径不变，
+控制PID、视觉比例、目标速度和电机启停不变。
+上位机同步只读范围、提示及PATH接收边界；V5协议和已有动态策略保存格式不变。
+
+重新核对理工`ZouMaGuanBei/project/src/find_road.cpp`的`find_curve_all()`、
+`find_curve_from_left/right()`及`start.cpp`中的调用：参考按
+`far_num * speed_true / mid_speed`选择重采样中线点。本车按用户要求取消速度外扩，
+保留按图像道路形状选行；这是有意差异，不宣称与参考的速度前瞻一致。
+GitHub检索的动态前瞻示例为`0Leeeezy0/20th_smart_vision`，此次删除复用本车既有形状策略，
+不引入外部实现或依赖。
+
+ponytail full/review：移除速度分支后，十字目标与普通目标合一，删除重复目标赋值和参数；
+保留一个可运行前瞻检查及现有引导、十字、上位机检查。
+验证产物获用户授权保存至`/home/hl/05_AI/01_codex/03_Data/2026-11-06_remove-speed-lookahead/`。
+验证：前瞻、路径引导、十字保护3组本机ASan/UBSan检查通过，16项上位机检查通过；
+完整LoongArch main与mpu6050_check交叉编译通过。ponytail-review复查无额外精简项。
+未部署板端、未启动电机，未验证板端耗时或实车效果。
