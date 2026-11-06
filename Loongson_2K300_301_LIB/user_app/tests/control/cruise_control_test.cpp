@@ -78,6 +78,17 @@ int main()
         assert(out.target_yaw_dps == side * 600); // 原360上限以上、720以内的目标完整保留。
     }
 
+    Config gain_config = config; gain_config.vision_gain = 20;
+    assert(valid_config(gain_config));
+    Controller gain_controller(gain_config);
+    in = fresh(now); in.deviation_px = 10; in.gyro_z_dps = 99;
+    out = gain_controller.step(in, now);
+    assert(out.target_yaw_dps == 200); // 目标比例换算不取陀螺仪反馈。
+    in = fresh(now + 5000000); in.deviation_px = -40;
+    assert(gain_controller.step(in, now + 5000000).target_yaw_dps == -720);
+    for (double gain : {0., -1., 20.01, std::numeric_limits<double>::quiet_NaN()})
+    { gain_config.vision_gain = gain; assert(!valid_config(gain_config)); }
+
     Controller turning(config);
     in = fresh(now); in.deviation_px = 10;
     out = turning.step(in, now);

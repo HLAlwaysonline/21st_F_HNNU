@@ -19,14 +19,14 @@ class CruiseGears:
         self.deadline = self.query_at = 0.0
         self._header = None
         self.cached = {}  # 电脑保存已读取/标定过的完整档位，板端文件为权威来源。
-        self.save_button = QPushButton("保存当前非视觉参数到此档")
+        self.save_button = QPushButton("保存当前控制参数到此档")
         self.add_button = QPushButton("新增档位")
         self.label = QLabel("连接支持档位的新版板端后可标定；默认5档均待标定。")
         self.label.setWordWrap(True)
         self.save_button.clicked.connect(lambda: self.request("save"))
         self.add_button.clicked.connect(lambda: self.request("add"))
         panel.gear_combo.activated.connect(lambda _index: self.request("select"))
-        panel.gear_combo.setToolTip("选择已标定档位会恢复该档全部非视觉参数；待标定档保留当前参数。点击保存才覆盖此档，启动无需先保存。")
+        panel.gear_combo.setToolTip("选择已标定档位会恢复该档全部控制参数；待标定档保留当前参数。点击保存才覆盖此档，启动无需先保存。")
 
     def reset(self):
         self.panel._cruise_after_sync = False
@@ -51,10 +51,10 @@ class CruiseGears:
     def valid_values(self, values):
         lower = [0, 0, 500, 0, 0, 0, 0, -36000, 0, 0, 1, 100, 500]
         upper = [5000, 1, 1000, 7000, 100000, 100000, 10000, 36000, 15000, 50000, 2000, 72000, 1000]
-        return (isinstance(values, (list, tuple)) and len(values) == 25
-                and all(type(v) is int for v in values) and self.panel._valid_tuning(values[:12])
-                and all(lo <= value <= hi for value, lo, hi in zip(values[12:], lower, upper))
-                and bool(values[16] or values[17]))
+        return (isinstance(values, (list, tuple)) and len(values) == 26
+                and all(type(v) is int for v in values) and self.panel._valid_tuning(values[:13])
+                and all(lo <= value <= hi for value, lo, hi in zip(values[13:], lower, upper))
+                and bool(values[17] or values[18]))
 
     def load_cache(self, saved):
         cached = saved.get("gears", {})
@@ -65,7 +65,7 @@ class CruiseGears:
         values = self.cached.get(str(selected))
         if values is not None:
             self.selected = selected
-            self.extra = list(values[12:])
+            self.extra = list(values[13:])
             self.values = tuple(values)
             with QSignalBlocker(self.panel.cruise_pressure_duty_spin):
                 self.panel.cruise_pressure_duty_spin.setValue(self.extra[2] / 100)
@@ -97,8 +97,8 @@ class CruiseGears:
 
     def apply(self, values):
         p = self.panel
-        p._set_tuning_values(values[:12])
-        self.extra = list(values[12:])
+        p._set_tuning_values(values[:13])
+        self.extra = list(values[13:])
         for widget, value in ((p.power_spin, self.extra[0]),
                               (p.cruise_pressure_duty_spin, self.extra[2] / 100),
                               (p.esc_test_dialog.duty_spin, self.extra[12] / 100)):
@@ -111,7 +111,7 @@ class CruiseGears:
             self.restore_dialog("speed")
         if p.yaw_test_dialog is not None:
             self.restore_dialog("angle")
-        p._board_tuning = tuple(values[:12])
+        p._board_tuning = tuple(values[:13])
         p._tuning_known = True
         p._tuning_dirty = p._save_failed = False
         p._tuning_inflight = None
@@ -206,18 +206,18 @@ class CruiseGears:
             if parts[0] == "GEARS":
                 revision, selected, matches, count = map(int, parts[2:6])
                 flags = list(map(int, parts[6:]))
-                if (parts[1] != "1" or revision < 1 or not 5 <= count <= 64 or len(flags) != count
+                if (parts[1] != "2" or revision < 1 or not 5 <= count <= 64 or len(flags) != count
                         or not 1 <= selected <= count or matches not in (0, 1) or any(v not in (0, 1) for v in flags)):
                     raise ValueError("档位列表非法")
                 self._header = (revision, selected, bool(matches), flags)
                 return
             revision = int(parts[2])
             values = tuple(map(int, parts[3:]))
-            if (parts[0] != "GEAR_VALUES" or parts[1] != "1" or not self.valid_values(values)
+            if (parts[0] != "GEAR_VALUES" or parts[1] != "2" or not self.valid_values(values)
                     or not self._header or revision != self._header[0]):
                 raise ValueError("档位参数非法")
         except (ValueError, IndexError):
-            p._drop_connection("板端档位响应非法，未应用参数")
+            p._drop_connection("板端档位版本或参数错误；请配套更新板端main和上位机")
             return
         previous_revision = self.revision
         previous_values = self.values
@@ -232,12 +232,12 @@ class CruiseGears:
         self.query_at = time.monotonic()
         self.values = values
         if operation == "update":
-            p._receive_tuning("TUNING_SAVED 1 " + " ".join(map(str, values[:12])))
+            p._receive_tuning("TUNING_SAVED 2 " + " ".join(map(str, values[:13])))
         elif not previous_revision and p._tuning_dirty and p._draft_board == p._endpoint():
-            p._board_tuning = values[:12]
+            p._board_tuning = values[:13]
             p._tuning_known = True
             p._tuning_deadline = 0.0
-            self.extra = list(values[12:])
+            self.extra = list(values[13:])
         elif (operation == "save" or operation == "select" and self.flags[self.selected - 1]
               or not previous_revision or (revision != previous_revision and not conflict
                   and operation not in ("error", "add", "select") and values != previous_values)):
@@ -245,8 +245,8 @@ class CruiseGears:
         if conflict:
             p.save_timer.stop()
             p._save_failed = True
-            p._board_tuning = values[:12]
-            p._tuning_dirty = p._tuning_values() != values[:12]
+            p._board_tuning = values[:13]
+            p._tuning_dirty = p._tuning_values() != values[:13]
             p._cruise_after_sync = False
             self.label.setText("车机已修改参数；电脑草稿保留。请核对后重新同步或保存。")
         elif operation != "error" and not (p._save_failed and operation == "get"):

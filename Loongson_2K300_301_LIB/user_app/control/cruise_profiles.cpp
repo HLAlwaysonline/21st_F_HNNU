@@ -23,18 +23,18 @@ bool profile_valid(const Profile& p)
         if (p.extra[i] < lower[i] || p.extra[i] > upper[i]) return false;
     return p.control.schedule.enabled && valid_config(p.control) && (p.extra[4] || p.extra[5]);
 }
-bool parse_profile(std::istream& input, Profile& profile)
+bool parse_profile(std::istream& input, Profile& profile, int version)
 {
     Profile candidate = profile;
     std::ostringstream core;
     long long value;
-    for (int i = 0; i < 12; ++i)
+    for (int i = 0; i < (version == 1 ? 12 : 13); ++i)
     {
         if (!(input >> value)) return false;
         core << value << ' ';
     }
     std::istringstream controls(core.str());
-    if (!parse_settings(controls, candidate.control)) return false;
+    if (!parse_settings(controls, candidate.control, version)) return false;
     for (int& item : candidate.extra)
     {
         if (!(input >> value) || value < -100000 || value > 100000) return false;
@@ -88,7 +88,7 @@ bool save_profiles(const std::string& path, const Profiles& p)
     if (!p.revision || !p.selected || p.selected > p.gears.size() || p.gears.size() > kMaxGears ||
         !profile_valid(p.current)) return false;
     std::ostringstream out;
-    out << "CRUISE_GEARS 1 " << p.revision << ' ' << p.selected << ' ' << p.gears.size() << '\n'
+    out << "CRUISE_GEARS 2 " << p.revision << ' ' << p.selected << ' ' << p.gears.size() << '\n'
         << profile_values(p.current) << '\n';
     for (const auto& gear : p.gears)
     {
@@ -105,7 +105,7 @@ bool load_profiles(const std::string& path, Profiles& p)
     Profiles candidate;
     std::string tag, line, extra;
     int version; long long revision, selected, count;
-    if (!(in >> tag >> version >> revision >> selected >> count) || tag != "CRUISE_GEARS" || version != 1 ||
+    if (!(in >> tag >> version >> revision >> selected >> count) || tag != "CRUISE_GEARS" || (version != 1 && version != 2) ||
         revision < 1 || selected < 1 || selected > count || count < 5 || count > static_cast<long long>(kMaxGears)) return false;
     std::getline(in, line);
     if (line.find_first_not_of(" \r\t") != std::string::npos) return false;
@@ -114,7 +114,7 @@ bool load_profiles(const std::string& path, Profiles& p)
     candidate.current = p.current; // 保留当前硬件方向等非调参值。
     if (!std::getline(in, line)) return false;
     std::istringstream current(line);
-    if (!parse_profile(current, candidate.current)) return false;
+    if (!parse_profile(current, candidate.current, version)) return false;
     candidate.gears.resize(static_cast<std::size_t>(count));
     for (auto& gear : candidate.gears)
     {
@@ -123,7 +123,7 @@ bool load_profiles(const std::string& path, Profiles& p)
         int calibrated;
         if (!(entry >> calibrated) || (calibrated != 0 && calibrated != 1)) return false;
         gear.values = p.current;
-        if (!parse_profile(entry, gear.values)) return false;
+        if (!parse_profile(entry, gear.values, version)) return false;
         gear.calibrated = calibrated != 0;
     }
     if (in >> extra) return false;
@@ -134,9 +134,9 @@ bool load_profiles(const std::string& path, Profiles& p)
 std::string profiles_reply(const Profiles& p)
 {
     std::ostringstream out;
-    out << "GEARS 1 " << p.revision << ' ' << p.selected << ' ' << selected_matches(p) << ' ' << p.gears.size();
+    out << "GEARS 2 " << p.revision << ' ' << p.selected << ' ' << selected_matches(p) << ' ' << p.gears.size();
     for (const auto& gear : p.gears) out << ' ' << gear.calibrated;
-    out << "\nGEAR_VALUES 1 " << p.revision << ' ' << profile_values(p.current) << '\n';
+    out << "\nGEAR_VALUES 2 " << p.revision << ' ' << profile_values(p.current) << '\n';
     return out.str();
 }
 }

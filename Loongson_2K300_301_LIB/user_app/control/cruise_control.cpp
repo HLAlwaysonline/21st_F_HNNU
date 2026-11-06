@@ -38,7 +38,7 @@ bool valid_config(const Config& c)
             c.left_limit > 0 && c.left_limit <= c.max_pwm &&
             c.right_limit > 0 && c.right_limit <= c.max_pwm &&
             std::isfinite(c.max_turn_mps) && c.max_turn_mps > 0 && c.max_turn_mps <= 7.0 &&
-            std::isfinite(c.vision_gain) && c.vision_gain > 0 && c.vision_gain <= 100 &&
+            std::isfinite(c.vision_gain) && c.vision_gain > 0 && c.vision_gain <= 20 &&
             std::isfinite(c.max_yaw_dps) && c.max_yaw_dps > 0 && c.max_yaw_dps <= 1000 &&
             valid_gains(c.turn) && c.turn.ki == 0 && std::abs(c.turn.kp) <= 150.0 && c.turn.kd <= 50.0 &&
             (!c.schedule.enabled || (c.turn.kp >= 0 && std::isfinite(c.schedule.kp_high) &&

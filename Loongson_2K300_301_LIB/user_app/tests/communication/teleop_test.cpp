@@ -403,7 +403,7 @@ int main(int argc, char** argv)
     {
         Client client(port_of(lead_listener)); hello(client);
         client.send_text("ARM_SAVED\n"); // 未开负压，保持直接启动。
-        assert(client.line().compare(0, 17, "SCHEDULE_ARMED 1 ") == 0 && starts.load() == 1);
+        assert(client.line().compare(0, 17, "SCHEDULE_ARMED 2 ") == 0 && starts.load() == 1);
         client.send_text("DISARM\n");
         assert(client.line() == esc_status(false, 500) && client.line() == "DISARMED");
         enable_pressure(client);
@@ -414,7 +414,7 @@ int main(int argc, char** argv)
         assert(starts.load() == 1 && esc_enabled.load() && esc_left.load() == 0 && esc_right.load() == 0);
         client.send_text("GET_ESC\n");
         assert(client.line() == esc_status(true, 600));
-        assert(client.line().compare(0, 17, "SCHEDULE_ARMED 1 ") == 0);
+        assert(client.line().compare(0, 17, "SCHEDULE_ARMED 2 ") == 0);
         assert(starts.load() == 2 && started_ms.load() - requested_ms >= 1000 && esc_enabled.load());
         client.send_text("DISARM\n");
         assert(client.line() == esc_status(false, 500) && client.line() == "DISARMED");

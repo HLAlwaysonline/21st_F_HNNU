@@ -17,13 +17,16 @@ std::string settings_values(const Config& c)
         << std::lround(c.turn.kd * 1000) << ' ' << std::lround(c.speed.kp) << ' '
         << std::lround(c.speed.ki) << ' ' << std::lround(c.speed.kd) << ' '
         << std::lround(c.schedule.kp_high * 100) << ' ' << std::lround(c.schedule.low_px * 100) << ' '
-        << std::lround(c.schedule.high_px * 100);
+        << std::lround(c.schedule.high_px * 100) << ' ' << std::lround(c.vision_gain * 100);
     return out.str();
 }
-bool parse_settings(std::istream& input, Config& config)
+bool parse_settings(std::istream& input, Config& config, int version)
 {
-    std::array<long long, 12> v{};
-    for (auto& value : v) if (!(input >> value) || value < 0 || value > 100000) return false;
+    if (version != 1 && version != 2) return false;
+    std::array<long long, 13> v{};
+    v[12] = 200; // V1没有视觉比例字段，迁移时使用原固定值2.0。
+    for (int i = 0; i < (version == 1 ? 12 : 13); ++i)
+        if (!(input >> v[i]) || v[i] < 0 || v[i] > 100000) return false;
     std::string extra;
     if (input >> extra) return false;
     Config candidate = config;
@@ -32,6 +35,7 @@ bool parse_settings(std::istream& input, Config& config)
     candidate.left_limit = static_cast<int>(v[3]); candidate.right_limit = static_cast<int>(v[4]);
     candidate.speed = {double(v[6]), double(v[7]), double(v[8])};
     candidate.schedule = {true, v[9] / 100.0, v[10] / 100.0, v[11] / 100.0};
+    candidate.vision_gain = v[12] / 100.0;
     if (!valid_config(candidate)) return false;
     config = candidate;
     return true;
@@ -60,12 +64,12 @@ bool load_settings(const std::string& path, Config& config)
     if (count < 0 || closed || data.size() > sizeof(bytes)) return false;
     std::istringstream input(data);
     std::string tag; int version = 0;
-    return bool(input >> tag >> version) && tag == "CRUISE_TUNING" && version == 1 && parse_settings(input, config);
+    return bool(input >> tag >> version) && tag == "CRUISE_TUNING" && parse_settings(input, config, version);
 }
 bool save_settings(const std::string& path, const Config& config)
 {
     if (path.empty() || !config.schedule.enabled || !valid_config(config)) return false;
-    return save_text(path, "CRUISE_TUNING 1 " + settings_values(config) + "\n");
+    return save_text(path, "CRUISE_TUNING 2 " + settings_values(config) + "\n");
 }
 bool save_text(const std::string& path, const std::string& data)
 {

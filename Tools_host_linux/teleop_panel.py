@@ -261,6 +261,15 @@ class TeleopPanel(QGroupBox):
             spin.setFixedWidth(90)
             spin.setToolTip("按控制视觉偏差绝对值连续插值；阈值沿用320像素控制标尺。要求大偏差P≥小偏差P，0≤E1<E2≤320。")
             schedule_row.addWidget(QLabel(title)); schedule_row.addWidget(spin)
+        self.vision_gain_spin = QDoubleSpinBox()
+        self.vision_gain_spin.setRange(0.01, 20.00)
+        self.vision_gain_spin.setDecimals(2)
+        self.vision_gain_spin.setValue(2.00)
+        self.vision_gain_spin.setSingleStep(0.10)
+        self.vision_gain_spin.setFixedWidth(90)
+        self.vision_gain_spin.setToolTip("目标角速度=视觉比例×控制偏差，再限幅±720°/s；范围0.01～20，默认2；停车修改，与档位一起保存。")
+        schedule_row.addWidget(QLabel("视觉比例"))
+        schedule_row.addWidget(self.vision_gain_spin)
         self.tuning_save_button = QPushButton("同步/重试保存")
         self.tuning_save_button.clicked.connect(self._retry_tuning_save)
         self.speed_test_button = QPushButton("独立速度环调试")
@@ -278,9 +287,9 @@ class TeleopPanel(QGroupBox):
             self.cruise_speed_spin, self.turn_speed_spin, self.turn_kp_spin,
             self.left_limit_spin, self.right_limit_spin, self.turn_kd_spin,
             self.speed_kp_spin, self.speed_ki_spin, self.speed_kd_spin,
-            self.turn_kp_high_spin, self.turn_e1_spin, self.turn_e2_spin,
+            self.turn_kp_high_spin, self.turn_e1_spin, self.turn_e2_spin, self.vision_gain_spin,
         )
-        self._tuning_scales = (1000, 1000, 100, 1, 1, 1000, 1, 1, 1, 100, 100, 100)
+        self._tuning_scales = (1000, 1000, 100, 1, 1, 1000, 1, 1, 1, 100, 100, 100, 100)
         self.save_timer = QTimer(self)
         self.save_timer.setSingleShot(True); self.save_timer.setInterval(500)
         self.save_timer.timeout.connect(self._save_tuning)
@@ -332,7 +341,7 @@ class TeleopPanel(QGroupBox):
         self.right_limit_spin.valueChanged.connect(self._pwm_edited)
         for spin in (self.speed_kp_spin, self.speed_ki_spin, self.speed_kd_spin):
             spin.valueChanged.connect(self._pwm_edited)
-        for spin in (self.turn_kp_high_spin, self.turn_e1_spin, self.turn_e2_spin):
+        for spin in (self.turn_kp_high_spin, self.turn_e1_spin, self.turn_e2_spin, self.vision_gain_spin):
             spin.valueChanged.connect(self._pwm_edited)
         self.power_spin.valueChanged.connect(self._cache_tuning)
         self._refresh_controls()
@@ -497,13 +506,13 @@ class TeleopPanel(QGroupBox):
 
     @staticmethod
     def _valid_tuning(values) -> bool:
-        return (isinstance(values, (list, tuple)) and len(values) == 12 and all(type(v) is int for v in values)
+        return (isinstance(values, (list, tuple)) and len(values) == 13 and all(type(v) is int for v in values)
                 and 1 <= values[0] <= 7000 and 1 <= values[1] <= 7000
                 and 0 <= values[2] <= values[9] <= 15000
                 and 1 <= values[3] <= 5000 and 1 <= values[4] <= 5000
                 and 0 <= values[5] <= 50000 and 0 <= values[6] <= 100000
                 and 0 <= values[7] <= 100000 and 0 <= values[8] <= 10000
-                and bool(values[6] or values[7]) and 0 <= values[10] < values[11] <= 32000)
+                and bool(values[6] or values[7]) and 0 <= values[10] < values[11] <= 32000 and 1 <= values[12] <= 2000)
 
     def _set_tuning_values(self, values) -> None:
         for spin, value, scale in zip(self._tuning_spins, values, self._tuning_scales):
@@ -513,7 +522,14 @@ class TeleopPanel(QGroupBox):
     def _load_tuning_cache(self) -> None:
         try:
             saved = json.loads(self.config_path.read_text())
-            if saved.get("version") != 1 or not self._valid_tuning(saved.get("values")):
+            if saved.get("version") == 1 and isinstance(saved.get("values"), list) and len(saved["values"]) == 12:
+                saved["values"].append(200)
+                cached = saved.get("gears", {})
+                if isinstance(cached, dict):
+                    saved["gears"] = {key: values[:12] + [200] + values[12:]
+                                      for key, values in cached.items() if isinstance(values, list) and len(values) == 25}
+                saved["version"] = 2
+            if saved.get("version") != 2 or not self._valid_tuning(saved.get("values")):
                 raise ValueError("参数格式或范围错误")
             self._set_tuning_values(saved["values"])
             self.host_edit.setText(str(saved.get("host", "")))
@@ -537,7 +553,7 @@ class TeleopPanel(QGroupBox):
             return False
         try:
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            data = json.dumps(dict(version=1, values=values, board=self._draft_board,
+            data = json.dumps(dict(version=2, values=values, board=self._draft_board,
                 host=self.host_edit.text().strip(), port=self.port_spin.value(),
                 manual_pwm=self.power_spin.value(), test_target_mps=self._test_target_mps,
                 pending=self._tuning_dirty, gears=self.gears.cached,
@@ -590,10 +606,10 @@ class TeleopPanel(QGroupBox):
             return
         try:
             values = tuple(map(int, parts[2:]))
-            if parts[1] != "1" or not self._valid_tuning(values):
+            if parts[1] != "2" or not self._valid_tuning(values):
                 raise ValueError()
         except (ValueError, IndexError):
-            self._drop_connection("板端控制参数格式或范围错误")
+            self._drop_connection("板端控制参数版本或范围错误；请配套更新板端main和上位机")
             return
         if parts[0] == "TUNING_SAVED":
             if self._tuning_inflight is None or values != self._tuning_inflight:
@@ -702,7 +718,7 @@ class TeleopPanel(QGroupBox):
         self.turn_speed_spin.setEnabled(editable)
         self.turn_kp_spin.setEnabled(editable)
         self.turn_kd_spin.setEnabled(editable)
-        for spin in (self.turn_kp_high_spin, self.turn_e1_spin, self.turn_e2_spin):
+        for spin in (self.turn_kp_high_spin, self.turn_e1_spin, self.turn_e2_spin, self.vision_gain_spin):
             spin.setEnabled(editable and (self._uses_schedule() or not self._ready))
         for spin in (self.speed_kp_spin, self.speed_ki_spin, self.speed_kd_spin):
             spin.setEnabled(editable)
@@ -1221,7 +1237,7 @@ class TeleopPanel(QGroupBox):
             self._refresh_controls()
             return
         cruise_arm = re.fullmatch(r"SPEED_ARMED ([0-9]{1,5}) ([0-9]{1,5}) (-?[0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,5}) ([0-9]{1,6}) ([0-9]{1,6}) ([0-9]{1,5})", line)
-        schedule_arm = re.fullmatch(r"SCHEDULE_ARMED 1 " + " ".join([r"([0-9]{1,6})"] * 12), line)
+        schedule_arm = re.fullmatch(r"SCHEDULE_ARMED 2 " + " ".join([r"([0-9]{1,6})"] * 13), line)
         manual_arm = re.fullmatch(r"MANUAL_ARMED ([0-9]{1,5}) ([0-9]{1,5})", line)
         if line == "ARMED" or cruise_arm or schedule_arm or manual_arm:
             if self._disarming:

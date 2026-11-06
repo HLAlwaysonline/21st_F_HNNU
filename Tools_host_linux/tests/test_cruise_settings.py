@@ -49,18 +49,41 @@ class CruiseSettingsTests(unittest.TestCase):
 
     def test_auto_save_confirm_and_host_restart(self):
         self.connect()
+        self.panel.vision_gain_spin.setValue(20)
         self.panel.turn_kp_high_spin.setValue(20)
         self.panel.turn_e1_spin.setValue(8)
         self.panel.turn_e2_spin.setValue(25)
         self.panel.speed_kp_spin.setValue(2500)
         self.wait(lambda:self.board.tuning_saves==1 and not self.panel._tuning_dirty)
-        self.assertEqual(self.board.tuning[9:],(2000,800,2500))
+        self.assertEqual(self.board.tuning[9:12],(2000,800,2500))
         self.assertEqual(self.board.tuning[6],2500)
+        self.assertEqual(self.board.tuning[12],2000)
         self.assertFalse(any(s.startswith("ARM") for s in self.board.lines))
         replacement=TeleopPanel(self.window,lambda:True,self.path)
         self.assertEqual(replacement._tuning_values(),self.panel._tuning_values())
         self.assertFalse(replacement._armed)
         replacement.shutdown()
+
+    def test_vision_gain_limits_and_old_cache_migration(self):
+        self.assertEqual(self.panel.vision_gain_spin.value(), 2)
+        self.panel.vision_gain_spin.setValue(21)
+        self.assertEqual(self.panel.vision_gain_spin.value(), 20)
+        values = list(self.panel._tuning_values())
+        for invalid in (0, -1, 2001):
+            values[12] = invalid
+            self.assertFalse(self.panel._valid_tuning(values))
+        old = list(self.board.tuning[:12])
+        extra = self.panel.gears.extra
+        self.path.write_text(json.dumps(dict(version=1, values=old, gears={"1": old + extra}, selected_gear=1)))
+        replacement = TeleopPanel(self.window, lambda: True, self.path)
+        self.assertEqual(replacement.vision_gain_spin.value(), 2)
+        self.assertEqual(replacement.gears.cached["1"], old + [200] + extra)
+        replacement.shutdown()
+
+    def test_old_board_protocol_is_rejected(self):
+        self.panel._receive_tuning("TUNING 1 " + " ".join(map(str, self.board.tuning[:12])))
+        self.assertFalse(self.panel._tuning_known)
+        self.assertIn("配套更新", self.panel.status_label.text())
 
     def test_persist_failure_is_not_success_and_can_retry(self):
         self.connect();self.board.save_error="persist"
@@ -86,7 +109,7 @@ class CruiseSettingsTests(unittest.TestCase):
         self.assertIn("非法",self.panel.tuning_label.text())
 
     def test_reconnect_reads_board_and_does_not_stop_running_cruise(self):
-        self.board.tuning=(500,600,400,1500,1200,2,2400,3600,0,1800,600,2400)
+        self.board.tuning=(500,600,400,1500,1200,2,2400,3600,0,1800,600,2400,200)
         self.board.motor_mode=2;self.board.target_mmps=500
         self.connect()
         self.assertEqual(self.panel._tuning_values(),self.board.tuning)
@@ -129,6 +152,7 @@ class RealSettingsServerTests(unittest.TestCase):
                         self.assertTrue(predicate(),panel.tuning_label.text()+panel.status_label.text())
                     wait(lambda:panel._tuning_known and panel._board_mode==0)
                     if restart==0:
+                        panel.vision_gain_spin.setValue(7.25)
                         panel.turn_kp_high_spin.setValue(17)
                         panel.turn_e1_spin.setValue(7);panel.turn_e2_spin.setValue(23)
                         panel.cruise_speed_spin.setValue(0.55)

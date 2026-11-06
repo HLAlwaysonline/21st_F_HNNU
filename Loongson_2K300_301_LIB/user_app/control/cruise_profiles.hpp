@@ -31,7 +31,7 @@ struct ProfileAccess
     std::function<const char*(ProfileAction, std::size_t, std::uint64_t, const Profile&)> write;
 };
 std::string profile_values(const Profile& profile);
-bool parse_profile(std::istream& input, Profile& profile);
+bool parse_profile(std::istream& input, Profile& profile, int version = 2);
 bool profile_valid(const Profile& profile);
 bool selected_matches(const Profiles& profiles);
 // 纯状态变更；由运行模块持有互斥锁，检查停车并提交到现有控制器。

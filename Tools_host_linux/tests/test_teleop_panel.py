@@ -33,7 +33,7 @@ class FakeBoard:
         self.motor_left = self.motor_right = self.motor_mode = 0
         self.left_limit = self.right_limit = 2500
         self.target_mmps = 0
-        self.tuning = (300,300,300,5000,5000,0,2000,4000,0,300,500,2000)
+        self.tuning = (300,300,300,5000,5000,0,2000,4000,0,300,500,2000,200)
         self.save_error = None
         self.tuning_saves = 0
         self.banner = b"VH2 READY 1600 300\n"
@@ -82,7 +82,7 @@ class FakeBoard:
                 self.left_limit, self.right_limit = fields[3:5]
                 self.target_mmps = fields[0]
                 self.motor_mode = 2
-            elif response.startswith("SCHEDULE_ARMED 1 "):
+            elif response.startswith("SCHEDULE_ARMED 2 "):
                 fields = list(map(int, response.split()[2:]))
                 self.left_limit, self.right_limit = fields[3:5]
                 self.target_mmps = fields[0]
@@ -114,16 +114,16 @@ class FakeBoard:
                     self.cruise_timer.stop(); self.cruise_reply = ""
                     self.send("STOPPED pressure\n")
             elif line == "GET_TUNING":
-                self.send("TUNING 1 " + " ".join(map(str,self.tuning)) + "\n")
+                self.send("TUNING 2 " + " ".join(map(str,self.tuning)) + "\n")
             elif line.startswith("SET_TUNING "):
                 if self.save_error:
                     self.send("TUNING_ERROR " + self.save_error + "\n")
                 else:
                     self.tuning = tuple(map(int,line.split()[1:]))
                     self.tuning_saves += 1
-                    self.send("TUNING_SAVED 1 " + " ".join(map(str,self.tuning)) + "\n")
+                    self.send("TUNING_SAVED 2 " + " ".join(map(str,self.tuning)) + "\n")
             elif line == "ARM_SAVED":
-                self.start_cruise("SCHEDULE_ARMED 1 " + " ".join(map(str,self.tuning)) + "\n")
+                self.start_cruise("SCHEDULE_ARMED 2 " + " ".join(map(str,self.tuning)) + "\n")
             elif line == "ARM" and self.send_arm:
                 self.send("ARMED\n")
             elif line.startswith("ARM_SPEED ") and self.send_arm:

@@ -78,6 +78,7 @@ class CruiseGearsTests(unittest.TestCase):
         p = self.panel
         self.assertEqual(p.gear_combo.count(), 5)
         self.assertTrue(p.cruise_start_button.isEnabled())  # 未标定档不限制合法参数启动。
+        p.vision_gain_spin.setValue(20)
         p.power_spin.setValue(1400)
         p.cruise_speed_spin.setValue(.42)
         p.cruise_pressure_check.setChecked(True)
@@ -108,7 +109,7 @@ class CruiseGearsTests(unittest.TestCase):
         self.assertEqual(p.gears.selected, 6)
         self.assertFalse(p.gears.matches)
         # 各字段均与1档不同，检查核心、负压、手动和两个测试窗口一起恢复。
-        second = (560, 400, 400, 4500, 4400, 25, 2500, 4500, 2, 500, 600, 2100,
+        second = (560, 400, 400, 4500, 4400, 25, 2500, 4500, 2, 500, 600, 2100, 725,
                   1800, 0, 750, 350, 2600, 4600, 4, 9000, 450, 6, 150, 4000, 800)
         p.gears.apply(second)
         expected_six = p.gears.capture()
@@ -116,7 +117,7 @@ class CruiseGearsTests(unittest.TestCase):
         self.request("save")
         p.gear_combo.setCurrentIndex(0)
         self.request("select")
-        self.assertEqual(p.gears.capture(), expected)  # 已标定档完整恢复所有25项设定。
+        self.assertEqual(p.gears.capture(), expected)  # 已标定档完整恢复所有26项设定。
         self.assertFalse(p._armed or p._arming)
         p.gear_combo.setCurrentIndex(5)
         self.request("select")
@@ -167,7 +168,7 @@ class CruiseGearsTests(unittest.TestCase):
         self.assertIn("草稿", p.gears.label.text())
         self.assertTrue(p._save_failed)
         self.request("save")
-        self.assertEqual(p.gears.values[12], 999)
+        self.assertEqual(p.gears.values[13], 999)
         self.assertTrue(p.gears.matches)
 
     def test_select_preserves_unsynced_draft_then_start_without_saving(self):
@@ -197,7 +198,7 @@ class CruiseGearsTests(unittest.TestCase):
         self.request("save")
         self.assertTrue(p.gears.flags[1])
         self.assertEqual(p.gears.values[0], 560)
-        self.assertEqual(p.gears.values[12], 1900)
+        self.assertEqual(p.gears.values[13], 1900)
 
     def test_invalid_parameters_and_cancel_pending_start(self):
         p = self.panel

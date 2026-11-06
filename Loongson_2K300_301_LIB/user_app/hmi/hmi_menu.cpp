@@ -16,7 +16,7 @@ const double steps[] = {.001, .01, .1, 1, 10, 100};
 std::vector<int> core(const cruise::Profile& p)
 {
     std::istringstream in(cruise::settings_values(p.control));
-    std::vector<int> result(12);
+    std::vector<int> result(13); // 编辑既有菜单字段时保留上位机设置的视觉比例。
     for (int& value : result) in >> value;
     return result;
 }

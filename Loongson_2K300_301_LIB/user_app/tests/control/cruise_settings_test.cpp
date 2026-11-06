@@ -68,11 +68,21 @@ int main(int argc, char** argv)
         const auto before = c.step(sample(now, 10-1e-5), now);
         const auto after = c.step(sample(now+5000000, 10+1e-5), now+5000000);
         assert(std::abs(before.turn_mps-after.turn_mps) < 1e-6);
+        config.vision_gain = 7.25;
         assert(cruise::save_settings(path, config));
         cruise::Config loaded; loaded.gyro_z_sign = -1;
         assert(cruise::load_settings(path, loaded) && loaded.gyro_z_sign == -1);
         assert(cruise::settings_values(loaded) == cruise::settings_values(config));
         const auto original = cruise::settings_values(config);
+        const auto legacy = original.substr(0, original.find_last_of(' '));
+        { std::ofstream f(path); f << "CRUISE_TUNING 1 " << legacy << '\n'; }
+        assert(cruise::load_settings(path, loaded) && loaded.vision_gain == 2);
+        assert(cruise::save_settings(path, config) && cruise::load_settings(path, loaded));
+        for (const auto gain : {"0", "-1", "2001"})
+        {
+            std::istringstream input(legacy + " " + gain);
+            assert(!cruise::parse_settings(input, loaded) && loaded.vision_gain == 7.25);
+        }
         for (const std::string& invalid : std::array<std::string,4>{{"300 300 300 5000 5000 0 2000 4000 0 200 500 2000",
               "300 300 300 5000 5000 0 2000 4000 0 300 2000 2000", "300 junk", original + " extra"}})
         {
@@ -80,7 +90,7 @@ int main(int argc, char** argv)
             assert(cruise::settings_values(loaded) == original);
         }
         assert(!cruise::save_settings(dir+"/missing/params", config));
-        { std::ofstream f(path); f << "CRUISE_TUNING 1 300 truncated\n"; }
+        { std::ofstream f(path); f << "CRUISE_TUNING 2 300 truncated\n"; }
         assert(!cruise::load_settings(path, loaded));
         unlink(path.c_str()); assert(cruise::load_settings(path, loaded));
     }
@@ -134,14 +144,14 @@ int main(int argc, char** argv)
     }
     else
     {
-        const std::string values="400 500 300 1200 900 1 2000 4000 0 1000 500 2000";
+        const std::string values="400 500 300 1200 900 1 2000 4000 0 1000 500 2000 2000";
         {
             Client client(port);client.send_text("SET_TUNING "+values+"\n");
-            assert(client.line()=="TUNING_SAVED 1 "+values);
+            assert(client.line()=="TUNING_SAVED 2 "+values);
             assert(left==0 && right==0); // 保存不启用输出。
-            client.send_text("ARM_SAVED\n");assert(client.line()=="SCHEDULE_ARMED 1 "+values);
+            client.send_text("ARM_SAVED\n");assert(client.line()=="SCHEDULE_ARMED 2 "+values);
             client.send_text("SET_TUNING "+values+"\n");assert(client.line()=="TUNING_ERROR busy");
-            client.send_text("GET_TUNING\n");assert(client.line()=="TUNING 1 "+values);
+            client.send_text("GET_TUNING\n");assert(client.line()=="TUNING 2 "+values);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         {

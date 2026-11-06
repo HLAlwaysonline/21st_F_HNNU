@@ -24,6 +24,7 @@ int main(int argc, char** argv)
     cruise::Profiles profiles;
     profiles.current.control.gyro_z_sign = -1;
     profiles.current.control.schedule.enabled = true;
+    profiles.current.control.vision_gain = 7.25;
     for (auto& gear : profiles.gears) gear.values = profiles.current;
     assert(cruise::load_profiles(path, profiles));
     if (!serve)
@@ -32,10 +33,11 @@ int main(int argc, char** argv)
         auto p = profiles.current;
         p.extra = {{1500, 1, 650, 250, 2200, 4400, 3, -9000, 350, 4, 120, 3000, 700}};
         p.control.target_mps = .45;
+        p.control.vision_gain = 20;
         std::istringstream input(cruise::profile_values(p));
         auto parsed = profiles.current;
         assert(cruise::parse_profile(input, parsed));
-        assert(parsed.extra == p.extra);
+        assert(parsed.extra == p.extra && parsed.control.vision_gain == 20);
         assert(!cruise::change_profiles(profiles, cruise::ProfileAction::Save, 1, 1, p));
         assert(cruise::selected_matches(profiles));
         assert(cruise::save_profiles(path, profiles));
@@ -43,6 +45,18 @@ int main(int argc, char** argv)
         assert(cruise::load_profiles(path, restored));
         assert(cruise::profiles_reply(restored) == cruise::profiles_reply(profiles));
         assert(restored.current.control.gyro_z_sign == -1);
+        assert(restored.current.control.vision_gain == 20);
+        // V1整档无视觉比例，全部按原固定2.0迁移，不能把手动PWM读成比例。
+        auto legacy = cruise::profile_values(p);
+        auto controls = cruise::settings_values(p.control);
+        const auto gain_start = controls.find_last_of(' ');
+        legacy.erase(gain_start, controls.size() - gain_start);
+        { std::ofstream out(path); out << "CRUISE_GEARS 1 2 1 5\n" << legacy << '\n';
+          for (int i = 0; i < 5; ++i) out << "1 " << legacy << '\n'; }
+        auto migrated = initial;
+        assert(cruise::load_profiles(path, migrated) && migrated.current.control.vision_gain == 2);
+        for (const auto& gear : migrated.gears)
+            assert(gear.values.control.vision_gain == 2 && gear.values.extra == p.extra);
         assert(std::string(cruise::change_profiles(profiles, cruise::ProfileAction::Select, 2, 1, p)) == "changed");
         assert(!cruise::change_profiles(profiles, cruise::ProfileAction::Select, 2, 2, p));
         assert(!cruise::selected_matches(profiles));
@@ -58,7 +72,7 @@ int main(int argc, char** argv)
         assert(cruise::selected_matches(profiles));
         assert(!cruise::save_profiles(path + "/missing", profiles));
         const auto before = cruise::profiles_reply(profiles);
-        { std::ofstream out(path); out << "CRUISE_GEARS 1 5 1 5\ntruncated\n"; }
+        { std::ofstream out(path); out << "CRUISE_GEARS 2 5 1 5\ntruncated\n"; }
         assert(!cruise::load_profiles(path, profiles));
         assert(before == cruise::profiles_reply(profiles));
         unlink(path.c_str()); profiles = initial;
@@ -102,6 +116,7 @@ int main(int argc, char** argv)
         for (int i = 0; i < 7; ++i) menu.key(hmi::Key::Down);
         menu.key(hmi::Key::Ok); // 旧草稿SAVE必须拒绝。
         assert(profiles.revision == revision + 1);
+        assert(profiles.current.control.vision_gain == 7.25);
         assert(menu.lines().back().find("changed") != std::string::npos);
     }
     const int listener = teleop::make_listener(0, INADDR_LOOPBACK); assert(listener >= 0);
@@ -172,7 +187,7 @@ int main(int argc, char** argv)
         const auto send_text = [&](std::string text) { assert(send(fd, text.data(), text.size(), MSG_NOSIGNAL) == ssize_t(text.size())); };
         assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK ESC_LEAD GEARS");
         assert(line().find("ESC_PWM ") == 0);
-        send_text("GET_GEARS\n"); assert(line().find("GEARS 1 ") == 0); assert(line().find("GEAR_VALUES 1 ") == 0);
+        send_text("GET_GEARS\n"); assert(line().find("GEARS 2 ") == 0); assert(line().find("GEAR_VALUES 2 ") == 0);
         send_text("ARM_SAVED 999\n");
         auto stale_start = line();
         if (stale_start.find("ESC_PWM ") == 0) stale_start = line(); // 停车同时回告负压已关闭。

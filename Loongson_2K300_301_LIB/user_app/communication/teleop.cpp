@@ -144,7 +144,7 @@ class ControlServer
                         {
                             ControlRequest request(CruiseAction::Arm); request.use_saved = true;
                             request.settings_revision = p.revision;
-                            start_cruise(request, "SCHEDULE_ARMED 1 " + cruise::settings_values(p.current.control) + "\n");
+                            start_cruise(request, "SCHEDULE_ARMED 2 " + cruise::settings_values(p.current.control) + "\n");
                         }
                     }
                 }
@@ -472,7 +472,7 @@ class ControlServer
             }
             if (read_settings_ && write_settings_ && line == "GET_TUNING")
             {
-                outgoing_ += "TUNING 1 " + cruise::settings_values(read_settings_()) + "\n";
+                outgoing_ += "TUNING 2 " + cruise::settings_values(read_settings_()) + "\n";
                 return;
             }
             if (read_settings_ && write_settings_ && line.compare(0, 10, "SET_TUNING") == 0)
@@ -486,7 +486,7 @@ class ControlServer
                 { outgoing_ += "TUNING_ERROR config\n"; return; }
                 if (const char* reason = write_settings_(setting))
                     outgoing_ += std::string("TUNING_ERROR ") + reason + "\n";
-                else outgoing_ += "TUNING_SAVED 1 " + cruise::settings_values(read_settings_()) + "\n";
+                else outgoing_ += "TUNING_SAVED 2 " + cruise::settings_values(read_settings_()) + "\n";
                 return;
             }
             if (read_settings_ && write_settings_ && line.compare(0, 9, "ARM_SAVED") == 0)
@@ -500,7 +500,7 @@ class ControlServer
                 { outgoing_ += "TUNING_ERROR config\n"; return; }
                 neutral(true); // 只停止底盘，保留用户已开启的负压。
                 if (!camera_ready()) { neutral(); outgoing_ += "STOPPED camera_unavailable\n"; return; }
-                start_cruise(setting, "SCHEDULE_ARMED 1 " + cruise::settings_values(read_settings_()) + "\n");
+                start_cruise(setting, "SCHEDULE_ARMED 2 " + cruise::settings_values(read_settings_()) + "\n");
                 return;
             }
             if (line.compare(0, 9, "GET_MOTOR") == 0 && read_motor_)
