@@ -8,6 +8,7 @@
 #include "cruise_diagnostic.hpp"
 #include <cstdlib>
 #include "motor_output.hpp"
+#include "tail_lights.hpp"
 #include "esc_pwm.hpp"
 #include "mpu6050.hpp"
 #include "vision.hpp"
@@ -96,6 +97,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
 
     // 所有 SDK 资源先串行创建，摄像头结束且控制线程退出后才析构，避免注册表竞争。
     car::MotorOutput motors;
+    car::TailLights tail_lights;
     car::EscPwm esc;
     ls_encoder_pwm left_encoder(BOARD_LEFT_ENCODER_PULSE_PIN, BOARD_LEFT_ENCODER_DIR_PIN);
     ls_encoder_pwm right_encoder(BOARD_RIGHT_ENCODER_PULSE_PIN, BOARD_RIGHT_ENCODER_DIR_PIN);
@@ -120,7 +122,12 @@ bool run_with_vision(bool drive, int gyro_z_sign)
               << "%，开启默认" << board::kEscPwmDutyStart / 100.0 << "%；只联调模式也输出电调信号。\n" << std::flush;
 
     std::mutex mutex;
-    RemoteSession session(config, drive, [&](int left, int right) { motors.set(left, right); });
+    // GPIO23与电机方向脚共用输出寄存器，跨线程写入必须串行。
+    std::mutex output_mutex;
+    RemoteSession session(config, drive, [&](int left, int right) {
+        std::lock_guard<std::mutex> lock(output_mutex);
+        motors.set(left, right);
+    });
     vofa::Server vofa_server([&] { return session.motor_state(now_ns()); });
     if (vofa_server.start())
         std::cout << "[VOFA] TCP " << vofa::kPort << "，JustFloat 8通道，只读观察，周期请求5ms。\n";
@@ -288,6 +295,13 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     const bool period_ok=period_us<=static_cast<long long>(kControlSampleTimeoutNs/1000) &&
                         Clock::now()-tick<=std::chrono::nanoseconds(kControlSampleTimeoutNs);
                     current.output = session.step(input, now_ns(), period_ok);
+                    {
+                        const auto state = session.motor_state(now_ns());
+                        std::lock_guard<std::mutex> lock(output_mutex);
+                        tail_lights.update(state.mode == MotorMode::Cruise &&
+                            state.control_age_ms < kControlSampleTimeoutNs / 1000000,
+                            current.output.deviation_px);
+                    }
                     const auto finished = Clock::now();
                     if(diagnostic_on) {
                         trace.status=int(current.output.status);trace.read_mask|=8;
@@ -331,6 +345,8 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                 std::cerr << "[巡航] 已停车：" << error.what() << '\n';
             }
             session.stop();
+            std::lock_guard<std::mutex> lock(output_mutex);
+            tail_lights.update(false, 0);
         });
         network = std::thread([&] {
             try
