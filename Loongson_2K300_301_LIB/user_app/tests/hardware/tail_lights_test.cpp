@@ -48,20 +48,23 @@ int main()
         check(false, false);
         lights.update(false, 30); check(false, false);
         lights.update(true, 0); check(true, false);
-        lights.update(true, 4.9); check(true, false);
-        lights.update(true, 5); check(true, true);
-        lights.update(true, 4); check(true, true);
-        lights.update(true, 3); check(true, false);
-        lights.update(true, -5); check(true, true);
-        lights.update(false, -10); check(false, false);
-        lights.update(true, -4); check(true, false); // 重启不保留旧弯道状态。
+        lights.update(true, 14.999); check(true, false);
+        lights.update(true, 15); check(true, false);
+        lights.update(true, 15.001); check(true, true);
+        lights.update(true, 15); check(true, false); // 亮过后回到15也必须灭。
+        lights.update(true, -15); check(true, false);
+        lights.update(true, -15.001); check(true, true);
+        lights.update(true, -14.999); check(true, false);
+        lights.update(true, -20); check(true, true);
+        lights.update(false, -20); check(false, false);
+        lights.update(true, -15); check(true, false); // 重启不保留旧弯道状态。
         lights.update(true, -20); check(true, true);
         lights.update(true, std::numeric_limits<double>::quiet_NaN()); check(true, false);
         lights.update(true, std::numeric_limits<double>::infinity()); check(true, false);
-        lights.update(true, 10); check(true, true);
+        lights.update(true, 20); check(true, true);
     }
     check(false, false); // 退出时所有灯熄灭，GPIO保持输出高。
     for (std::size_t i = 0; i < gpio.size(); ++i)
         assert(((gpio[i] ^ original[i]) & ~allowed[i]) == 0); // 电机/编码器等相邻位保持。
-    std::cout << "PASS: active-low pins 76/83/24/23, cruise, both curves, hysteresis, stop, restart, NaN, cleanup and GPIO isolation\n";
+    std::cout << "PASS: active-low pins 76/83/24/23, strict absolute deviation >15, both signs and boundaries, stop, restart, NaN, cleanup and GPIO isolation\n";
 }

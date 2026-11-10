@@ -24,7 +24,7 @@ void TailLights::update(bool cruising, double deviation_px)
 {
     const double deviation = std::abs(deviation_px);
     const bool curve = cruising && std::isfinite(deviation) &&
-        (curve_ ? deviation > kCurveLightOffPx : deviation >= kCurveLightOnPx);
+        deviation > kCurveLightThresholdPx;
     // 只在状态改变时写入，避免每5ms重复操作GPIO。
     if (cruising != cruising_)
         for (std::size_t i = 0; i < 2; ++i)

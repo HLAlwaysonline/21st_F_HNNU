@@ -7,9 +7,8 @@
 
 namespace car
 {
-// 灯光触发初值，使用现有控制偏差标尺；不是完整弯道分类，待实车标定。
-constexpr double kCurveLightOnPx = 5.0;
-constexpr double kCurveLightOffPx = 3.0;
+// 用户指定：控制偏差绝对值严格大于15像素时亮，等于或小于15时灭。
+constexpr double kCurveLightThresholdPx = 15.0;
 
 // 运行层串行调用，与电机方向脚共享输出锁；不自行创建线程。
 class TailLights
