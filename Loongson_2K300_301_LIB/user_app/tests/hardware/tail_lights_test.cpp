@@ -18,7 +18,7 @@ void check(bool cruise, bool curve)
     {
         const int pin = pins[i];
         assert(!(gpio[LS_GPIO_OEN_OFF(pin)] & BIT(pin % 8)));
-        assert(bool(gpio[LS_GPIO_O_OFF(pin)] & BIT(pin % 8)) == !(i < 2 ? cruise : curve));
+        assert(bool(gpio[LS_GPIO_O_OFF(pin)] & BIT(pin % 8)) == (i < 2 ? cruise : curve));
         assert(((mux[pin / 16] >> (pin % 16 * 2)) & 3U) == GPIO_MUX_GPIO);
     }
 }
@@ -63,8 +63,8 @@ int main()
         lights.update(true, std::numeric_limits<double>::infinity()); check(true, false);
         lights.update(true, 20); check(true, true);
     }
-    check(false, false); // 退出时所有灯熄灭，GPIO保持输出高。
+    check(false, false); // 退出时所有灯熄灭，GPIO保持输出低。
     for (std::size_t i = 0; i < gpio.size(); ++i)
         assert(((gpio[i] ^ original[i]) & ~allowed[i]) == 0); // 电机/编码器等相邻位保持。
-    std::cout << "PASS: active-low pins 76/83/24/23, strict absolute deviation >15, both signs and boundaries, stop, restart, NaN, cleanup and GPIO isolation\n";
+    std::cout << "PASS: active-high pins 76/83/24/23, strict absolute deviation >15, both signs and boundaries, stop, restart, NaN, cleanup and GPIO isolation\n";
 }
