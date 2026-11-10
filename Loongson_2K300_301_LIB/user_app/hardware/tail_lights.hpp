@@ -7,8 +7,8 @@
 
 namespace car
 {
-// 用户指定：控制偏差绝对值严格大于15像素时亮，等于或小于15时灭。
-constexpr double kCurveLightThresholdPx = 15.0;
+// 用户指定：巡航时控制偏差绝对值≤15像素，四路同时亮；>15时灭。
+constexpr double kTailLightThresholdPx = 15.0;
 
 // 运行层串行调用，与电机方向脚共享输出锁；不自行创建线程。
 class TailLights
@@ -20,7 +20,7 @@ public:
 
 private:
     std::array<ls_gpio, 4> pins_;
-    bool cruising_ = false, curve_ = false;
+    bool lit_ = false;
 };
 }
 #endif
