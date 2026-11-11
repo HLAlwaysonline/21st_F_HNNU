@@ -362,6 +362,7 @@ const char* RemoteSession::arm(std::uint64_t now, double target_mps, double max_
                                int left_limit, int right_limit, double turn_kd, PidGains speed, TurnSchedule schedule, bool ring, bool board)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    now = std::max(now, updated_ns_); // 锁前取得的时刻可能早于刚提交的新控制拍。
     if (stopping_) return "stopping";
     // 包括非法参数/重复启动在内的所有启用请求，都先保证旧输出已停止。
     armed_ = permitted_ = manual_ = speed_test_ = yaw_test_ = ring_ = board_ = false;
@@ -412,6 +413,7 @@ const char* RemoteSession::arm_manual(int left_limit, int right_limit)
 const char* RemoteSession::speed_test(std::uint64_t now, double target, PidGains gains)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    now = std::max(now, updated_ns_); // 锁前取得的时刻可能早于刚提交的新控制拍。
     if (stopping_ || (armed_ && !speed_test_) || manual_) return "busy";
     if (fatal_) return fault_;
     if (!fresh(updated_ns_, now, kControlSampleTimeoutNs)) return "control_not_ready";
@@ -436,6 +438,7 @@ const char* RemoteSession::start_turn_test(std::uint64_t now, double target, dou
                                           const Config& saved, double angle_kp, double rate_limit)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    now = std::max(now, updated_ns_); // 锁前取得的时刻可能早于刚提交的新控制拍。
     if (stopping_ || (armed_ && (!yaw_test_ || angle_kp > 0 || latest_.angle_valid)) || manual_) return "busy";
     if (fatal_) return fault_;
     if (!fresh(updated_ns_, now, kControlSampleTimeoutNs)) return "control_not_ready";
@@ -465,6 +468,7 @@ const char* RemoteSession::manual_drive(int left, int right, std::uint64_t now)
 MotorState RemoteSession::motor_state(std::uint64_t now)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    now = std::max(now, updated_ns_); // 锁前取得的时刻可能早于刚提交的新控制拍。
     MotorState state;
     state.left_pwm = actual_left_; state.right_pwm = actual_right_;
     state.left_limit = left_limit_; state.right_limit = right_limit_;
@@ -512,6 +516,7 @@ const char* RemoteSession::ring_heartbeat(std::uint64_t now)
 const char* RemoteSession::fault(std::uint64_t now)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    now = std::max(now, updated_ns_); // 锁前取得的时刻可能早于刚提交的新控制拍。
     if (stopping_)
     {
         if (!fresh(updated_ns_, now, kControlSampleTimeoutNs)) fault_ = "period";
@@ -537,6 +542,7 @@ const char* RemoteSession::fault(std::uint64_t now)
 const char* RemoteSession::quick_stop(std::uint64_t now)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    now = std::max(now, updated_ns_); // 锁前取得的时刻可能早于刚提交的新控制拍。
     if (stopping_) return nullptr; // 重复按键不能延长制动上限。
     if (!(armed_ || manual_)) return nullptr;
     if (fatal_ || !fresh(updated_ns_, now, kControlSampleTimeoutNs) || !latest_period_ok_)

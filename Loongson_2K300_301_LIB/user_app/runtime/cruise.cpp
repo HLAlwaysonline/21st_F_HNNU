@@ -354,9 +354,12 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                 const auto command = [&](const teleop::ControlRequest& request) -> const char* {
                     std::lock_guard<std::mutex> lock(settings_mutex);
                     const auto& saved_config = profiles.current.control;
-                    const bool starting = request.action == teleop::CruiseAction::Arm ||
+                    // 已在独立速度测试中时只更新目标/增益，保留两轮PID历史。
+                    const bool updating_speed = request.action == teleop::CruiseAction::SpeedTest &&
+                        session.motor_state(now_ns()).mode == MotorMode::SpeedTest;
+                    const bool starting = !updating_speed && (request.action == teleop::CruiseAction::Arm ||
                         request.action == teleop::CruiseAction::ArmManual || request.action == teleop::CruiseAction::SpeedTest ||
-                        request.action == teleop::CruiseAction::YawTest || request.action == teleop::CruiseAction::AngleTest;
+                        request.action == teleop::CruiseAction::YawTest || request.action == teleop::CruiseAction::AngleTest);
                     if (starting && session.motor_state(now_ns()).mode == MotorMode::Stopping) return "stopping";
                     // 黑屏完成后才交给现有控制器；析构器在成功/拒绝时均解除临时停显标志。
                     struct DisplayGate
