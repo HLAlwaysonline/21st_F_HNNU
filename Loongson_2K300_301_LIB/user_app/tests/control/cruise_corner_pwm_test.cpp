@@ -22,25 +22,25 @@ int main() {
         cruise::Controller controller(c);
         for (int i = 0; i < 20; ++i) {
             auto now = start + i * 5000000ULL;
-            auto out = controller.step(sample(now, sign * 41, sign), now);
+            auto out = controller.step(sample(now, sign * 36, -4 * sign), now);
             assert(out.status == cruise::Status::Ready);
             assert(out.left_pwm == (sign > 0 ? 280 : -1880));
             assert(out.right_pwm == (sign > 0 ? -1880 : 280));
         } // The 2000 offset must not accumulate on successive 5 ms samples.
         auto now = start + 100000000;
-        auto out = controller.step(sample(now, sign * 40, 0), now);
+        auto out = controller.step(sample(now, sign * 35, -5 * sign), now);
         assert(out.left_pwm == (sign > 0 ? 280 : 120));
         assert(out.right_pwm == (sign > 0 ? 120 : 280));
         // Gyro correction may reverse steering; inner wheel follows the actual differential target.
         controller.reset();
-        out = controller.step(sample(start, sign * 41, sign * 81), start);
+        out = controller.step(sample(start, sign * 36, sign * 76), start);
         assert(out.left_pwm == (sign > 0 ? -1880 : 280));
         assert(out.right_pwm == (sign > 0 ? 280 : -1880));
     }
     c.left_limit = 500; c.right_limit = 700;
     for (int sign : {-1, 1}) {
         cruise::Controller controller(c);
-        auto out = controller.step(sample(start, sign * 41, sign), start);
+        auto out = controller.step(sample(start, sign * 36, -4 * sign), start);
         assert(out.left_pwm == (sign > 0 ? 280 : -500));
         assert(out.right_pwm == (sign > 0 ? -700 : 280));
         assert(out.left_at_limit == (sign < 0));
@@ -48,11 +48,11 @@ int main() {
     }
     c.left_limit = c.right_limit = 7000;
     cruise::Controller controller(c);
-    auto in = sample(start, 41, 41); // No differential -> no inner wheel.
+    auto in = sample(start, 36, 36); // No differential -> no inner wheel.
     auto out = controller.step(in, start);
     assert(out.left_pwm == 200 && out.right_pwm == 200);
     controller.reset();
-    in = sample(start, 41, 1); in.imu_valid = false;
+    in = sample(start, 36, -4); in.imu_valid = false;
     out = controller.step(in, start);
     assert(out.left_pwm == 0 && out.right_pwm == 0);
     // Diagnostic speed/yaw paths and controlled braking must not acquire visual PWM compensation.

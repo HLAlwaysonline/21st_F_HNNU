@@ -336,7 +336,7 @@ Output Controller::path_step(const Input& in, std::uint64_t now, bool yaw_test)
     out.left_at_limit = std::abs(left_speed_.pwm) >= config_.left_limit;
     out.right_at_limit = std::abs(right_speed_.pwm) >= config_.right_limit;
     // 急弯按实际差速方向选内轮；每拍相对正常PID输出固定减2000，不写回PID历史。
-    if (!yaw_test && std::abs(out.deviation_px) > 40.0)
+    if (!yaw_test && std::abs(out.deviation_px) > 35.0)
     {
         if (out.turn_mps > 0)
         {

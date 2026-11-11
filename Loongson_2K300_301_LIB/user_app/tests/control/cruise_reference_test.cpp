@@ -53,7 +53,7 @@ int main()
     {
         const auto now = start + i * tick;
         auto in = sample(now);
-        in.deviation_px = i == 0 ? 0 : 40 * std::sin(i * 0.31); // 原PID对照限定在无急弯PWM补偿区间。
+        in.deviation_px = i == 0 ? 0 : 35 * std::sin(i * 0.31); // 原PID对照限定在无急弯PWM补偿区间。
         in.gyro_z_dps = i == 0 ? 0 : 15 * std::cos(i * 0.17);
         const double yaw = clip(config.vision_gain * in.deviation_px, config.max_yaw_dps);
         const double correction = clip(0.001 * config.turn.kp * (yaw - in.gyro_z_dps), config.max_turn_mps);
