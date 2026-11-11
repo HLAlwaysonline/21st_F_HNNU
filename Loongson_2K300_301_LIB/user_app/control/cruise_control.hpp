@@ -1,6 +1,7 @@
 #ifndef USER_APP_CRUISE_CONTROL_HPP
 #define USER_APP_CRUISE_CONTROL_HPP
 
+#include "board_config.hpp"
 #include <cstdint>
 #include <chrono>
 #include <condition_variable>
@@ -32,8 +33,8 @@ struct Config
 {
     int gyro_z_sign = 0; // 原始 Z 乘此符号后右转为正；0 表示尚未确认，禁止控制输出。
     double target_mps = 0.30; // 直行目标车速，不通过PWM猜测速度。
-    int max_pwm = 5000;
-    int left_limit = 5000, right_limit = 5000;
+    int max_pwm = board::kMotorPwmMax;
+    int left_limit = board::kMotorPwmMax, right_limit = board::kMotorPwmMax;
     double max_turn_mps = 0.30; // 每侧速度修正上限；允许内轮反转。
     double vision_gain = 2.0; // 每像素控制偏差对应的期望角速度，上位机可调，0<值≤20。
     double max_yaw_dps = 720.0; // 期望角速度限制为正负720度/秒，不是累计转角。
@@ -94,7 +95,7 @@ struct MotorState
     int left_pwm = 0, right_pwm = 0; // 最后实际提交驱动的门控后指令，不是波形测量。
     int left_calculated_pwm = 0, right_calculated_pwm = 0; // 控制器限幅后、动力使能前。
     std::uint64_t control_age_ms = 999999; // 控制样本年龄；不使用手动指令心跳年龄。
-    int left_limit = 5000, right_limit = 5000;
+    int left_limit = board::kMotorPwmMax, right_limit = board::kMotorPwmMax;
     MotorMode mode = MotorMode::Stopped;
     bool powered = false;
     bool board_cruise = false;
@@ -127,7 +128,7 @@ public:
     bool configure_speed_test(double target_mps, PidGains speed, int left_limit, int right_limit);
     void reset();
     bool configure_speed(double target_mps, double max_turn_mps, double turn_kp = 3.0,
-                         int left_limit = 5000, int right_limit = 5000, double turn_kd = 0.0,
+                         int left_limit = board::kMotorPwmMax, int right_limit = board::kMotorPwmMax, double turn_kd = 0.0,
                          PidGains speed = {2000.0, 4000.0, 0.0}, TurnSchedule schedule = {});
     bool configure(const Config& config);
     double target_mps() const { return config_.target_mps; }
@@ -165,7 +166,7 @@ public:
         : controller_(config), drive_(drive), write_(std::move(write)),
           max_pwm_(config.max_pwm), left_limit_(config.left_limit), right_limit_(config.right_limit) {}
     const char* arm(std::uint64_t now, double target_mps = 0.30, double max_turn_mps = 0.30, double turn_kp = 3.0,
-                    int left_limit = 5000, int right_limit = 5000, double turn_kd = 0.0,
+                    int left_limit = board::kMotorPwmMax, int right_limit = board::kMotorPwmMax, double turn_kd = 0.0,
                     PidGains speed = {2000.0, 4000.0, 0.0}, TurnSchedule schedule = {}, bool ring = false, bool board = false);
     const char* ring_heartbeat(std::uint64_t now);
     bool configure(const Config& config); // 仅停车时更新；不启用输出。

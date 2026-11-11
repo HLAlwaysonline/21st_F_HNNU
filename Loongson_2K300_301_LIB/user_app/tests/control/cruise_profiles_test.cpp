@@ -31,7 +31,12 @@ int main(int argc, char** argv)
     {
         const auto initial = profiles;
         auto p = profiles.current;
-        p.extra = {{1500, 1, 650, 250, 2200, 4400, 3, -9000, 350, 4, 120, 3000, 700}};
+        p.extra = {{7000, 1, 650, 250, 2200, 4400, 3, -9000, 350, 4, 120, 3000, 700}};
+        p.control.left_limit = p.control.right_limit = 7000;
+        assert(cruise::profile_valid(p));
+        p.extra[0] = 7001;
+        assert(!cruise::profile_valid(p));
+        p.extra[0] = 7000;
         p.control.target_mps = .45;
         p.control.vision_gain = 20;
         std::istringstream input(cruise::profile_values(p));
@@ -186,7 +191,7 @@ int main(int argc, char** argv)
             return result;
         };
         const auto send_text = [&](std::string text) { assert(send(fd, text.data(), text.size(), MSG_NOSIGNAL) == ssize_t(text.size())); };
-        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK ESC_LEAD GEARS BRAKE");
+        assert(line() == "VH2 READY 7000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK ESC_LEAD GEARS BRAKE");
         assert(line().find("ESC_PWM ") == 0);
         send_text("GET_GEARS\n"); assert(line().find("GEARS 2 ") == 0); assert(line().find("GEAR_VALUES 2 ") == 0);
         send_text("ARM_SAVED 999\n");

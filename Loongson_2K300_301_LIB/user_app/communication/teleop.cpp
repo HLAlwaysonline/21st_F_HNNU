@@ -37,7 +37,7 @@ namespace teleop
 namespace
 {
 constexpr int kPort = 8090;
-constexpr int kMaxPwm = 5000;
+constexpr int kMaxPwm = board::kMotorPwmMax;
 constexpr int kCommandTimeoutMs = 300;
 constexpr int kCameraTimeoutMs = 1000;
 constexpr std::size_t kMaxBuffer = 1024;

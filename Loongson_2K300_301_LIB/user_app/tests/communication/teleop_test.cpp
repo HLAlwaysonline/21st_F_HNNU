@@ -115,7 +115,7 @@ int main(int argc, char** argv)
     // Malformed ARM cannot arm, fragmented messages and combinations preserve sequence.
     {
         Client client(port);
-        assert(client.line() == "VH2 READY 5000 300");
+        assert(client.line() == "VH2 READY 7000 300");
         await_output(left, right, 0, 0);
         client.send_text("DRIVE 1 600 600\n");
         assert(client.line() == "ERROR disarmed");
@@ -123,14 +123,14 @@ int main(int argc, char** argv)
     }
     {
         Client client(port);
-        assert(client.line() == "VH2 READY 5000 300");
+        assert(client.line() == "VH2 READY 7000 300");
         client.send_text("ARM wrong\n");
         assert(client.line() == "ERROR syntax");
         await_output(left, right, 0, 0);
     }
     {
         Client client(port);
-        assert(client.line() == "VH2 READY 5000 300");
+        assert(client.line() == "VH2 READY 7000 300");
         camera.store(teleop::now_ms());
         client.send_text("AR");
         client.send_text("M\nDRIVE 1 700 350\n");
@@ -172,7 +172,7 @@ int main(int argc, char** argv)
     }
     {
         Client client(port);
-        assert(client.line() == "VH2 READY 5000 300");
+        assert(client.line() == "VH2 READY 7000 300");
         camera.store(teleop::now_ms());
         client.send_text("ARM\nDRIVE 1 -500 500\n");
         assert(client.line() == "ARMED");
@@ -197,13 +197,13 @@ int main(int argc, char** argv)
         await_output(left, right, 0, 0);
     }
     const std::string bad[] = {
-        "DRIVE 1 70000 0\n", "DRIVE 1 0 -5001\n", "DRIVE 1 2 3 junk\n",
+        "DRIVE 1 70000 0\n", "DRIVE 1 0 -7001\n", "DRIVE 1 2 3 junk\n",
         "DRIVE 18446744073709551616 2 3\n", std::string(1100, 'x') + "\n",
         "DRIVE 0 0 0\n", "DRIVE 1 0.1 0\n"};
     for (const auto& message : bad)
     {
         Client client(port);
-        assert(client.line() == "VH2 READY 5000 300");
+        assert(client.line() == "VH2 READY 7000 300");
         camera.store(teleop::now_ms());
         client.send_text("ARM\nDRIVE 1 500 500\n");
         assert(client.line() == "ARMED");
@@ -214,19 +214,19 @@ int main(int argc, char** argv)
     }
     {
         Client client(port);
-        assert(client.line() == "VH2 READY 5000 300");
+        assert(client.line() == "VH2 READY 7000 300");
         camera.store(teleop::now_ms());
-        client.send_text("ARM\nDRIVE 8 5000 -5000\n");
+        client.send_text("ARM\nDRIVE 8 7000 -7000\n");
         assert(client.line() == "ARMED");
         assert(client.line() == "ACK 8");
-        await_output(left, right, 5000, -5000);
+        await_output(left, right, 7000, -7000);
         client.send_text("DRIVE 8 100 100\n");
         assert(client.line() == "ERROR sequence");
         await_output(left, right, 0, 0);
     }
     {
         Client client(port);
-        assert(client.line() == "VH2 READY 5000 300");
+        assert(client.line() == "VH2 READY 7000 300");
         camera.store(teleop::now_ms() - 1001);
         client.send_text("ARM\n");
         assert(client.line() == "ERROR camera_unavailable");
@@ -234,7 +234,7 @@ int main(int argc, char** argv)
     }
     {
         Client client(port);
-        assert(client.line() == "VH2 READY 5000 300");
+        assert(client.line() == "VH2 READY 7000 300");
         camera.store(teleop::now_ms());
         client.send_text("ARM\nDRIVE 1 500 500\n");
         assert(client.line() == "ARMED");
@@ -263,7 +263,7 @@ int main(int argc, char** argv)
     std::thread cruise_worker([&] { cruise_server.run(); });
     {
         Client client(cruise_port);
-        assert(client.line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_CHECK");
+        assert(client.line() == "VH2 READY 7000 300 CONTROL_AUTO_SPEED_CHECK");
         assert(!cruise_output.load());
         client.send_text("ARM_SPEED 1500 400 650 1700 1800 50 2000 4000 0\n");
         assert(client.line() == "SPEED_ARMED 1500 400 650 1700 1800 50 2000 4000 0" && !cruise_output.load());
@@ -294,7 +294,7 @@ int main(int argc, char** argv)
     };
     {
         Client client(port_of(esc_listener));
-        assert(client.line() == "VH2 READY 5000 300 ESC");
+        assert(client.line() == "VH2 READY 7000 300 ESC");
         assert(client.line() == esc_status(false, 500));
         for (unsigned duty : {500U, 750U, 1000U})
         {
@@ -338,7 +338,7 @@ int main(int argc, char** argv)
     }
     {
         Client client(port_of(esc_listener));
-        assert(client.line() == "VH2 READY 5000 300 ESC" && client.line() == esc_status(false, 500));
+        assert(client.line() == "VH2 READY 7000 300 ESC" && client.line() == esc_status(false, 500));
         client.send_text("SET_ESC 1 1000\n");
         assert(client.line() == esc_status(true, 1000));
         serving.store(false); esc_worker.join();
@@ -353,7 +353,7 @@ int main(int argc, char** argv)
     std::thread only_worker([&] { only_server.run(); });
     {
         Client client(port_of(only_listener));
-        assert(client.line() == "VH2 READY 5000 300 ESC_ONLY");
+        assert(client.line() == "VH2 READY 7000 300 ESC_ONLY");
         assert(client.line() == esc_status(false, 500));
         client.send_text("SET_ESC 1 600\n");
         assert(client.line() == esc_status(true, 600));
@@ -393,7 +393,7 @@ int main(int argc, char** argv)
     });
     std::thread lead_worker([&] { lead_server.run(); });
     const auto hello = [&](Client& client) {
-        assert(client.line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK ESC_LEAD BRAKE");
+        assert(client.line() == "VH2 READY 7000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE_CHECK ESC_LEAD BRAKE");
         assert(client.line() == esc_status(false, 500));
     };
     const auto enable_pressure = [&](Client& client) {
@@ -491,7 +491,7 @@ int main(int argc, char** argv)
         }, true, [&] { return braking.motor_state(ns()); }, {}, {}, esc_control);
     std::thread brake_network([&] { brake_server.run(); });
     auto begin_brake = [&](Client& client) {
-        assert(client.line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED ESC_LEAD BRAKE");
+        assert(client.line() == "VH2 READY 7000 300 CONTROL_AUTO_SPEED ESC_LEAD BRAKE");
         assert(client.line() == esc_status(false, 500));
         client.send_text("ARM_MANUAL 500 700\nSET_ESC 1 600\nDRIVE 1 400 -400\n");
         assert(client.line() == esc_status(false, 500) && client.line() == "MANUAL_ARMED 500 700");

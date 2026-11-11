@@ -23,7 +23,7 @@ public:
         address.sin_port = htons(port); address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         assert(connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
         timeval timeout{2, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE BRAKE");
+        assert(line() == "VH2 READY 7000 300 CONTROL_AUTO_SPEED_GS_TEST_YAW_ANGLE BRAKE");
     }
     ~Client() { close(fd); }
     void send_text(const std::string& value)

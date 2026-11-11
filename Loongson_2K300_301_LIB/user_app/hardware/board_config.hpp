@@ -33,6 +33,7 @@ namespace board
 {
 // 电机：频率单位 Hz；前进方向电平 true=高、false=低。
 constexpr unsigned kMotorPwmFrequencyHz = 10000;
+constexpr int kMotorPwmMax = 7000; // 软件输出硬上限，占空比70%。
 constexpr bool kLeftMotorForwardHigh = false;
 constexpr bool kRightMotorForwardHigh = true;
 

@@ -18,7 +18,7 @@ std::string profile_values(const Profile& p)
 bool profile_valid(const Profile& p)
 {
     const int lower[] = {0, 0, 500, 0, 0, 0, 0, -36000, 0, 0, 1, 100, 500};
-    const int upper[] = {5000, 1, 1000, 7000, 100000, 100000, 10000, 36000, 15000, 50000, 2000, 72000, 1000};
+    const int upper[] = {board::kMotorPwmMax, 1, 1000, 7000, 100000, 100000, 10000, 36000, 15000, 50000, 2000, 72000, 1000};
     for (std::size_t i = 0; i < p.extra.size(); ++i)
         if (p.extra[i] < lower[i] || p.extra[i] > upper[i]) return false;
     return p.control.schedule.enabled && valid_config(p.control) && (p.extra[4] || p.extra[5]);

@@ -24,7 +24,7 @@ public:
         address.sin_port = htons(port); address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         assert(connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
         timeval timeout{2, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        assert(line() == "VH2 READY 5000 300 CONTROL_AUTO_SPEED BRAKE");
+        assert(line() == "VH2 READY 7000 300 CONTROL_AUTO_SPEED BRAKE");
     }
     ~Client() { close(fd); }
     void send_text(const std::string& text)
@@ -145,7 +145,7 @@ int main(int argc, char** argv)
         }
         for (const std::string bad : {"ARM_CRUISE 1400 2000 5000 4000 4000 0",
              "ARM_SPEED 900000 300 300 5000 5000 0 2000 4000 0",
-             "ARM_SPEED 300 300 300 5001 5000 0 2000 4000 0",
+             "ARM_SPEED 300 300 300 7001 5000 0 2000 4000 0",
              "ARM_SPEED 300 300 300 5000 5000 0 0 0 0",
              "ARM_SPEED 300 300 300 5000 5000 0 2000 4000 0 junk"})
         {
@@ -154,9 +154,9 @@ int main(int argc, char** argv)
             assert(rejected.find("ERROR") == 0 || rejected.find("STOPPED") == 0); wait_pwm(false);
         }
         {
-            Client client(port); client.send_text("ARM_MANUAL 5000 5000\nDRIVE 1 5000 -5000\n");
-            assert(client.line() == "MANUAL_ARMED 5000 5000" && client.line() == "ACK 1");
-            wait_pwm(true); assert(left.load() == 5000 && right.load() == -5000);
+            Client client(port); client.send_text("ARM_MANUAL 7000 7000\nDRIVE 1 7000 -7000\n");
+            assert(client.line() == "MANUAL_ARMED 7000 7000" && client.line() == "ACK 1");
+            wait_pwm(true); assert(left.load() == 7000 && right.load() == -7000);
         }
         wait_pwm(false); // 断开连接后立即清零。
         running.store(false);

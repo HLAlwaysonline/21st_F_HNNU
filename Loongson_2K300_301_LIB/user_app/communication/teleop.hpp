@@ -21,7 +21,7 @@ struct ControlRequest
     CruiseAction action;
     int speed_mmps = 0, turn_mmps = 0, kp100 = 300, kd1000 = 0;
     cruise::PidGains speed_gains{2000, 4000, 0};
-    int left_limit = 5000, right_limit = 5000;
+    int left_limit = board::kMotorPwmMax, right_limit = board::kMotorPwmMax;
     int left = 0, right = 0;
     int yaw100 = 0;
     int angle100 = 0, angle_kp100 = 100, rate_limit100 = 2000;
