@@ -59,7 +59,9 @@ int main(int argc, char** argv)
         assert(out.left_target_mps == 0 && left == -200 && right == -200);
         assert(session.motor_state(now).mode == cruise::MotorMode::SpeedTest);
         assert(!session.fault(now)); // 不能因缺少视觉或IMU停车。
-        assert(session.speed_test(now, -0.1, {1000, 0, 0}));
+        assert(!session.speed_test(now, -0.1, {1000, 0, 0}));
+        out = session.step(input, now += 5000000);
+        assert(out.left_target_mps == -0.1 && left < 0 && right < 0);
         session.step(input, now += 55000000);
         assert(left == 0 && right == 0); // 调度失效仍停车。
         session.step(input, now += 5000000);
@@ -123,6 +125,15 @@ int main(int argc, char** argv)
         out = check.step(input, now); assert(out.measured_yaw_dps == 10 && out.turn_mps < 0);
         assert(!check.motor_state(now).powered);
     }
+    {
+        cruise::Config c;
+        cruise::Controller controller(c);
+        assert(controller.configure_speed_test(-7, {600, 12000, 0}, 7000, 7000));
+        assert(!controller.configure_speed_test(-7.001, {600, 12000, 0}, 7000, 7000));
+        assert(!controller.configure_speed_test(7.001, {600, 12000, 0}, 7000, 7000));
+        c.target_mps = -0.1;
+        assert(!cruise::valid_config(c)); // 巡航目标仍不开放负数。
+    }
     const int listener = teleop::make_listener(0, INADDR_LOOPBACK); assert(listener >= 0);
     sockaddr_in address{}; socklen_t size = sizeof(address);
     assert(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == 0);
@@ -184,6 +195,11 @@ int main(int argc, char** argv)
             client.send_text("TEST_KEEP 1\n"); assert(client.line() == "ACK 1");
             client.send_text("GET_MOTOR_YAW 1\n"); assert(client.line().find(" 3 1 ") != std::string::npos);
             assert(client.line() == "YAW 1 1 0 0"); // 独立速度环也提供角速度遥测。
+            client.send_text("SPEED_TEST -500 1000 0 0\n");
+            assert(client.line() == "SPEED_TEST_ARMED -500 1000 0 0");
+            for (int i = 0; i < 200 && (left.load() >= 0 || right.load() >= 0); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            assert(left.load() < 0 && right.load() < 0);
             client.send_text("SPEED_TEST 0 1000 0 0\n");
             assert(client.line() == "SPEED_TEST_ARMED 0 1000 0 0"); wait_output(false);
             client.send_text("SPEED_TEST 500 1000 0 0\n");
@@ -242,7 +258,7 @@ int main(int argc, char** argv)
             Client client(port); client.send_text(std::string(bad) + "\n");
             assert(client.line() == "ERROR yaw_parameters"); wait_output(false);
         }
-        for (const auto& bad : {"SPEED_TEST -1 1000 0 0", "SPEED_TEST 7001 1000 0 0",
+        for (const auto& bad : {"SPEED_TEST -7001 1000 0 0", "SPEED_TEST 7001 1000 0 0",
              "SPEED_TEST 0 0 0 0", "SPEED_TEST 500 1000 0 0 extra"})
         {
             Client client(port); client.send_text(std::string(bad) + "\n");

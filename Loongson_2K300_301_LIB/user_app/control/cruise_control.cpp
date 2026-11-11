@@ -111,8 +111,8 @@ bool Controller::configure(const Config& config)
 bool Controller::configure_speed_test(double target, PidGains gains, int left_limit, int right_limit)
 {
     Config candidate = config_;
-    // 零速仅由调试入口接受，不能覆盖原有巡航目标。
-    if (!std::isfinite(target) || target < 0 || target > 7) return false;
+    // 零速及反向目标仅由调试入口接受，不能覆盖原有巡航目标。
+    if (!std::isfinite(target) || std::abs(target) > 7) return false;
     candidate.speed = gains;
     candidate.left_limit = left_limit; candidate.right_limit = right_limit;
     if (!valid_config(candidate)) return false;

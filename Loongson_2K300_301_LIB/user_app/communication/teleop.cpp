@@ -101,7 +101,7 @@ bool parse_sequence(const std::string& token, std::uint64_t& value)
         return value != 0;
     }
 
-// 有符号百分之一整数，复用于KP与测试角速度；序号、PWM幅值和KD规则不变。
+// 有符号范围整数，复用于KP、测试角速度和轮速；序号、PWM幅值和KD规则不变。
 bool parse_kp(const std::string& token, int& value, unsigned maximum = 15000)
 {
     if (token.empty()) return false;
@@ -487,20 +487,22 @@ class ControlServer
                 std::istringstream input(line);
                 std::string verb, tokens[4], extra;
                 std::uint64_t values[4]{};
-                bool valid = bool(input >> verb >> tokens[0] >> tokens[1] >> tokens[2] >> tokens[3]);
-                for (int i = 0; i < 4; ++i)
+                int target_mmps = 0;
+                bool valid = bool(input >> verb >> tokens[0] >> tokens[1] >> tokens[2] >> tokens[3]) &&
+                    parse_kp(tokens[0], target_mmps, 7000);
+                for (int i = 1; i < 4; ++i)
                     if ((tokens[i] != "0" && !parse_sequence(tokens[i], values[i])) ||
-                        values[i] > (i == 0 ? 7000U : i == 3 ? 10000U : 100000U)) valid = false;
+                        values[i] > (i == 3 ? 10000U : 100000U)) valid = false;
                 if (!valid || verb != "SPEED_TEST" || (input >> extra) || (!values[1] && !values[2]))
                 { fail("test_parameters"); return; }
                 ControlRequest request(CruiseAction::SpeedTest);
-                request.speed_mmps = static_cast<int>(values[0]);
+                request.speed_mmps = target_mmps;
                 request.speed_gains = {double(values[1]), double(values[2]), double(values[3])};
                 if (const char* reason = cruise_(request))
                 { neutral(); stopped_reason_ = reason; outgoing_ += std::string("STOPPED ") + reason + "\n"; return; }
                 armed_ = test_active_ = true; stopped_reason_ = nullptr;
                 last_command_ms_ = now_ms();
-                outgoing_ += "SPEED_TEST_ARMED " + std::to_string(values[0]) + " " + std::to_string(values[1]) +
+                outgoing_ += "SPEED_TEST_ARMED " + std::to_string(target_mmps) + " " + std::to_string(values[1]) +
                     " " + std::to_string(values[2]) + " " + std::to_string(values[3]) + "\n";
                 return;
             }
