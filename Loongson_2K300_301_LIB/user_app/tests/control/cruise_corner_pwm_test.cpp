@@ -24,9 +24,9 @@ int main() {
             auto now = start + i * 5000000ULL;
             auto out = controller.step(sample(now, sign * 41, sign), now);
             assert(out.status == cruise::Status::Ready);
-            assert(out.left_pwm == (sign > 0 ? 280 : -880));
-            assert(out.right_pwm == (sign > 0 ? -880 : 280));
-        } // The 1000 offset must not accumulate on successive 5 ms samples.
+            assert(out.left_pwm == (sign > 0 ? 280 : -1880));
+            assert(out.right_pwm == (sign > 0 ? -1880 : 280));
+        } // The 2000 offset must not accumulate on successive 5 ms samples.
         auto now = start + 100000000;
         auto out = controller.step(sample(now, sign * 40, 0), now);
         assert(out.left_pwm == (sign > 0 ? 280 : 120));
@@ -34,8 +34,8 @@ int main() {
         // Gyro correction may reverse steering; inner wheel follows the actual differential target.
         controller.reset();
         out = controller.step(sample(start, sign * 41, sign * 81), start);
-        assert(out.left_pwm == (sign > 0 ? -880 : 280));
-        assert(out.right_pwm == (sign > 0 ? 280 : -880));
+        assert(out.left_pwm == (sign > 0 ? -1880 : 280));
+        assert(out.right_pwm == (sign > 0 ? 280 : -1880));
     }
     c.left_limit = 500; c.right_limit = 700;
     for (int sign : {-1, 1}) {
