@@ -335,6 +335,20 @@ Output Controller::path_step(const Input& in, std::uint64_t now, bool yaw_test)
     out.right_pwm = static_cast<int>(std::lround(speed_step(right_speed_, out.right_target_mps, in.right_mps, dt, config_.right_limit)));
     out.left_at_limit = std::abs(left_speed_.pwm) >= config_.left_limit;
     out.right_at_limit = std::abs(right_speed_.pwm) >= config_.right_limit;
+    // 急弯按实际差速方向选内轮；每拍相对正常PID输出固定减1000，不写回PID历史。
+    if (!yaw_test && std::abs(out.deviation_px) > 40.0)
+    {
+        if (out.turn_mps > 0)
+        {
+            out.right_pwm = std::max(-config_.right_limit, out.right_pwm - 1000);
+            out.right_at_limit = std::abs(out.right_pwm) >= config_.right_limit;
+        }
+        else if (out.turn_mps < 0)
+        {
+            out.left_pwm = std::max(-config_.left_limit, out.left_pwm - 1000);
+            out.left_at_limit = std::abs(out.left_pwm) >= config_.left_limit;
+        }
+    }
     return out;
 }
 namespace

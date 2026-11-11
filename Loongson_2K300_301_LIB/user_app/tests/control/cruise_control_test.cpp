@@ -44,11 +44,11 @@ int main()
     for (const double measured : {0.2, -0.2})
     {
         Controller braking(config);
-        in = fresh(now); in.deviation_px = 100; in.right_mps = measured;
+        in = fresh(now); in.deviation_px = 40; in.gyro_z_dps = -20; in.right_mps = measured;
         out = braking.step(in, now);
         assert(out.right_target_mps == 0 && out.right_pwm * measured < 0);
         const int first_braking = out.right_pwm;
-        in = fresh(now + 5000000); in.deviation_px = 100; in.right_mps = measured;
+        in = fresh(now + 5000000); in.deviation_px = 40; in.gyro_z_dps = -20; in.right_mps = measured;
         out = braking.step(in, now + 5000000);
         assert(std::abs(out.right_pwm) > std::abs(first_braking));
         braking.reset();
@@ -61,7 +61,7 @@ int main()
     reverse.max_turn_mps = 0.6;
     reverse.turn.kp = 50;
     Controller reverse_braking(reverse);
-    in = fresh(now); in.deviation_px = 100; in.right_mps = -0.6;
+    in = fresh(now); in.deviation_px = 40; in.right_mps = -0.6;
     out = reverse_braking.step(in, now);
     assert(out.right_target_mps < 0 && out.right_pwm > 0); // 反转超速对称地用正PWM减速。
 
