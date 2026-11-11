@@ -108,16 +108,17 @@ bool Controller::configure(const Config& config)
     reset();
     return true;
 }
-bool Controller::configure_speed_test(double target, PidGains gains, int left_limit, int right_limit)
+bool Controller::configure_speed_test(double target, PidGains gains, int left_limit, int right_limit, double turn)
 {
     Config candidate = config_;
     // 零速及反向目标仅由调试入口接受，不能覆盖原有巡航目标。
-    if (!std::isfinite(target) || std::abs(target) > 7) return false;
+    if (!std::isfinite(target) || !std::isfinite(turn) ||
+        std::abs(target + turn) > 7 || std::abs(target - turn) > 7) return false;
     candidate.speed = gains;
     candidate.left_limit = left_limit; candidate.right_limit = right_limit;
     if (!valid_config(candidate)) return false;
     config_ = candidate;
-    test_target_mps_ = target;
+    test_target_mps_ = target; test_turn_mps_ = turn;
     return true; // 调试中改目标/增益不清空历史，零速继续计算制动输出。
 }
 bool Controller::configure_yaw_test(double target, double kp, double kd)
@@ -160,7 +161,7 @@ double Controller::speed_step(SpeedState& state, double target, double measured,
 Output Controller::brake_step(const Input& in, std::uint64_t now, int left_limit, int right_limit)
 {
     config_.left_limit = left_limit; config_.right_limit = right_limit;
-    test_target_mps_ = 0;
+    test_target_mps_ = test_turn_mps_ = 0;
     auto out = speed_test_step(in, now); // 复用轮速校验、实际dt和独立速度PID。
     if (out.status != Status::Ready) return out;
     // 只允许阻碍当前转动的力矩；接近零速即清除该轮积分，避免停车后倒转。
@@ -193,9 +194,11 @@ Output Controller::speed_test_step(const Input& in, std::uint64_t now)
     const double dt = previous_ns_ ? (now - previous_ns_) * 1e-9 : 0.005;
     previous_ns_ = now;
     out.control_dt_s = dt;
-    out.target_mps = out.left_target_mps = out.right_target_mps = test_target_mps_;
-    out.left_pwm = static_cast<int>(std::lround(speed_step(left_speed_, test_target_mps_, in.left_mps, dt, config_.left_limit)));
-    out.right_pwm = static_cast<int>(std::lround(speed_step(right_speed_, test_target_mps_, in.right_mps, dt, config_.right_limit)));
+    out.target_mps = test_target_mps_; out.turn_mps = test_turn_mps_;
+    out.left_target_mps = test_target_mps_ + test_turn_mps_;
+    out.right_target_mps = test_target_mps_ - test_turn_mps_;
+    out.left_pwm = static_cast<int>(std::lround(speed_step(left_speed_, out.left_target_mps, in.left_mps, dt, config_.left_limit)));
+    out.right_pwm = static_cast<int>(std::lround(speed_step(right_speed_, out.right_target_mps, in.right_mps, dt, config_.right_limit)));
     out.left_at_limit = std::abs(left_speed_.pwm) >= config_.left_limit;
     out.right_at_limit = std::abs(right_speed_.pwm) >= config_.right_limit;
     return out;
@@ -410,7 +413,7 @@ const char* RemoteSession::arm_manual(int left_limit, int right_limit)
     manual_ = true; manual_ns_ = 0; fault_ = nullptr;
     return nullptr;
 }
-const char* RemoteSession::speed_test(std::uint64_t now, double target, PidGains gains)
+const char* RemoteSession::speed_test(std::uint64_t now, double target, PidGains gains, double turn)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     now = std::max(now, updated_ns_); // 锁前取得的时刻可能早于刚提交的新控制拍。
@@ -419,7 +422,7 @@ const char* RemoteSession::speed_test(std::uint64_t now, double target, PidGains
     if (!fresh(updated_ns_, now, kControlSampleTimeoutNs)) return "control_not_ready";
     if (!std::isfinite(input_.left_mps) || !std::isfinite(input_.right_mps) ||
         std::abs(input_.left_mps) > 7 || std::abs(input_.right_mps) > 7) return "encoder";
-    if (!controller_.configure_speed_test(target, gains, left_limit_, right_limit_)) return "config";
+    if (!controller_.configure_speed_test(target, gains, left_limit_, right_limit_, turn)) return "config";
     if (!speed_test_) { controller_.reset(); write_pwm(0, 0); }
     armed_ = permitted_ = speed_test_ = true; fault_ = nullptr;
     return nullptr;

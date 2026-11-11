@@ -487,23 +487,28 @@ class ControlServer
                 std::istringstream input(line);
                 std::string verb, tokens[4], extra;
                 std::uint64_t values[4]{};
-                int target_mmps = 0;
+                int target_mmps = 0, test_turn_mmps = 0;
                 bool valid = bool(input >> verb >> tokens[0] >> tokens[1] >> tokens[2] >> tokens[3]) &&
                     parse_kp(tokens[0], target_mmps, 7000);
                 for (int i = 1; i < 4; ++i)
                     if ((tokens[i] != "0" && !parse_sequence(tokens[i], values[i])) ||
                         values[i] > (i == 3 ? 10000U : 100000U)) valid = false;
-                if (!valid || verb != "SPEED_TEST" || (input >> extra) || (!values[1] && !values[2]))
+                // 可选第五字段为差速目标(mm/s)，旧四字段仍让两轮同速。
+                const bool has_turn = bool(input >> extra);
+                if (has_turn && (!parse_kp(extra, test_turn_mmps, 7000) || (input >> extra))) valid = false;
+                if (!valid || verb != "SPEED_TEST" || std::abs(target_mmps + test_turn_mmps) > 7000 ||
+                    std::abs(target_mmps - test_turn_mmps) > 7000 || (!values[1] && !values[2]))
                 { fail("test_parameters"); return; }
                 ControlRequest request(CruiseAction::SpeedTest);
-                request.speed_mmps = target_mmps;
+                request.speed_mmps = target_mmps; request.turn_mmps = test_turn_mmps;
                 request.speed_gains = {double(values[1]), double(values[2]), double(values[3])};
                 if (const char* reason = cruise_(request))
                 { neutral(); stopped_reason_ = reason; outgoing_ += std::string("STOPPED ") + reason + "\n"; return; }
                 armed_ = test_active_ = true; stopped_reason_ = nullptr;
                 last_command_ms_ = now_ms();
                 outgoing_ += "SPEED_TEST_ARMED " + std::to_string(target_mmps) + " " + std::to_string(values[1]) +
-                    " " + std::to_string(values[2]) + " " + std::to_string(values[3]) + "\n";
+                    " " + std::to_string(values[2]) + " " + std::to_string(values[3]) +
+                    (has_turn ? " " + std::to_string(test_turn_mmps) : "") + "\n";
                 return;
             }
             if (read_settings_ && write_settings_ && line == "GET_TUNING")

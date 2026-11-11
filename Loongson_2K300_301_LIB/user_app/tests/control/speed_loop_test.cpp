@@ -134,6 +134,25 @@ int main(int argc, char** argv)
         c.target_mps = -0.1;
         assert(!cruise::valid_config(c)); // 巡航目标仍不开放负数。
     }
+    {
+        cruise::Config c;
+        cruise::Controller controller(c);
+        assert(controller.configure_speed_test(3.5, {1000, 0, 0}, 7000, 7000, 2));
+        cruise::Input input;
+        auto out = controller.speed_test_step(input, 1000000000);
+        assert(out.left_target_mps == 5.5 && out.right_target_mps == 1.5);
+        assert(controller.configure_speed_test(2.5, {1000, 0, 0}, 7000, 7000, 3));
+        out = controller.speed_test_step(input, 1005000000);
+        assert(out.left_pwm == 5500 && out.right_pwm == -500); // 更新目标保留两轮历史。
+        assert(!controller.configure_speed_test(3.5, {1000, 0, 0}, 7000, 7000, 4));
+        assert(!controller.configure_speed_test(3.5, {1000, 0, 0}, 7000, 7000, -4));
+        assert(!controller.configure_speed_test(0, {1000, 0, 0}, 7000, 7000,
+            std::numeric_limits<double>::quiet_NaN()));
+        input.left_mps = input.right_mps = 0.5;
+        out = controller.brake_step(input, 1010000000, 7000, 7000);
+        assert(out.left_target_mps == 0 && out.right_target_mps == 0);
+        assert(out.left_pwm <= 0 && out.right_pwm <= 0);
+    }
     const int listener = teleop::make_listener(0, INADDR_LOOPBACK); assert(listener >= 0);
     sockaddr_in address{}; socklen_t size = sizeof(address);
     assert(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == 0);
@@ -147,7 +166,7 @@ int main(int argc, char** argv)
         {
         case teleop::CruiseAction::QuickStop: return session.quick_stop(ns());
         case teleop::CruiseAction::Stop: session.stop(); return nullptr;
-        case teleop::CruiseAction::SpeedTest: return session.speed_test(ns(), request.speed_mmps / 1000.0, request.speed_gains);
+        case teleop::CruiseAction::SpeedTest: return session.speed_test(ns(), request.speed_mmps / 1000.0, request.speed_gains, request.turn_mmps / 1000.0);
         case teleop::CruiseAction::YawTest: return session.yaw_test(ns(), request.yaw100 / 100.0, request.kp100 / 100.0, request.kd1000 / 1000.0, config);
         case teleop::CruiseAction::AngleTest: return session.angle_test(ns(), request.angle100 / 100.0, request.kp100 / 100.0,
             request.kd1000 / 1000.0, request.angle_kp100 / 100.0, request.rate_limit100 / 100.0, config);
@@ -192,6 +211,13 @@ int main(int argc, char** argv)
             Client client(port);
             client.send_text("SPEED_TEST 500 1000 0 0\n");
             assert(client.line() == "SPEED_TEST_ARMED 500 1000 0 0"); wait_output(true);
+            client.send_text("SPEED_TEST 1000 1000 0 0 1500\n");
+            assert(client.line() == "SPEED_TEST_ARMED 1000 1000 0 0 1500");
+            for (int i = 0; i < 200 && right.load() >= 0; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            assert(left.load() > 0 && right.load() < 0);
+            client.send_text("SPEED_TEST 500 1000 0 0\n");
+            assert(client.line() == "SPEED_TEST_ARMED 500 1000 0 0");
             client.send_text("TEST_KEEP 1\n"); assert(client.line() == "ACK 1");
             client.send_text("GET_MOTOR_YAW 1\n"); assert(client.line().find(" 3 1 ") != std::string::npos);
             assert(client.line() == "YAW 1 1 0 0"); // 独立速度环也提供角速度遥测。
@@ -259,7 +285,9 @@ int main(int argc, char** argv)
             assert(client.line() == "ERROR yaw_parameters"); wait_output(false);
         }
         for (const auto& bad : {"SPEED_TEST -7001 1000 0 0", "SPEED_TEST 7001 1000 0 0",
-             "SPEED_TEST 0 0 0 0", "SPEED_TEST 500 1000 0 0 extra"})
+             "SPEED_TEST 0 0 0 0", "SPEED_TEST 500 1000 0 0 extra",
+             "SPEED_TEST 3500 1000 0 0 4000", "SPEED_TEST 3500 1000 0 0 -4000",
+             "SPEED_TEST 0 1000 0 0 7001", "SPEED_TEST 0 1000 0 0 1 extra"})
         {
             Client client(port); client.send_text(std::string(bad) + "\n");
             assert(client.line() == "ERROR test_parameters"); wait_output(false);

@@ -396,7 +396,7 @@ bool run_with_vision(bool drive, int gyro_z_sign)
                     case teleop::CruiseAction::ArmManual: return session.arm_manual(request.left_limit, request.right_limit);
                     case teleop::CruiseAction::ManualDrive: return session.manual_drive(request.left, request.right, now_ns());
                     case teleop::CruiseAction::SpeedTest:
-                        return session.speed_test(now_ns(), request.speed_mmps / 1000.0, request.speed_gains);
+                        return session.speed_test(now_ns(), request.speed_mmps / 1000.0, request.speed_gains, request.turn_mmps / 1000.0);
                     case teleop::CruiseAction::YawTest:
                         return session.yaw_test(now_ns(), request.yaw100 / 100.0,
                             request.kp100 / 100.0, request.kd1000 / 1000.0, saved_config);

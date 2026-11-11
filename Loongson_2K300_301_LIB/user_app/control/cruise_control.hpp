@@ -125,7 +125,7 @@ public:
     bool configure_yaw_test(double target_dps, double kp, double kd);
     bool configure_angle_test(double target_deg, double angle_kp, double rate_limit,
                               const Input& input, std::uint64_t now_ns);
-    bool configure_speed_test(double target_mps, PidGains speed, int left_limit, int right_limit);
+    bool configure_speed_test(double target_mps, PidGains speed, int left_limit, int right_limit, double turn_mps = 0);
     void reset();
     bool configure_speed(double target_mps, double max_turn_mps, double turn_kp = 3.0,
                          int left_limit = board::kMotorPwmMax, int right_limit = board::kMotorPwmMax, double turn_kd = 0.0,
@@ -146,7 +146,7 @@ private:
     std::uint64_t previous_ns_ = 0;
     double turn_error_ = 0.0;
     bool turn_initialized_ = false;
-    double test_target_mps_ = 0.0;
+    double test_target_mps_ = 0.0, test_turn_mps_ = 0.0; // 独立轮速测试：L=目标+差速，R=目标-差速。
     double test_yaw_dps_ = 0.0, test_yaw_kp_ = 0.0, test_yaw_kd_ = 0.0;
     bool angle_hold_ = false;
     double angle_target_ = 0, angle_kp_ = 0, angle_rate_limit_ = 0;
@@ -173,7 +173,7 @@ public:
     // 停显后等待新一拍按原周期约束完成的采样；等待释放控制器锁，不启用电机。
     bool wait_for_control_sample(std::uint64_t after_ns, std::chrono::milliseconds timeout);
     const char* arm_manual(int left_limit, int right_limit);
-    const char* speed_test(std::uint64_t now, double target_mps, PidGains speed);
+    const char* speed_test(std::uint64_t now, double target_mps, PidGains speed, double turn_mps = 0);
     const char* yaw_test(std::uint64_t now, double target_dps, double kp, double kd, const Config& saved);
     const char* angle_test(std::uint64_t now, double target_deg, double kp, double kd,
                           double angle_kp, double rate_limit, const Config& saved);
