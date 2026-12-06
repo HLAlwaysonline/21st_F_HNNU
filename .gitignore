@@ -35,6 +35,14 @@ venv/
 # Local editor settings
 /Loongson_2K300_301_LIB/.vscode/
 
+# Build outputs and agent working data (never commit)
+/output/
+.workbuddy/
+/Loongson_2K300_301_LIB/.workbuddy/
+
+# Syncthing temporary files
+~syncthing~*
+
 # Temporary camera captures, not hardware documentation images
 vision_gray.png
 vision_binary.png
@@ -45,6 +53,9 @@ vision_trace.png
 # User requested both archives and unpacked toolchains/dependencies on 2026-10-09.
 !/Loongson_2K300_301_LIB/tools/
 !/Loongson_2K300_301_LIB/tools/**
+
+# But still exclude Syncthing temp files even under tools/
+~syncthing~*
 
 # Local credentials: never commit secrets
 .env

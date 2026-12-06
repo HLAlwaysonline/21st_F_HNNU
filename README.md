@@ -253,8 +253,9 @@ GuidancePredictor 预测 → VisionResult（横向偏差 + 有效性 + 时间戳
 .
 ├── Loongson_2K300_301_LIB/   # 板端工程（构建入口、user_app、驱动、龙丘库）
 │   ├── main/                 # main.cpp + build.sh 构建脚本
-│   ├── user_app/             # 本车业务代码（视觉/控制/通信/硬件/HMI）
-│   ├── libraries/ driver/    # 龙丘接口与 Linux 驱动
+│   ├── user_app/             # 本车业务代码（视觉 / 控制 / 通信 / 硬件 / HMI）
+│   ├── libraries/            # 龙丘接口库
+│   ├── driver/               # Linux 驱动
 │   └── tools/                # 完整工具链与依赖库（交叉编译器、OpenCV、ncnn 等）
 ├── Tools_host_linux/         # Linux 上位机（Python）
 ├── Tools_host/               # 厂商上位机工具
@@ -265,7 +266,16 @@ GuidancePredictor 预测 → VisionResult（横向偏差 + 有效性 + 时间戳
 └── MD_Image/                 # 图片资源
 ```
 
+> 各目录职责速览：
 
+| 目录 | 定位 | 说明 |
+|---|---|---|
+| `Loongson_2K300_301_LIB/` | 板端工程主体 | 构建入口、`user_app` 业务代码、驱动与龙丘库、完整工具链 |
+| `Tools_host_linux/` | 自研调试上位机 | Python（Tkinter）图像预览、调参、遥控与遥测 |
+| `hardware/` | 硬件资料 | 接线索引、引脚配置与硬件归档规范 |
+| `software/` | 软件导航 | 模块入口说明与工具链使用文档 |
+| `docs/` | 开发记录 | 视觉对照、版本管理约定与阶段笔记 |
+| `Doc/` | 厂商文档 | 母板资源分配、SPI 配置方法等参考 |
 
 ---
 
@@ -273,50 +283,46 @@ GuidancePredictor 预测 → VisionResult（横向偏差 + 有效性 + 时间戳
 
 ### 板端构建
 
-- 构建入口：`Loongson_2K300_301_LIB/main/build.sh`。
-- 交叉编译器：LoongArch 交叉工具链（x86_64 Linux 主机），已随仓库完整保存于  
-  `tools/loongson-gnu-toolchain-8.3-x86_64-loongarch64-linux-gnu-rc1.6/`。
-- 依赖库：OpenCV、ncnn、AprilTag、FFmpeg 均已安装归档于 `tools/LQ_Dep_libs/`。
-- 换电脑后需调整 `main/toolchain_path.cmake` 中的绝对路径，详见  
-  [software/toolchain.md](software/toolchain.md)。
+| 项目 | 说明 |
+|---|---|
+| 构建入口 | `Loongson_2K300_301_LIB/main/build.sh` |
+| 交叉编译器 | LoongArch 交叉工具链（x86_64 Linux 主机），已随仓库保存于 `tools/loongson-gnu-toolchain-8.3-x86_64-loongarch64-linux-gnu-rc1.6/` |
+| 依赖库 | OpenCV、ncnn、AprilTag、FFmpeg，均归档于 `tools/LQ_Dep_libs/` |
+| 路径配置 | 换电脑后需调整 `main/toolchain_path.cmake` 中的绝对路径，详见 [software/toolchain.md](software/toolchain.md) |
 
 ### 运行
 
-```bash
-# 遥控模式（含视觉）
-./main --teleop
-
-# 巡航联调（电机 PWM 为 0）
-./main --cruise-check 1
-
-# 正式巡航（1/-1 为陀螺仪 Z 方向符号）
-./main --cruise 1
-```
+| 命令 | 说明 |
+|---|---|
+| `./main --teleop` | 遥控模式（含视觉） |
+| `./main --cruise-check 1` | 巡航联调（电机 PWM 为 0） |
+| `./main --cruise 1` | 正式巡航（`1`/`-1` 为陀螺仪 Z 方向符号） |
+| `./main --binary-export <帧数>` | 导出二值化图像序列用于离线分析 |
 
 ### 上位机
 
-参见 [Tools\_host\_linux/README.md](Tools_host_linux/README.md)。
+参见 [Tools_host_linux/README.md](Tools_host_linux/README.md)。
 
 ---
 
 ## 开发约定
 
-本工程采用模块化开发，具体协作约定见 [AGENTS.md](AGENTS.md) 与  
-[docs/version-control.md](docs/version-control.md)。要点：
+本工程采用模块化开发，完整协作约定见 [AGENTS.md](AGENTS.md) 与 [docs/version-control.md](docs/version-control.md)。核心要点：
 
-- 运行逻辑与 `main.cpp` 解耦，业务代码统一放在 `user_app/`。
-- 硬件参数单一数据源：`board_config.hpp`。
-- 视觉开发期间默认禁止电机输出，先以保存图像/屏幕预览/日志验证算法。
-- 实车电机测试前必须架起驱动轮、设置 PWM 为 0 的失效保护。
+| 约定 | 说明 |
+|---|---|
+| 🧩 模块解耦 | 运行逻辑与 `main.cpp` 解耦，业务代码统一放在 `user_app/` |
+| 📍 单一数据源 | 硬件参数统一维护在 `board_config.hpp`，使用处直接引用 |
+| 🛡️ 安全优先 | 视觉开发期间默认禁止电机输出，先以保存图像 / 屏幕预览 / 日志验证算法 |
+| ⚠️ 联调防护 | 实车电机测试前必须架起驱动轮、设置 PWM 为 0 的失效保护 |
 
 ---
 
 ## 致谢与许可
 
-本项目基于 [龙丘科技龙芯 2K301 开源库](https://gitee.com/lq-tech/Loongson_2k300_301_Library)  
-开发，保留原始 Git 历史、版权说明及 [LICENSE](LICENSE)。理工开源「走马观碑」工程仅作算法参考，  
-未纳入本仓库。
+- 本项目基于 [龙丘科技龙芯 2K301 开源库](https://gitee.com/lq-tech/Loongson_2k300_301_Library) 开发，保留原始 Git 历史、版权说明及 [LICENSE](LICENSE)。
+- 理工开源「走马观碑」工程仅作算法思路参考，未纳入本仓库。
 
 ---
 
-*README 为项目概览，模块级细节请按需查阅 `hardware/`、`software/`、`docs/` 下的对应文档。*
+*本 README 为项目概览，模块级细节请按需查阅 `hardware/`、`software/`、`docs/` 下的对应文档。*
