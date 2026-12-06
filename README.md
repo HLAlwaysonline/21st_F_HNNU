@@ -6,7 +6,7 @@
 
 基于 **龙芯 2K301 核心板** 的智能车视觉循迹工程。整车采用 **C++ 板端视觉 + 实时 PID 控制 + Linux 调试上位机** 的完整方案，在国产龙芯处理器上实现赛道识别、路径规划、差速转向与闭环控制，用于「走马观碑」赛道（循迹 + 圆环 + 十字等元素）的完整运行。
 
-目标仓库：<https://github.com/HLAlwaysonline/TIANHENG-Carcode>
+目标仓库：<https://github.com/HLAlwaysonline/21st_F_HNNU>
 
 ---
 
@@ -57,7 +57,7 @@
 
 <details>
 
-<summary>**🔶 硬件方案**</summary>
+<summary><🪫>🔶 硬件方案</summary>
 
 ### 基础硬件
 
@@ -99,6 +99,46 @@
 | UP / DOWN / OK 按键 | 44、45、80 |
 | 拨码开关              | 17、20    |
 
+### 主扩展板（天衡领航 V1.1）
+
+自研主扩展板（嘉立创 EDA 设计），集 **有刷 + 无刷双驱动**、**硬件看门狗** 于一体。原理图共 4 页，对应说明如下：
+
+**第 1 页 · 扩展板接口（core）**
+
+板载三组排母引出核心板全部可用引脚，并集成摄像头、编码器、屏幕/陀螺仪、尾灯与按键/拨码接口，是整车线束的枢纽。
+
+![扩展板接口原理图](MD_Image/hardware/sch-1-ext-board.png)
+
+**第 2 页 · 无线与驱动（Wireless & Drive）**
+
+左右无刷电机驱动（三相桥 + 霍尔接口）与左右有刷电机驱动，实现有刷/无刷一体化的动力输出。
+
+![无线与驱动原理图](MD_Image/hardware/sch-2-wireless-drive.jpg)
+
+> 本页（无线&驱动）完整清晰图待补充。
+
+**第 3 页 · 电源与驱动（Power & Drive）**
+
+电源树：电池输入 → 总开关（PMOS 软开关）→ 14.8 V 转 5 V（LMR51445）→ 5 V 转 3.3 V（SGM6036）。
+
+![电源与驱动原理图](MD_Image/hardware/sch-3-power-drive.png)
+
+**第 4 页 · 硬件看门狗（Watchdog）**
+
+基于 MAX6369 看门狗定时器 + 74LVC1G08 与门，配合 LED 状态指示，实现独立于软件的硬件级复位保护。
+
+![硬件看门狗原理图](MD_Image/hardware/sch-4-watchdog.png)
+
+**PCB 布线（多层板）**
+
+![PCB 2D 布线图](MD_Image/hardware/pcb-2d-layout.png)
+
+**总成 3D 效果图**
+
+![主扩展板 3D 总成效果图](MD_Image/hardware/pcb-3d-render.jpg)
+
+> 原理图/PCB 源文件（嘉立创 EDA 工程）、BOM 与打板照片将按 [hardware/README.md](hardware/README.md) 的目录规范逐步开源。
+
 所有硬件参数（IO、PWM、方向、设备路径、采集规格、机械换算）统一在  
 [`board_config.hpp`](Loongson_2K300_301_LIB/user_app/hardware/board_config.hpp) 中维护，  
 使用处直接引用，保证「单一数据源」。
@@ -107,7 +147,7 @@
 
 <details>
 
-<summary>**🔷 软件方案**</summary>
+<summary><👨‍💻>🔷 软件方案</summary>
 
 ### 软件架构
 
