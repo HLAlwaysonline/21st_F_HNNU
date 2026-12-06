@@ -8,6 +8,8 @@ A vision-based line-tracking intelligent vehicle built on the **Loongson 2K301 c
 
 Repository: <https://github.com/HLAlwaysonline/21st_F_HNNU>
 
+Demo run video: [▶️ Watch demo](MD_Image/car-demo-run.mp4)
+
 ---
 
 ## Table of Contents

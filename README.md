@@ -8,6 +8,8 @@
 
 目标仓库：<https://github.com/HLAlwaysonline/21st_F_HNNU>
 
+实车运行视频：[▶️ 点击观看演示](MD_Image/car-demo-run.mp4)
+
 ---
 
 ## 目录
