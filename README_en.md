@@ -15,7 +15,6 @@ Demo run video: [▶️ Watch demo](MD_Image/car-demo-run.mp4)
 ## Table of Contents
 
 - [Overview](#overview)
-- [Demo Run](#demo-run)
 - [System Architecture](#system-architecture)
 - [Detailed Design (Hardware / Software)](#detailed-design)
 - [Directory Structure](#directory-structure)
@@ -38,14 +37,6 @@ Demo run video: [▶️ Watch demo](MD_Image/car-demo-run.mp4)
 | Language | C++ (onboard) / Python (host tool) |
 
 Core goal: an **end-to-end autonomous implementation** on a domestic Loongson processor — from camera capture → image binarization → boundary extraction → center line & look-ahead → deviation computation → triple-cascade PID motor closed-loop control — with dedicated algorithm design for roundabout, cross, slope and other "ZouMaGuanBei" track elements.
-
----
-
-## Demo Run
-
-<video src="MD_Image/car-demo-run.mp4" controls width="100%"></video>
-
-> Real-car demo run video (line tracking + roundabout + cross and other elements).
 
 ---
 
