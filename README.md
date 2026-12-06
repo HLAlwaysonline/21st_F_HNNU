@@ -1,328 +1,334 @@
 # 21st_F_HNNU
 
-> 第 21 届全国大学生智能汽车竞赛「走马观碑」组 · 龙芯（龙丘 2K301）赛道
+> 21st National Undergraduate Intelligent Vehicle Contest · "ZouMaGuanBei" (Track-through-Monument) Group · Loongson (Longqiu 2K301) Track
 
-![陆空两栖机器人](MD_Image/IMG20261027230652.jpg)
+![Land-Air Amphibious Robot](MD_Image/IMG20261027230652.jpg)
 
-基于 **龙芯 2K301 核心板** 的智能车视觉循迹工程。整车采用 **C++ 板端视觉 + 实时 PID 控制 + Linux 调试上位机** 的完整方案，在国产龙芯处理器上实现赛道识别、路径规划、差速转向与闭环控制，用于「走马观碑」赛道（循迹 + 圆环 + 十字等元素）的完整运行。
+A vision-based line-tracking intelligent vehicle built on the **Loongson 2K301 core board**. The complete system combines **C++ onboard vision + real-time PID control + Linux debugging host tool**, implementing track recognition, path planning, differential steering and closed-loop control on a domestic Loongson processor — targeting the full "ZouMaGuanBei" track (line tracking + roundabout + cross and other elements).
 
-目标仓库：<https://github.com/HLAlwaysonline/21st_F_HNNU>
-
----
-
-## 目录
-
-- [项目简介](#项目简介)
-- [系统架构](#系统架构)
-- [方案详解（硬件/软件）](#方案详解)
-- [目录结构](#目录结构)
-- [构建与运行](#构建与运行)
-- [开发约定](#开发约定)
-- [致谢与许可](#致谢与许可)
+Repository: <https://github.com/HLAlwaysonline/21st_F_HNNU>
 
 ---
 
-## 项目简介
+## Table of Contents
 
-| 项目  | 内容                                     |
-| --- | -------------------------------------- |
-| 竞赛  | 第 21 届全国大学生智能汽车竞赛（走马观碑组）               |
-| 主控  | 龙丘龙芯 2K301 核心板（龙芯 LoongArch 架构）        |
-| 车模  | F 车模，双轮差速驱动 + 前万向轮                     |
-| 视觉  | USB UVC 摄像头 + C++ 板端实时图像处理             |
-| 控制  | 速度环增量式 PID + 转向环位置式 PID，5 ms 中断        |
-| 上位机 | 自研 Python（Tkinter）Linux 上运行的上位机并且兼容win |
-| 语言  | C++（板端）/ Python（上位机）                   |
-
-核心目标：在国产龙芯处理器上，从摄像头采集 → 图像二值化 → 边界提取 → 中线与前瞻 → 偏差计算 → 三串级PID电机闭环控制的**全链路自主实现**，并针对「走马观碑」赛道的圆环、十字、坡道等元素做针对性算法设计。
+- [Overview](#overview)
+- [System Architecture](#system-architecture)
+- [Detailed Design (Hardware / Software)](#detailed-design)
+- [Directory Structure](#directory-structure)
+- [Build & Run](#build--run)
+- [Development Conventions](#development-conventions)
+- [Acknowledgments & License](#acknowledgments--license)
 
 ---
 
-## 系统架构
+## Overview
 
-整车上运行两个核心线程，通过共享的「偏差值」衔接：
+| Item | Description |
+| --- | --- |
+| Contest | 21st National Undergraduate Intelligent Vehicle Contest (ZouMaGuanBei Group) |
+| MCU | Longqiu Loongson 2K301 core board (Loongson LoongArch architecture) |
+| Chassis | F-model car, dual-wheel differential drive + front caster wheel |
+| Vision | USB UVC camera + C++ onboard real-time image processing |
+| Control | Velocity loop (incremental PID) + steering loop (positional PID), 5 ms interrupt |
+| Host Tool | Self-developed Python (Tkinter), runs on Linux and also supports Windows |
+| Language | C++ (onboard) / Python (host tool) |
+
+Core goal: an **end-to-end autonomous implementation** on a domestic Loongson processor — from camera capture → image binarization → boundary extraction → center line & look-ahead → deviation computation → triple-cascade PID motor closed-loop control — with dedicated algorithm design for roundabout, cross, slope and other "ZouMaGuanBei" track elements.
+
+---
+
+## System Architecture
+
+The vehicle runs two core threads, coupled through a shared "deviation" value:
 
 ![System Architecture](MD_Image/system-architecture-en.png)
 
-[英译中（点击查看中文版架构图）](MD_Image/system-architecture-zh.png)
+[View Chinese version](MD_Image/system-architecture-zh.png)
 
-- **视觉线程**：以约 100~120 FPS 采集并处理图像，最终输出「横向偏差」供控制使用。
-- **控制线程**：5 ms 周期读取偏差，执行速度闭环与转向闭环，驱动双电机差速转向。
+- **Vision thread**: captures and processes frames at ~100–120 FPS, finally outputting the "lateral deviation" for control.
+- **Control thread**: reads the deviation every 5 ms, executes velocity and steering closed loops, and drives the two motors for differential steering.
 
 ---
 
-## 方案详解
+## Detailed Design
 
-点击下方标签展开对应方案（硬件 / 软件）：
+Click the tags below to expand each design (Hardware / Software):
 
 <details>
 
-<summary><🪫>🔶 硬件方案</summary>
+<summary><🪫>🔶 Hardware Design</summary>
 
-### 基础硬件
+### Base Hardware
 
-| 项目          | 配置                                       |
+| Item | Spec |
 | ----------- | ---------------------------------------- |
-| 主控          | 龙丘龙芯 2K301（龙芯 LoongArch 架构，国产化）          |
-| 车模          | F 车模，双轮驱动 + 前万向轮，两轮差速转向                  |
-| 电机          | 两个 RS380，额定电压 7.2 V，空载转速约 15000 rpm      |
-| 电池          | 11.4 V / 1500 mAh / 30C 锂电池              |
-| 轮胎直径        | 64 mm                                    |
-| 电机 / 车轮传动比  | 4.25 : 1（电机转 4.25 圈车轮转 1 圈）              |
-| 编码器 / 车轮传动比 | 2.26 : 1（编码器转 2.26 圈车轮转 1 圈）             |
-| 编码器         | 龙丘方向编码器 1024 线                           |
-| 摄像头         | USB 2.0 UVC 免驱，130° 视角，最高 180 FPS（MJPEG） |
-| 屏幕          | TFT 1.8 寸竖屏，RGB565，128×160               |
+| MCU | Longqiu Loongson 2K301 (Loongson LoongArch architecture, domestic) |
+| Chassis | F-model car, dual-wheel drive + front caster wheel, differential steering |
+| Motors | Two RS380, rated 7.2 V, no-load ~15000 rpm |
+| Battery | 11.4 V / 1500 mAh / 30C LiPo |
+| Wheel diameter | 64 mm |
+| Motor / wheel ratio | 4.25 : 1 (motor turns 4.25 revolutions per wheel revolution) |
+| Encoder / wheel ratio | 2.26 : 1 (encoder turns 2.26 revolutions per wheel revolution) |
+| Encoder | Longqiu directional encoder, 1024 lines |
+| Camera | USB 2.0 UVC (driver-free), 130° FOV, up to 180 FPS (MJPEG) |
+| Display | TFT 1.8-inch portrait, RGB565, 128×160 |
 
-### 引脚与接口分配
+### Pinout & Interface Allocation
 
-> 完整接线与配置索引见 [hardware/wiring.md](hardware/wiring.md)，以下为关键接口汇总。
+> See [hardware/wiring.md](hardware/wiring.md) for the complete wiring and configuration index; the key interfaces are summarized below.
 
-**电机与编码器**
+**Motors & Encoders**
 
-| 功能        | 接口                | 说明               |
+| Function | Interface | Note |
 | --------- | ----------------- | ---------------- |
-| 左电机 PWM   | ATIM CH2 / GPIO82 | 10 kHz           |
-| 右电机 PWM   | ATIM CH1 / GPIO81 | 10 kHz           |
-| 左电机方向     | GPIO21            | 前进电平为低           |
-| 右电机方向     | GPIO22            | 前进电平为高           |
-| 左编码器脉冲/方向 | GPIO64 / GPIO72   | 前进符号校正 -1.0      |
-| 右编码器脉冲/方向 | GPIO65 / GPIO73   | 前进符号校正 +1.0      |
-| 负压电调信号    | PWM2 / GPIO66     | 50 Hz，占空比 5%～10% |
+| Left motor PWM | ATIM CH2 / GPIO82 | 10 kHz |
+| Right motor PWM | ATIM CH1 / GPIO81 | 10 kHz |
+| Left motor direction | GPIO21 | Forward = low |
+| Right motor direction | GPIO22 | Forward = high |
+| Left encoder pulse/dir | GPIO64 / GPIO72 | Forward sign correction -1.0 |
+| Right encoder pulse/dir | GPIO65 / GPIO73 | Forward sign correction +1.0 |
+| Vacuum ESC signal | PWM2 / GPIO66 | 50 Hz, duty 5%–10% |
 
-**显示与按键（三按键调参）**
+**Display & Keys (three-key tuning)**
 
-| 功能                | GPIO     |
+| Function | GPIO |
 | ----------------- | -------- |
-| 屏幕 D/C、RST        | 48、49    |
-| 屏幕 SCK、SDI、CS     | 60、62、63 |
-| UP / DOWN / OK 按键 | 44、45、80 |
-| 拨码开关              | 17、20    |
+| Display D/C, RST | 48, 49 |
+| Display SCK, SDI, CS | 60, 62, 63 |
+| UP / DOWN / OK keys | 44, 45, 80 |
+| DIP switches | 17, 20 |
 
-### 主扩展板（天衡领航 V1.1）
+### Main Expansion Board (Tianheng Navigation V1.1)
 
-自研主扩展板（嘉立创 EDA 设计），集 **有刷 + 无刷双驱动**、**硬件看门狗** 于一体。原理图共 4 页，对应说明如下：
+A self-developed main expansion board (designed with LCSC/JLC EDA), integrating **brushed + brushless dual drive** and a **hardware watchdog**. The schematic has 4 pages, described as follows:
 
-**第 1 页 · 扩展板接口（core）**
+**Page 1 · Expansion Board Interface (core)**
 
-板载三组排母引出核心板全部可用引脚，并集成摄像头、编码器、屏幕/陀螺仪、尾灯与按键/拨码接口，是整车线束的枢纽。
+Three on-board header rows break out all usable core-board pins, and integrate camera, encoder, display/gyro, tail-light and key/DIP-switch interfaces — the hub of the whole vehicle wiring.
 
-![扩展板接口原理图](MD_Image/hardware/sch-1-ext-board.png)
+![Expansion board interface schematic](MD_Image/hardware/sch-1-ext-board.png)
 
-**第 2 页 · 无线与驱动（Wireless & Drive）**
+**Page 2 · Wireless & Drive**
 
-左右无刷电机驱动（三相桥 + 霍尔接口）与左右有刷电机驱动，实现有刷/无刷一体化的动力输出。
+Left/right brushless motor drivers (three-phase bridge + Hall interface) and left/right brushed motor drivers, realizing brushed/brushless integrated power output.
 
-![无线与驱动原理图](MD_Image/hardware/sch-2-wireless-drive.jpg)
+![Wireless & drive schematic](MD_Image/hardware/sch-2-wireless-drive.jpg)
 
-> 本页（无线&驱动）完整清晰图待补充。
+> Full-resolution image for this page (Wireless & Drive) is to be added.
 
-**第 3 页 · 电源与驱动（Power & Drive）**
+**Page 3 · Power & Drive**
 
-电源树：电池输入 → 总开关（PMOS 软开关）→ 14.8 V 转 5 V（LMR51445）→ 5 V 转 3.3 V（SGM6036）。
+Power tree: battery input → master switch (PMOS soft switch) → 14.8 V to 5 V (LMR51445) → 5 V to 3.3 V (SGM6036).
 
-![电源与驱动原理图](MD_Image/hardware/sch-3-power-drive.png)
+![Power & drive schematic](MD_Image/hardware/sch-3-power-drive.png)
 
-**第 4 页 · 硬件看门狗（Watchdog）**
+**Page 4 · Hardware Watchdog**
 
-基于 MAX6369 看门狗定时器 + 74LVC1G08 与门，配合 LED 状态指示，实现独立于软件的硬件级复位保护。
+Based on MAX6369 watchdog timer + 74LVC1G08 AND gate, with LED status indication, implementing hardware-level reset protection independent of software.
 
-![硬件看门狗原理图](MD_Image/hardware/sch-4-watchdog.png)
+![Hardware watchdog schematic](MD_Image/hardware/sch-4-watchdog.png)
 
-**PCB 布线（多层板）**
+**PCB Layout (multi-layer)**
 
-![PCB 2D 布线图](MD_Image/hardware/pcb-2d-layout.png)
+![PCB 2D layout](MD_Image/hardware/pcb-2d-layout.png)
 
-**总成 3D 效果图**
+**3D Assembly Render**
 
-![主扩展板 3D 总成效果图](MD_Image/hardware/pcb-3d-render.jpg)
+![Main expansion board 3D assembly render](MD_Image/hardware/pcb-3d-render.jpg)
 
-> 原理图/PCB 源文件（嘉立创 EDA 工程）、BOM 与打板照片将按 [hardware/README.md](hardware/README.md) 的目录规范逐步开源。
+> Schematic/PCB source files (LCSC EDA project), BOM and board photos will be open-sourced progressively following the directory convention in [hardware/README.md](hardware/README.md).
 
-所有硬件参数（IO、PWM、方向、设备路径、采集规格、机械换算）统一在  
-[`board_config.hpp`](Loongson_2K300_301_LIB/user_app/hardware/board_config.hpp) 中维护，  
-使用处直接引用，保证「单一数据源」。
+All hardware parameters (IO, PWM, direction, device paths, capture specs, mechanical conversion) are maintained centrally in  
+[`board_config.hpp`](Loongson_2K300_301_LIB/user_app/hardware/board_config.hpp),  
+referenced directly at usage sites to guarantee a "single source of truth".
 
 </details>
 
 <details>
 
-<summary><👨‍💻>🔷 软件方案</summary>
+<summary><👨‍💻>🔷 Software Design</summary>
 
-### 软件架构
+### Software Architecture
 
-板端程序采用**模块化分层**，运行逻辑与 `main.cpp` 解耦：
+The onboard program adopts a **modular layered** structure, decoupling runtime logic from `main.cpp`:
 
 ```
 Loongson_2K300_301_LIB/user_app/
-├── runtime/        # cruise：组织视觉、5ms 控制和网络线程
-├── vision/         # 视觉算法：像素、边界、几何、中线、前瞻、十字、圆环
-├── control/        # cruise_control / cruise_settings：闭环、门控、参数持久化
-├── hardware/       # 板端硬件访问：gyro、mpu6050、motor_output
-├── communication/  # teleop、vision_debug_server：遥控、参数、遥测
-├── system/         # board_system_monitor：整板 CPU/内存采样
-├── hmi/            # TFT1.8 显示与三按键调参
-└── tests/          # 各模块对应单元/模块测试
+├── runtime/        # cruise: orchestrates vision, 5 ms control and network threads
+├── vision/         # vision algorithms: pixel, boundary, geometry, center line, look-ahead, cross, roundabout
+├── control/        # cruise_control / cruise_settings: closed-loop, gating, parameter persistence
+├── hardware/       # onboard hardware access: gyro, mpu6050, motor_output
+├── communication/  # teleop, vision_debug_server: remote control, parameters, telemetry
+├── system/         # board_system_monitor: board-wide CPU/memory sampling
+├── hmi/            # TFT1.8 display and three-key tuning
+└── tests/          # unit/module tests for each module
 ```
 
-`main.cpp` 只负责解析启动参数并选择应用入口：
+`main.cpp` only parses startup arguments and selects the application entry:
 
-| 启动参数                     | 功能                  |
+| Startup argument | Function |
 | ------------------------ | ------------------- |
-| 无参数                      | 运行视觉与负压控制，两轮电机不初始化  |
-| `--teleop`               | 遥控模式（含视觉）           |
-| `--cruise-check [1\|-1]` | 巡航联调，电机 PWM 为 0     |
-| `--cruise 1\|-1`         | 正式巡航（参数为陀螺仪 Z 方向符号） |
-| `--binary-export 帧数`     | 导出二值化图像序列用于离线分析     |
+| (none) | Run vision and vacuum control, two motors not initialized |
+| `--teleop` | Teleop mode (with vision) |
+| `--cruise-check [1\|-1]` | Cruise joint-debug, motor PWM = 0 |
+| `--cruise 1\|-1` | Formal cruise (argument is gyro Z-direction sign) |
+| `--binary-export <frames>` | Export binarized image sequence for offline analysis |
 
-### 视觉识别流程
+### Vision Pipeline
 
-视觉链路完整实现了「采集 → 预处理 → 边界提取 → 中线/前瞻 → 偏差」的全流程：
+The vision pipeline fully implements "capture → preprocessing → boundary extraction → center line/look-ahead → deviation":
 
 ```
-摄像头采集 (160×120, ~100 FPS)
-        │  龙丘灰度取流 + 180° 旋转
+Camera capture (160×120, ~100 FPS)
+        │  Longqiu grayscale capture + 180° rotation
         ▼
-二值化（OpenCV Otsu 大津法自适应阈值）
+Binarization (OpenCV Otsu adaptive threshold)
         │
         ▼
-起点定位（跳过底部 50 行，选最长合格白段）
+Start-point localization (skip bottom 50 rows, pick longest valid white segment)
         │
         ▼
-左右边界独立跟踪（三邻域生长，配对推进，相遇/交叉停止）
+Independent left/right boundary tracking (three-neighbor growth, paired advance, stop on meet/cross)
         │
         ▼
-滤波与重采样（5 点均值 + 3 像素弧长采样）
+Filtering & resampling (5-point mean + 3-pixel arc-length sampling)
         │
         ▼
-中线构造 + 自适应前瞻（AdaptiveLookahead）
+Center line construction + adaptive look-ahead (AdaptiveLookahead)
         │
         ▼
-元素核验（十字 / 单边 / 圆环候选）
+Element verification (cross / single-side / roundabout candidates)
         │
         ▼
-GuidancePredictor 预测 → VisionResult（横向偏差 + 有效性 + 时间戳）
+GuidancePredictor prediction → VisionResult (lateral deviation + validity + timestamp)
         │
         ▼
-控制线程（5 ms 读取偏差）
+Control thread (reads deviation every 5 ms)
 ```
 
-**关键设计点**：
+**Key design points**:
 
-- **大津法自适应二值化**：无需手动阈值，对不同光照环境更鲁棒。
-- **左右边界独立跟踪**：从起点白段两端分别向远处生长，处理弯道内侧/外侧不对称的情况。
-- **丢线保护**：全轨迹碰边计数、宽度变化警告；前瞻点碰边时置无效，交由预测器兜底。
-- **自适应前瞻**：前瞻距离随速度与置信度动态调整，弯道缩短、直道拉长。
-- **元素识别**：十字、单边、圆环候选独立核验，与主路径逻辑解耦，便于逐项扩展。
+- **Otsu adaptive binarization**: no manual threshold needed, more robust across lighting conditions.
+- **Independent left/right boundary tracking**: grows from both ends of the start white segment toward the far side, handling inner/outer asymmetry on curves.
+- **Lost-line protection**: whole-trajectory edge-hit counting and width-change warnings; look-ahead point invalidated on edge-hit, with the predictor as fallback.
+- **Adaptive look-ahead**: look-ahead distance adjusts dynamically with speed and confidence — shorter on curves, longer on straights.
+- **Element recognition**: cross, single-side and roundabout candidates verified independently, decoupled from the main path logic for incremental extension.
 
-> 视觉算法对照龙丘官方「走马观碑」参考思路实现，但针对当前硬件（160×120、2K301）重新标定坐标与参数，并非简单照搬。详细对照记录见  
-> [docs/vision-reference-alignment.md](docs/vision-reference-alignment.md)。
+> The vision algorithms follow the Longqiu official "ZouMaGuanBei" reference approach, but coordinates and parameters are re-calibrated for the current hardware (160×120, 2K301) — not a direct copy. See  
+> [docs/vision-reference-alignment.md](docs/vision-reference-alignment.md) for the detailed comparison record.
 
-### 运动控制
+### Motion Control
 
-- **控制周期**：5 ms 定时中断，每周期读取一次视觉偏差。
-- **速度环**：增量式 PID，速度单位统一为 m/s，左右轮独立参数（`L/R KP/KI/KD`）。
-- **转向环**：位置式 PID，输出转向量，`steering > 0` 表示右转（左轮为外轮）。
-- **差速转向**：两轮速度由基础速度与转向量合成，外轮加速、内轮减速。
-- **编码器反馈**：1024 线方向编码器，配合前进符号校正，实时速度闭环。
-- **安全门控**：动力启动前必须确认陀螺仪方向；PWM 软件硬上限 7000（占空比 70%）；联调时电机 PWM 可为 0。
+- **Control period**: 5 ms timer interrupt, reading the vision deviation once per period.
+- **Velocity loop**: incremental PID, velocity unit unified to m/s, independent left/right parameters (`L/R KP/KI/KD`).
+- **Steering loop**: positional PID, output steering amount; `steering > 0` means turn right (left wheel is the outer wheel).
+- **Differential steering**: the two wheel speeds are synthesized from base speed and steering amount — outer wheel speeds up, inner wheel slows down.
+- **Encoder feedback**: 1024-line directional encoder with forward-sign correction for real-time velocity closed loop.
+- **Safety gating**: gyro direction must be confirmed before powering the drive; PWM software hard cap 7000 (70% duty); motor PWM can be 0 during joint-debug.
 
-### 人机交互与调试
+### HMI & Debugging
 
-#### 板端 TFT1.8 + 三按键调参
+#### Onboard TFT1.8 + Three-Key Tuning
 
-- 屏幕实时显示状态，UP/DOWN/OK 三按键进行参数调参（20 ms 扫描、30 ms 消抖、OK 长按 800 ms 返回）。
-- 速度/转向 PID、基础速度、`PWM MAX` 等参数支持 `SAVE` 后发布并写盘（临时文件 + `fsync` + 重命名，配置带 CRC32 校验）。
+- Display shows status in real time; UP/DOWN/OK keys for parameter tuning (20 ms scan, 30 ms debounce, OK long-press 800 ms to return).
+- Velocity/steering PID, base speed, `PWM MAX` and other parameters support `SAVE` to publish and write to disk (temp file + `fsync` + rename, config with CRC32 checksum).
 
-#### Linux 上位机（`Tools_host_linux/`）
+#### Linux Host Tool (`Tools_host_linux/`)
 
-自研 Python（Tkinter）调试工具，提供：
+Self-developed Python (Tkinter) debugging tool providing:
 
-- **图像预览**：MJPEG 实时图传与叠加显示（中线、边界、前瞻点等）。
-- **在线调参**：板端参数远程读写，含速度环/转向环独立窗口。
-- **遥控与巡航**：遥控模式、巡航启动/急停、负压电调控制。
-- **遥测曲线**：接收板端诊断数据并绘图。
+- **Image preview**: MJPEG real-time stream with overlay (center line, boundaries, look-ahead points, etc.).
+- **Online tuning**: remote read/write of onboard parameters, including independent velocity/steering loop windows.
+- **Teleop & cruise**: teleop mode, cruise start/emergency-stop, vacuum ESC control.
+- **Telemetry curves**: receives onboard diagnostic data and plots it.
 
 </details>
 
 ---
 
-## 目录结构
+## Directory Structure
 
 ```
 .
-├── Loongson_2K300_301_LIB/   # 板端工程（构建入口、user_app、驱动、龙丘库）
-│   ├── main/                 # main.cpp + build.sh 构建脚本
-│   ├── user_app/             # 本车业务代码（视觉 / 控制 / 通信 / 硬件 / HMI）
-│   ├── libraries/            # 龙丘接口库
-│   ├── driver/               # Linux 驱动
-│   └── tools/                # 完整工具链与依赖库（交叉编译器、OpenCV、ncnn 等）
-├── Tools_host_linux/         # Linux 上位机（Python）
-├── Tools_host/               # 厂商上位机工具
-├── hardware/                 # 硬件资料与接线索引
-├── software/                 # 软件导航与工具链说明
-├── docs/                     # 开发记录、视觉对照、版本管理约定
-├── Doc/                      # 厂商文档（母板资源分配、SPI 配置等）
-└── MD_Image/                 # 图片资源
+├── Loongson_2K300_301_LIB/   # Onboard project (build entry, user_app, drivers, Longqiu library)
+│   ├── main/                 # main.cpp + build.sh build script
+│   ├── user_app/             # Vehicle business code (vision / control / communication / hardware / HMI)
+│   ├── libraries/            # Longqiu interface library
+│   ├── driver/               # Linux drivers
+│   └── tools/                # Complete toolchain & dependencies (cross compiler, OpenCV, ncnn, etc.)
+├── Tools_host_linux/         # Linux host tool (Python)
+├── Tools_host/               # Vendor host tool
+├── hardware/                 # Hardware docs & wiring index
+├── software/                 # Software navigation & toolchain docs
+├── docs/                     # Development records, vision comparison, version control conventions
+├── Doc/                      # Vendor docs (motherboard resource allocation, SPI config, etc.)
+└── MD_Image/                 # Image assets
 ```
 
-> 各目录职责速览：
+> Directory responsibilities at a glance:
 
-| 目录 | 定位 | 说明 |
+| Directory | Role | Description |
 |---|---|---|
-| `Loongson_2K300_301_LIB/` | 板端工程主体 | 构建入口、`user_app` 业务代码、驱动与龙丘库、完整工具链 |
-| `Tools_host_linux/` | 自研调试上位机 | Python（Tkinter）图像预览、调参、遥控与遥测 |
-| `hardware/` | 硬件资料 | 接线索引、引脚配置与硬件归档规范 |
-| `software/` | 软件导航 | 模块入口说明与工具链使用文档 |
-| `docs/` | 开发记录 | 视觉对照、版本管理约定与阶段笔记 |
-| `Doc/` | 厂商文档 | 母板资源分配、SPI 配置方法等参考 |
+| `Loongson_2K300_301_LIB/` | Onboard project core | Build entry, `user_app` business code, drivers & Longqiu library, full toolchain |
+| `Tools_host_linux/` | Self-developed debug host tool | Python (Tkinter) image preview, tuning, teleop & telemetry |
+| `hardware/` | Hardware docs | Wiring index, pin config & hardware archival conventions |
+| `software/` | Software navigation | Module entry notes & toolchain usage docs |
+| `docs/` | Development records | Vision comparison, version control conventions & stage notes |
+| `Doc/` | Vendor docs | Motherboard resource allocation, SPI config methods, etc. |
 
 ---
 
-## 构建与运行
+## Build & Run
 
-### 板端构建
+### Onboard Build
 
-| 项目 | 说明 |
+| Item | Description |
 |---|---|
-| 构建入口 | `Loongson_2K300_301_LIB/main/build.sh` |
-| 交叉编译器 | LoongArch 交叉工具链（x86_64 Linux 主机），已随仓库保存于 `tools/loongson-gnu-toolchain-8.3-x86_64-loongarch64-linux-gnu-rc1.6/` |
-| 依赖库 | OpenCV、ncnn、AprilTag、FFmpeg，均归档于 `tools/LQ_Dep_libs/` |
-| 路径配置 | 换电脑后需调整 `main/toolchain_path.cmake` 中的绝对路径，详见 [software/toolchain.md](software/toolchain.md) |
+| Build entry | `Loongson_2K300_301_LIB/main/build.sh` |
+| Cross compiler | LoongArch cross toolchain (x86_64 Linux host), stored in the repo at `tools/loongson-gnu-toolchain-8.3-x86_64-loongarch64-linux-gnu-rc1.6/` |
+| Dependencies | OpenCV, ncnn, AprilTag, FFmpeg, archived under `tools/LQ_Dep_libs/` |
+| Path config | Adjust absolute paths in `main/toolchain_path.cmake` after switching machines; see [software/toolchain.md](software/toolchain.md) |
 
-### 运行
+### Run
 
-| 命令 | 说明 |
+| Command | Description |
 |---|---|
-| `./main --teleop` | 遥控模式（含视觉） |
-| `./main --cruise-check 1` | 巡航联调（电机 PWM 为 0） |
-| `./main --cruise 1` | 正式巡航（`1`/`-1` 为陀螺仪 Z 方向符号） |
-| `./main --binary-export <帧数>` | 导出二值化图像序列用于离线分析 |
+| `./main --teleop` | Teleop mode (with vision) |
+| `./main --cruise-check 1` | Cruise joint-debug (motor PWM = 0) |
+| `./main --cruise 1` | Formal cruise (`1`/`-1` is gyro Z-direction sign) |
+| `./main --binary-export <frames>` | Export binarized image sequence for offline analysis |
 
-### 上位机
+### Host Tool
 
-参见 [Tools_host_linux/README.md](Tools_host_linux/README.md)。
+See [Tools_host_linux/README.md](Tools_host_linux/README.md).
 
 ---
 
-## 开发约定
+## Development Conventions
 
-本工程采用模块化开发，完整协作约定见 [AGENTS.md](AGENTS.md) 与 [docs/version-control.md](docs/version-control.md)。核心要点：
+This project adopts modular development; see [AGENTS.md](AGENTS.md) and [docs/version-control.md](docs/version-control.md) for the complete collaboration conventions. Key points:
 
-| 约定 | 说明 |
+| Convention | Description |
 |---|---|
-| 🧩 模块解耦 | 运行逻辑与 `main.cpp` 解耦，业务代码统一放在 `user_app/` |
-| 📍 单一数据源 | 硬件参数统一维护在 `board_config.hpp`，使用处直接引用 |
-| 🛡️ 安全优先 | 视觉开发期间默认禁止电机输出，先以保存图像 / 屏幕预览 / 日志验证算法 |
-| ⚠️ 联调防护 | 实车电机测试前必须架起驱动轮、设置 PWM 为 0 的失效保护 |
+| 🧩 Module decoupling | Runtime logic decoupled from `main.cpp`; business code unified under `user_app/` |
+| 📍 Single source of truth | Hardware parameters maintained centrally in `board_config.hpp`, referenced directly |
+| 🛡️ Safety first | Motor output disabled by default during vision development; validate algorithms via saved images / screen preview / logs first |
+| ⚠️ Joint-debug protection | Must lift drive wheels and set PWM = 0 fail-safe before real-car motor testing |
 
 ---
 
-## 致谢与许可
+## Acknowledgments & License
 
-- 本项目基于 [龙丘科技龙芯 2K301 开源库](https://gitee.com/lq-tech/Loongson_2k300_301_Library) 开发，保留原始 Git 历史、版权说明及 [LICENSE](LICENSE)。
-- 理工开源「走马观碑」工程仅作算法思路参考，未纳入本仓库。
+- This project is based on the [Longqiu Loongson 2K301 open-source library](https://gitee.com/lq-tech/Loongson_2k300_301_Library), preserving the original Git history, copyright notices and [LICENSE](LICENSE).
+- The "ZouMaGuanBei" open-source project is referenced only for algorithm ideas and is not included in this repository.
 
 ---
 
-*本 README 为项目概览，模块级细节请按需查阅 `hardware/`、`software/`、`docs/` 下的对应文档。*
+## 🌐 中文版
+
+[📖 阅读中文版 README](README_zh.md)
+
+---
+
+*This README is a project overview; refer to the documents under `hardware/`, `software/`, `docs/` for module-level details.*
